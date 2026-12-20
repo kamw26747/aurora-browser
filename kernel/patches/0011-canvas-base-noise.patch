@@ -55,7 +55,7 @@ index 509d9d5..12edfc6 100644
      "//components/paint_preview/common",
      "//components/search_engines:search_engine_utils",
      "//components/translate/core/language_detection",
-+    "//components/ungoogled",
++    "//components/ungoogled:ungoogled_switches",
      "//components/viz/client",
      "//components/viz/common",
      "//components/webrtc:net_address_utils",

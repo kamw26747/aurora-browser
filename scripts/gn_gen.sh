@@ -24,6 +24,13 @@ summary() { echo "$*" >> "$SUMMARY" 2>/dev/null || true; }
 export PATH="$CHROMIUM_WORK_DIR/depot_tools:$PATH"
 export DEPOT_TOOLS_UPDATE=0
 
+# git am 要用到作者/提交者身份;GitHub runner 的全局 git 配置里没有,
+# 这里给默认值(不覆盖调用方已设的值),避免 "Committer identity unknown" 直接 exit 128。
+export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-Aurora Browser Authors}"
+export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-aurora@users.noreply.github.com}"
+export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-Aurora Browser Authors}"
+export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-aurora@users.noreply.github.com}"
+
 cd "$SRC_DIR"
 
 # 1. 打补丁(补丁队列 = kernel/patches/*.patch,按文件名排序 git am)

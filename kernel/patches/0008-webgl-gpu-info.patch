@@ -2864,7 +2864,7 @@ index 2ca9125..7327594 100644
  
    public_deps = [ "//device/vr/public/mojom:vr_service_blink" ]
    deps = [
-+    "//components/ungoogled",
++    "//components/ungoogled:ungoogled_switches",
      "//device/vr/buildflags",
      "//gpu/command_buffer/client:gles2_implementation",
      "//gpu/command_buffer/client:gles2_interface",
