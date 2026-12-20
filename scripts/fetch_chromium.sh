@@ -24,6 +24,14 @@ if [ ! -d "$DEPOT_TOOLS_DIR/.git" ]; then
   say "cloning depot_tools"
   git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$DEPOT_TOOLS_DIR"
 fi
+# 全新克隆必须显式初始化:fetch/gn/autoninja 都经 python-bin/python3 调用,
+# 而它依赖 ensure_bootstrap 下载的 hermetic CPython;下面又把 DEPOT_TOOLS_UPDATE 关掉了,
+# 不初始化会直接报 "need to initialize depot_tools"。
+if [ ! -f "$DEPOT_TOOLS_DIR/python3_bin_reldir.txt" ]; then
+  say "bootstrapping depot_tools (ensure_bootstrap: hermetic python3 + cipd tools)"
+  ( cd "$DEPOT_TOOLS_DIR" && ./ensure_bootstrap ) \
+    || { say "ERROR: ensure_bootstrap failed"; exit 1; }
+fi
 export PATH="$DEPOT_TOOLS_DIR:$PATH"
 # CI 环境关闭 depot_tools 自动更新,避免 stage 之间工具漂移导致 ccache 失效
 export DEPOT_TOOLS_UPDATE=0
