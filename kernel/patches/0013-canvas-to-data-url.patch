@@ -1,0 +1,65 @@
+From 8e889c0017e815a83184fb1bc5d382bc74354db1 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:51:42 +0800
+Subject: [PATCH] =?UTF-8?q?0013:=20canvas-to-data-url=20(toDataURL=20?=
+ =?UTF-8?q?=E5=AF=BC=E5=87=BA=E5=8A=A0=E7=94=BB=E5=B8=83=E5=99=AA=E5=A3=B0?=
+ =?UTF-8?q?,=E7=A7=BB=E6=A4=8D=E4=B8=8A=E6=B8=B8=20013=20=E8=AF=AD?=
+ =?UTF-8?q?=E4=B9=89)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+          ImageDataBuffer::ToDataURL()
+开关:   --fingerprint(种子)、--disable-spoofing(*canvas*)
+依赖:   0011(ShuffleSubchannelColorData + IsCanvasFingerprintNoiseEnabled)、
+        0012(同文件 EncodeImage 调用点;toBlob/convertToBlob 走那条)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    013-canvas-toDataURL.patch(在 162 基线上要 -F3,且实现方式刻意不同)
+
+为什么没有照抄上游 013:
+  上游是在 HTMLCanvasElement::ToDataURLInternal() 里把 snapshot 的像素整张复制
+  到 std::vector<uint8_t>,扰动后再 SkData::MakeWithCopy + SkImages::RasterFromData
+  重建一个 StaticBitmapImage —— 每张图多两次整图拷贝 + 一次 SkImage 重建,
+  4K 画布是几十 MB 的额外分配。
+  但 162 的 toDataURL 路径就是 Snapshot -> ImageDataBuffer::Create(image)
+  -> ImageDataBuffer::ToDataURL() -> ImageEncoder::Encode(),而 ImageDataBuffer
+  在构造时已经用自己的像素副本(ReadPixelsWithOrientation)持有 pixmap_;
+  直接在这个副本上扰动即可,零额外拷贝、不改原画布、不重建 SkImage。
+
+  toBlob()/OffscreenCanvas.convertToBlob() 不经 ToDataURL(),它们走 0012 的
+  EncodeImage() 钩子,两条导出路径合起来覆盖所有 toDataURL/toBlob 入口。
+
+注记: EncodeImage() 那条路径里 pixmap_ 是指向 SkImage 像素的共享视图(Cromite
+  同做法直接改),在 encoder 线程执行;只翻 RGB 最低位,最坏情况是某次编码
+  读到相邻一个像素的 ±1 抖动,不引入新的数据损坏面。
+
+验证: patches_check 重放通过。
+---
+ .../blink/renderer/platform/graphics/image_data_buffer.cc | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+index 1caf9c6..cac6811 100644
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -169,6 +169,14 @@ bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,
+ String ImageDataBuffer::ToDataURL(const ImageEncodingMimeType mime_type,
+                                   const double& quality) const {
+   DCHECK(is_valid_);
++  // Aurora(0013): toDataURL() encodes directly instead of going through
++  // EncodeImage(), so the canvas noise has to be applied here too. Pixmap data
++  // is ImageDataBuffer's own copy on this path (constructed from the snapshot
++  // with ReadPixelsWithOrientation), so nothing shared is modified.
++  if (StaticBitmapImage::IsCanvasFingerprintNoiseEnabled()) {
++    StaticBitmapImage::ShuffleSubchannelColorData(pixmap_.writable_addr(),
++                                                  pixmap_.info(), 0, 0);
++  }
+   Vector<unsigned char> result;
+   std::optional<skhdr::Metadata> hdr_metadata =
+       ImageEncoderUtils::ToSkHdrMetadata(hdr_metadata_);
+-- 
+2.43.0
+

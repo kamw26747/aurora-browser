@@ -1,4 +1,4 @@
-# 内核补丁队列(v2:已落地 3 条,后续按能力编号)
+# 内核补丁队列(v2:已落地 18 条,后续按能力编号)
 
 > 路线(见 docs/04):以移植 [fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium) 的
 > 18 条(BSD-3)为主,缺口取 Cromite(GPL-3,本项目整体已 GPL-3.0),剩余自研。
@@ -24,6 +24,18 @@
 | 0005 | `0005-timezone-per-env.patch` | 移植上游 `018`(162 基线无冲突,但只取语义未照抄实现):`core/timezone/timezone_controller.cc` 里 ① `GetCurrentTimezoneId()` 返回开关值(构造时 `host_timezone_id_` 落成环境时区,`SetTimeZoneOverride`/`ClearTimeZoneOverride` 语义不变);② `Init()` 里 `SetIcuTimeZoneAndNotifyV8(开关值)`(换 ICU 默认时区 + 刷新 V8 DateCache/Worker);③ `OnTimeZoneChange()` 里忽略宿主下发的真机时区。ICU 未知 id 用探针判合法性,非法值按未设置处理 | `patches_check` 5 条顺序重放通过;待真实编译 |
 | 0006 | `0006-automation-signals.patch` | 移植上游 `009`+`010`(162 基线 `git apply` 无冲突原样落上):`Navigator::webdriver()` 去掉 `AutomationControlledEnabled()` 短路(只留 `probe::ApplyAutomationOverride` 结果);`headless` 的 `kHeadlessProductName` 由 `HeadlessChrome` 改 `Chrome`。上游 `007`(Element 加非标准 `fakeShadowRoot`)**暂不采用**:新增可被特征枚举的 JS 表面,收益不抵暴露风险 | `patches_check` 7 条顺序重放通过 |
 | 0007 | `0007-hardware-and-memory.patch` | 移植上游 `005`+`021` 合并: `hardwareConcurrency()` 显式开关优先(`base::StringToUint`,非法值按未设置),否则按种子从 `{4,6,8,10,12,16,24}` 选(标签 `hw:concurrency`);`deviceMemory()` 按种子从 `{8,16,32}` 选(标签 `hw:device-memory`)。**改了上游的种子解析**:`std::stoull(十六进制种子)` 会抛 `std::invalid_argument` 崩渲染进程,统一换 `SeedSelect`;`core/DEPS` 放行 `+base/strings/string_number_conversions.h` | `patches_check` 通过;种子选池同 0004 的 mock 单测 |
+
+| 0008 | `0008-webgl-gpu-info.patch` | 移植上游 `011` 重写:`components/ungoogled/webgl_config_data.h`(Windows 13 款 + macOS 2 款原样 + **Aurora 新增 Android 5 款**:Adreno 740/730、Mali-G715/G610、Xclipse 920,原生 GLES 字符串风格);`modules/webgl/webgl_fingerprint.{h,cc}`(getParameter / UNMASKED_* / getShaderPrecisionFormat / getContextAttributes.antialias);种子改 `SeedSelect("gpu:webgl", N)`;修正上游 `-F3` 把 UNMASKED 块插到 return 后的死代码;`modules/webgl/DEPS` 放行、BUILD.gn 加 deps `//components/ungoogled` | 配置表 mock 编译 `static_assert`(Android 5 / Windows 13 / macOS 2)通过;`patches_check` 通过 |
+| 0009 | `0009-webgl-read-pixels.patch` | 移植上游 `016`:ReadPixelsHelper 里 GL_RGBA/GL_RGB+UNSIGNED_BYTE 读回后走 `ShuffleSubchannelColorData`;其余 format/type 透传(上游"其他格式假设 RGBA"会越界写) | `patches_check` 通过 |
+| 0010 | `0010-webgl-getparameter-timing.patch` | 移植上游 `020`:UNMASKED_* 覆盖返回前忙等 ~16µs(防时序侧信道),仅 `IsWebGLFingerprintEnabled()` 时生效 | `patches_check` 通过 |
+| 0011 | `0011-canvas-base-noise.patch` | **底座**(Bromite `ShuffleSubchannelColorData` 的 162 重写,种子派生替代 `RandDouble`):`StaticBitmapImage::ShuffleSubchannelColorData(const void*, const SkImageInfo&, int, int)` + `IsCanvasFingerprintNoiseEnabled()`;预算 (w*h)/128 取 2..10 像素,只翻 RGB 最低位、alpha 不动,跳过纯黑/纯白,支持 RGBA/BGRA/RGB_888x/565/4444/Gray8;platform graphics DEPS/BUILD.gn 接线 | 桩测试断言确定性/异种子/禁用/退化画布通过;`patches_check` 通过 |
+| 0012 | `0012-canvas-image-data.patch` | 移植上游 `012` 语义:getImageDataInternal 读回成功后扰动 ImageData 的 pixmap;`ImageDataBuffer::EncodeImage()` 开头扰动(覆盖 toBlob / convertToBlob) | `patches_check` 通过 |
+| 0013 | `0013-canvas-to-data-url.patch` | 移植上游 `013` 语义但换实现:`ImageDataBuffer::ToDataURL()` 开头扰动(该路径不走 EncodeImage);不复制整图、不重建 SkImage | `patches_check` 通过 |
+| 0014 | `0014-canvas-measure-text.patch` | 移植上游 `015` 语义:`TextMetrics::Shuffle(double factor)` + measureText 里按 `SeedSelect("canvas:measuretext", 1000001)` 取 per-env 因子 `1±1e-5`(上游把 1e-5 绝对值当乘法因子,宽度会被乘成近 0) | `patches_check` 通过 |
+| 0015 | `0015-client-rects.patch` | 移植上游 `014` 语义:`Document` 新增 `ClientRectsNoiseEnabled/Dx/Dy`(构造期 `SeedSelect("clientrects:x|y", 2001)`,±0.001px);element.cc `getClientRects`/`GetBoundingClientRectNoLifecycleUpdate` + `ShouldSkipClientRectsOffset()`(绝对定位且 top/left 固定时跳过);range.cc 两处;`QuadF::Offset`(退化四边形不动) | `patches_check` 通过 |
+| 0016 | `0016-audio.patch` | 上游 `003` 重写:`AudioBuffer::AddFingerprintNoise()` 在 OfflineAudioContext 结果 resolve 前给非零样本叠加 ±1e-6 确定性扰动(低于 16bit 量化步长,改 float32 位模式);上游只改采样率 ±0.01Hz(≈无效)且有死代码 | `patches_check` 通过 |
+| 0017 | `0017-fonts.patch` | 上游 `006` 重写:`platform=android` 时 `FontCache::GetFontPlatformData()` 只放行 AOSP 字体前缀(roboto/noto/droid/cutive/coming soon + CSS 通用族名),OEM 字体返回 nullptr 走 fallback;不做跨平台字体替换 | `patches_check` 通过 |
+| 0018 | `0018-screen-and-viewport.patch` | 自研:`Screen::GetRect` 覆盖 width/height/avail*(`--fingerprint-screen-width/-height`,CSS px,availLeft/Top=0);`LocalDOMWindow::devicePixelRatio()` 覆盖(`--fingerprint-device-scale-factor`) | `patches_check` 通过 |
 
 ### `aurora-env.switches`(环境开关清单,0003 的输入)
 
@@ -53,24 +65,24 @@
 
 ## 下一步队列
 
-**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。重排的原因是把 14 条
+**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018 已在本轮全部落地(明细见上表),表中保留原评估备注备查;剩余 0004b 与 0019~0024 待做。重排的原因是把 14 条
 上游补丁先整批试打了一遍(见下"批量试打结果"),按"能自动落的先落、有依赖的排在
 依赖之后、要人工修的往后放"排。
 
 | # | Slug | 上游来源 | 注入点 | 依赖字段 | 状态 / 要改什么 |
 |---|---|---|---|---|---|
 | 0004b | `ua-browser-side-env` | 自研(补 0004 缺口) | 按 `BrowserContext`/`StoragePartition` 路径读环境清单:导航请求头(`client_hints.cc`)、WebContents 级 UA 串 / UA-CH 覆盖(与 0020 同机制) | 品牌/版本/platform/机型(浏览器进程侧) | 待做 |
-| 0008 | `webgl-gpu-info` | 011(122KB) | `webgl_rendering_context_base.cc`、`webgl2_rendering_context_base.cc`、新增 `webgl_fingerprint.{h,cc}`、`components/ungoogled/webgl_config_data.h` | gpu | 自动打上(`-F3`),但三处要改:① `StringToUint64(种子)` → `SeedSelect`,否则恒选 config[0];② fuzz 把 `GL_VENDOR` 分支的指纹块插到了 `return` 之后(死代码),要挪回 `return` 前;③ `platform=android` 目前直接 `return nullptr`(只有 windows/macos 配置表)→ 要么补 Android GPU 配置池,要么先接受"Android 人格不伪装 GPU"(缺口) |
-| 0009 | `webgl-read-pixels` | 016 | 同上 | 种子 | 自动打上(`-F3`),依赖 0008(include 其头)与 0011(`ShuffleSubchannelColorData`) |
-| 0010 | `webgl-getparameter-timing` | 020 | `webgl_fingerprint.{h,cc}` + `webgl_rendering_context_base.cc` | 种子 | 自动打上(`-F3`),依赖 0008;需过一遍种子用法 |
-| 0011 | `canvas-base-noise` | Cromite `Multiple-fingerprinting-mitigations`(GPL-3,自研适配) | `static_bitmap_image.{h,cc}`、`image_data_buffer.cc`、`base_rendering_context_2d.cc`、`canvas_async_blob_creator.cc`、`runtime_enabled_features.json5` 等 | 种子 | **新增**:上游 `012` 假定 148 树里已有 Bromite 的 `ShuffleSubchannelColorData(const void*, const SkImageInfo&, int, int)`,我们基线没有;Cromite 那份签名是 `(const SkPixmap&, int, int)`,要按 162 基线重写成上游 012/013/016 认的签名 |
-| 0012 | `canvas-image-data` | 012 | `base_rendering_context_2d.cc`、`image_data_buffer.cc`、`static_bitmap_image.cc` | 种子 | 6 个 hunk 冲突;依赖 0011 |
-| 0013 | `canvas-to-data-url` | 013 | `html_canvas_element.cc` | 种子 | 自动打上(`-F3`);依赖 0011 的函数签名 |
-| 0014 | `canvas-measure-text` | 015 | `base_rendering_context_2d.cc` | 种子 | 1 个 hunk 冲突;依赖 0012(同一函数上游改两次) |
-| 0015 | `client-rects` | 014 | `document.cc`、`element.{cc,h}`、`range.cc`、`quad_f.{cc,h}` | 种子 | 5 个 hunk 冲突(`element.*` 那部分与 007 相关,而 007 暂不采用 → 只取 DOMRect/QuadF 侧) |
-| 0016 | `audio` | 003 | `offline_audio_context.cc` | 种子 | 2 个 hunk 冲突 |
-| 0017 | `fonts` | 006(或 Cromite Android 字体补丁) | `font_cache.cc` / `font_cache_android.cc` | fonts | 1 个 hunk 冲突 |
-| 0018 | `screen-and-viewport` | 自研(上游只定义开关无消费点) | `core/frame/screen.cc`、`window.cc`、`visual_viewport.cc` | 分辨率/DPR/orientation | 待做 |
+| 0008 | `webgl-gpu-info` | 011(122KB) | `webgl_rendering_context_base.cc`、`webgl2_rendering_context_base.cc`、新增 `webgl_fingerprint.{h,cc}`、`components/ungoogled/webgl_config_data.h` | gpu | ✅ **已合入**(见上表;原评估备注保留) 自动打上(`-F3`),但三处要改:① `StringToUint64(种子)` → `SeedSelect`,否则恒选 config[0];② fuzz 把 `GL_VENDOR` 分支的指纹块插到了 `return` 之后(死代码),要挪回 `return` 前;③ `platform=android` 目前直接 `return nullptr`(只有 windows/macos 配置表)→ 要么补 Android GPU 配置池,要么先接受"Android 人格不伪装 GPU"(缺口) |
+| 0009 | `webgl-read-pixels` | 016 | 同上 | 种子 | ✅ **已合入**(见上表;原评估备注保留) 自动打上(`-F3`),依赖 0008(include 其头)与 0011(`ShuffleSubchannelColorData`) |
+| 0010 | `webgl-getparameter-timing` | 020 | `webgl_fingerprint.{h,cc}` + `webgl_rendering_context_base.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 自动打上(`-F3`),依赖 0008;需过一遍种子用法 |
+| 0011 | `canvas-base-noise` | Cromite `Multiple-fingerprinting-mitigations`(GPL-3,自研适配) | `static_bitmap_image.{h,cc}`、`image_data_buffer.cc`、`base_rendering_context_2d.cc`、`canvas_async_blob_creator.cc`、`runtime_enabled_features.json5` 等 | 种子 | ✅ **已合入**(见上表;原评估备注保留) **新增**:上游 `012` 假定 148 树里已有 Bromite 的 `ShuffleSubchannelColorData(const void*, const SkImageInfo&, int, int)`,我们基线没有;Cromite 那份签名是 `(const SkPixmap&, int, int)`,要按 162 基线重写成上游 012/013/016 认的签名 |
+| 0012 | `canvas-image-data` | 012 | `base_rendering_context_2d.cc`、`image_data_buffer.cc`、`static_bitmap_image.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 6 个 hunk 冲突;依赖 0011 |
+| 0013 | `canvas-to-data-url` | 013 | `html_canvas_element.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 自动打上(`-F3`);依赖 0011 的函数签名 |
+| 0014 | `canvas-measure-text` | 015 | `base_rendering_context_2d.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 1 个 hunk 冲突;依赖 0012(同一函数上游改两次) |
+| 0015 | `client-rects` | 014 | `document.cc`、`element.{cc,h}`、`range.cc`、`quad_f.{cc,h}` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 5 个 hunk 冲突(`element.*` 那部分与 007 相关,而 007 暂不采用 → 只取 DOMRect/QuadF 侧) |
+| 0016 | `audio` | 003 | `offline_audio_context.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 2 个 hunk 冲突 |
+| 0017 | `fonts` | 006(或 Cromite Android 字体补丁) | `font_cache.cc` / `font_cache_android.cc` | fonts | ✅ **已合入**(见上表;原评估备注保留) 1 个 hunk 冲突 |
+| 0018 | `screen-and-viewport` | 自研(上游只定义开关无消费点) | `core/frame/screen.cc`、`window.cc`、`visual_viewport.cc` | 分辨率/DPR/orientation | ✅ **已合入**(见上表;原评估备注保留) 待做 |
 | 0019 | `webrtc-leak-guard` | Cromite `webRTC-do-not-expose-local-IP-addresses` | `content/browser/media/webrtc/*`、`peerconnection/*` | 策略/代理 | 待做 |
 | 0020 | `per-profile-network` | 自研 + Cromite `DoH-improvements` | `network_context_impl.cc`、`net/proxy_resolution/*` | 代理/DoH/QUIC | 待做 |
 | 0021 | `media-devices` | 自研 | `modules/mediastream/media_devices.cc`、`content/browser/renderer_host/media/*` | media.* | 待做 |
@@ -89,7 +101,7 @@
 | 需 `-F3` 模糊才落上(5) | 007、011、013、016、020 |
 | 落不下(5) | 003(2 hunk)、006(1)、012(6)、014(5)、015(1) |
 
-**"能打上"不等于"能用"**,逐条看下来三类问题:
+**"能打上"不等于"能用"**,逐条看下来三类问题(0008~0017 已把 14 条全部消化:能自动落的重放、落不下的按语义重写;结论见上表):
 
 1. **种子模型**(系统性,已在前两条合入时改掉):`std::stoull(--fingerprint)` 在
    我们的 32 位 hex 种子下**抛异常崩渲染进程**(005×2 / 021),`StringToUint64`
@@ -104,10 +116,14 @@
 | 缺口 | 现象 | 归口 |
 |---|---|---|
 | 浏览器进程读不到 per-env 开关 | 0003 只把 `aurora-env.switches` 追加到**渲染进程**命令行;浏览器进程里 `client_hints.cc`(导航请求头 `Sec-CH-UA-*`)、`WebContents` 级 UA 串仍读浏览器进程命令行,per-env 下是空转(不产生错误值,但也不伪装)。Android 上 JS 的 `navigator.userAgent` 也来源于浏览器进程下发的 UA 串 | 0004b(与 0019 的 per-profile 网络同机制:按 `BrowserContext::GetPath()` 读清单) |
-| Android 平板 `mobile` 位 | `platform=android` 时 `metadata->mobile` 固定为 `true`;平板人格(默认请求桌面版)应可为 `false`,需要单独的形态位 | 0004b 或 0017(屏幕/视口) |
-| `form_factors` | 未覆盖(UA-CH 的 `Sec-CH-UA-Form-Factors`) | 0017 |
+| Android 平板 `mobile` 位 | `platform=android` 时 `metadata->mobile` 固定为 `true`;平板人格(默认请求桌面版)应可为 `false`,需要单独的形态位 | 0004b 或 0018b(屏幕/视口) |
+| `form_factors` | 未覆盖(UA-CH 的 `Sec-CH-UA-Form-Factors`) | 0018b |
 | 只改时区不改时钟 | `--timezone` 只换 ICU 默认时区;`Date.now()` / `performance.now()` 仍是真实 UTC 时间,不改时钟偏移与时间加速 | 不做(指纹面只要求时区一致) |
-| WebGL 配置表只覆盖桌面 | 上游 011 的 `webgl_config_data.h` 只有 windows/macos 机型,`platform=android` 时 `GetActiveWebGLConfig()` 返回 nullptr(不伪装 `UNMASKED_VENDOR/RENDERER_WEBGL` 等) | 0008 补 Android 配置池(Adreno/Mali)或另立 0008b |
+| Android GPU 池是典型值 | 0008 新增的 5 款 Android 配置(Adreno 740/730、Mali-G715/G610、Xclipse 920)参数取公开 WebGL report 的移动 GLES 典型值(纹理 16384、varying 60 分量、片元 uniform 224 向量、MSAA 4x),不是逐机型真机采样;真机换数据只改 `webgl_config_data.h` 数组 | 后续真机采样校准;linux 平台仍不伪装(无池) |
+| 屏幕与视口未联动 | 0018 只覆盖 `screen.*` 与 `devicePixelRatio`;`window.innerWidth/innerHeight`、`documentElement.clientWidth`、`matchMedia('(resolution: Xdppx)')`、`outerWidth/outerHeight` 仍是真实值 —— 移动端仿真(412×915/DPR 2.625)下这几项与 `screen` 对不上 | 0018b(与 Console 的视口仿真一起做) |
+| 字体只伪装 android 人格 | 0017 仅在 `platform=android` 时把字体集合收敛到 AOSP 白名单;`platform=windows/macos` 时 Android 宿主上既没有桌面字体也不能替换,字体面不自洽 | 0017b(随附字体包)或桌面版内核 |
+| 音频只覆盖离屏渲染 | 0016 扰动 `OfflineAudioContext` 结果样本(音频指纹主入口);实时 `AudioContext` 的 `AnalyserNode` 读回未处理(实时数据本身随时间变,无稳定指纹) | 不做(除非发现稳定用法) |
+| 画布噪声入口不全 | 0012/0013/0009 覆盖 getImageData / toDataURL / toBlob / convertToBlob / WebGL readPixels;`drawImage(canvas)` → WebGL `texImage2D(canvas)` / `OffscreenCanvas` 转 `VideoFrame` / WebGPU 读回尚未覆盖 | 0011b 扩展(若真机回归页出现差异) |
 | 闭影子根 | 上游 007 的 `fakeShadowRoot` 未采用,闭模式 `attachShadow` 的 root 仍拿不到 | 不做(不做增表面的补丁) |
 | 版本池是静态表 | `fingerprint_data.h` 里 Chromium/Edge/Android 版本号随基线手动刷新 | 升内核时随 `CHROMIUM_VERSION` 一起改 |
 
@@ -126,7 +142,7 @@
 - [ ] 0004b 浏览器进程侧按 BrowserContext 注入(导航请求头与 WebContents 级 UA,见下"已知缺口")
 - [x] 0005 时区(per-env,`--timezone`;上游 018 语义,实现改为 `Init()` 装一次 + 忽略宿主变更,不破坏 DevTools override)
 - [x] 0006 自动化信号(webdriver / headless UA)、0007 硬件并发与设备内存(种子选池)
-- [ ] 0008~0010 WebGL 三条(0008 要改种子 + 修 fuzz 落点 + 补 Android GPU 配置)
-- [ ] 0011~0017 canvas 家族(先补 0011 Bromite/Cromite 噪声底座,再落 012/013/014/015/003/006)
-- [ ] 0018~0022 自研缺口(屏幕、WebRTC、网络、媒体设备、传感器)
+- [x] 0008~0010 WebGL 三条(种子改 SeedSelect、修 fuzz 落点、补 Android GPU 池 5 款、readPixels、时序)
+- [x] 0011~0014 canvas 家族(自研噪声底座 + getImageData/EncodeImage + toDataURL + measureText)
+- [x] 0015~0018 client rects、audio、fonts(Android 白名单)、screen/DPR
 - [ ] 0023 摘 ungoogled core(去遥测)

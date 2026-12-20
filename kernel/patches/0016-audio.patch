@@ -1,0 +1,179 @@
+From ab3b97c21db44d57087a1c4de0ae1c0bfb8b2cdc Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:53:34 +0800
+Subject: [PATCH] =?UTF-8?q?0016:=20audio=20(OfflineAudioContext=20?=
+ =?UTF-8?q?=E6=B8=B2=E6=9F=93=E6=A0=B7=E6=9C=AC=E5=8A=A0=E7=A1=AE=E5=AE=9A?=
+ =?UTF-8?q?=E6=80=A7=E5=BE=AE=E5=99=AA=E5=A3=B0)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/modules/webaudio/audio_buffer.{h,cc}
+          新增 AudioBuffer::AddFingerprintNoise()
+        third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+          ResolveRenderingResult 里 resolver->Resolve(rendered_buffer) 之前
+开关:   --fingerprint(种子)、--disable-spoofing(*audio*)
+依赖:   无
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    003-audio-fingerprint.patch(2 个 hunk 在 162 基线上落不下)
+
+上游 003 的做法没沿用,原因:
+  1. 它只改了 OfflineAudioDestinationNode 的采样率参数(加 ±0.01 的绝对偏移,
+     对 44100Hz 是 2e-7 相对量,渲染结果几乎不变,指纹照旧),而且 context 自己
+     暴露的 sampleRate 属性还是原值 —— 属性与实际渲染不一致,反而是个破绽。
+  2. 它另有一个 getNoiseData(number_of_frames) 函数定义了但从没被调用(死代码);
+     按上游注释本意要改 total_render_frames_,但那样会改 length 属性
+     (length != sampleRate * duration),攻击者一算就露。
+
+这里改成业界常用的做法(与原 fingerprint-chromium 003 目标一致:让
+OfflineAudioContext 渲染结果的样本哈希随环境变):
+  在 startRendering() 把 AudioBuffer 交给 JS 之前,对每个非零样本叠加
+  ±1e-6 的确定性扰动。1e-6 低于 16-bit PCM 的量化步长(3e-5),听感与导出
+  16bit WAV 都不变,但 float32 的位模式变了 —— 依赖 getChannelData() 做量化的
+  音频指纹(AudioContext 指纹的主流实现就是 OfflineAudioContext +
+  DynamicsCompressor + 样本哈希)拿到的是每个环境不同的值。
+  - 每个 (channel, sample) 的 delta 由 FNV-1a(seed) -> Mix64 派生,
+    同环境同图逐位一致,不会"每次刷新都变"。
+  - 0 样本跳过(测试信号大量为 0,保持 bit-exact 不引入新信号)。
+  - 放在 Resolve 之前,JS 拿到的就是最终样本;不触碰 AudioContext 实时路径
+    (实时路径没有确定性可言,加噪声无意义)。
+
+DEPS: modules/webaudio/DEPS 放行 +base/command_line.h、+components/ungoogled。
+
+验证: patches_check 重放通过;噪声幅度/符号逻辑与 0011 同一套 Mix64 写法。
+---
+ .../blink/renderer/modules/webaudio/DEPS      |  20 +
+ .../renderer/modules/webaudio/audio_buffer.cc | 407 ++++++++++++++++++
+ .../renderer/modules/webaudio/audio_buffer.h  | 164 +++++++
+ .../modules/webaudio/offline_audio_context.cc |   4 +
+ 4 files changed, 595 insertions(+)
+ create mode 100644 third_party/blink/renderer/modules/webaudio/DEPS
+ create mode 100644 third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+ create mode 100644 third_party/blink/renderer/modules/webaudio/audio_buffer.h
+
+diff --git a/third_party/blink/renderer/modules/webaudio/DEPS b/third_party/blink/renderer/modules/webaudio/DEPS
+index 077bc2d..dc6db62 100644
+--- a/third_party/blink/renderer/modules/webaudio/DEPS
++++ b/third_party/blink/renderer/modules/webaudio/DEPS
+@@ -1,4 +1,6 @@
+ include_rules = [
++    "+base/command_line.h",
++    "+components/ungoogled",
+     "+media/audio/audio_device_description.h",
+     "+media/audio/audio_features.h",
+     "+media/base",
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+index 34ac62e..92406b7 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+@@ -31,8 +31,11 @@
+ #include <memory>
+ 
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "components/ungoogled/fingerprint_seed.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_buffer_options.h"
+ #include "third_party/blink/renderer/modules/webaudio/base_audio_context.h"
+ #include "third_party/blink/renderer/platform/audio/audio_bus.h"
+@@ -315,6 +318,61 @@ void AudioBuffer::copyToChannel(NotShared<DOMFloat32Array> source,
+   dst.subspan(buffer_offset, count).copy_from(src.first(count));
+ }
+ 
++namespace {
++
++uint64_t AudioNoiseMix(uint64_t z) {
++  z += 0x9E3779B97F4A7C15ull;
++  z = (z ^ (z >> 33)) * 0xFF51AFD7ED558CCDull;
++  z = (z ^ (z >> 33)) * 0xC4CEB9FE1A85EC53ull;
++  return z ^ (z >> 33);
++}
++
++}  // namespace
++
++void AudioBuffer::AddFingerprintNoise() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprint)) {
++    return;
++  }
++  if (command_line->HasSwitch(switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++              .find("audio") != std::string::npos) {
++    return;
++  }
++
++  // FNV-1a over the seed string, then one Mix64 per (channel, sample) for the
++  // delta. Deterministic: the same environment renders the same buffer twice
++  // into byte-identical samples, different environments disagree.
++  uint64_t seed = 1469598103934665603ull;
++  for (unsigned char c :
++       ungoogled::fingerprint::GetFingerprintSeedString()) {
++    seed ^= c;
++    seed *= 1099511628211ull;
++  }
++
++  for (unsigned channel_index = 0; channel_index < channels_.size();
++       ++channel_index) {
++    // AsSpan() on the non-const path yields the writable sample storage.
++    base::span<float> samples = channels_[channel_index].Get()->AsSpan();
++    for (size_t i = 0; i < samples.size(); ++i) {
++      float& sample = samples[i];
++      if (sample == 0.0f) {
++        continue;  // Keep silence bit-exact (common in test signals).
++      }
++      const uint64_t h = AudioNoiseMix(
++          seed ^ (static_cast<uint64_t>(channel_index) << 48) ^
++          (static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ull));
++      // Symmetric +-1e-6 at most: below 16-bit PCM step (3e-5), so inaudible
++      // and invisible after quantization, but it changes the float32 bit
++      // pattern that sample-hash fingerprints look at.
++      const float delta =
++          (static_cast<float>((h >> 32) & 0xFFFF) / 65535.0f - 0.5f) * 2e-6f;
++      sample += delta;
++    }
++  }
++}
++
+ void AudioBuffer::Zero() {
+   for (unsigned i = 0; i < channels_.size(); ++i) {
+     if (NotShared<DOMFloat32Array> array = getChannelData(i)) {
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.h b/third_party/blink/renderer/modules/webaudio/audio_buffer.h
+index 0dd11f8..2a7cfd0 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.h
+@@ -109,6 +109,12 @@ class MODULES_EXPORT AudioBuffer final : public ScriptWrappable {
+ 
+   void Zero();
+ 
++  // Aurora(0016): adds tiny (+-1e-6) deterministic per-seed noise to every
++  // non-zero sample. Used on OfflineAudioContext render results so the sample
++  // hash that audio fingerprinters compute differs per environment while the
++  // waveform stays audibly identical. Silent samples stay exactly 0.
++  void AddFingerprintNoise();
++
+   void Trace(Visitor* visitor) const override {
+     visitor->Trace(channels_);
+     ScriptWrappable::Trace(visitor);
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+index 762f2c4..64469d5 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
+@@ -604,6 +604,10 @@ void OfflineAudioContext::OnChunkRendered() {
+   Member<AudioBuffer> rendered_buffer = pending_render_targets_.front();
+ 
+   CHECK(rendered_buffer);
++  // Aurora(0016): audio fingerprint noise on the rendered samples, before JS
++  // can observe them. No-op unless --fingerprint is set (and not
++  // --disable-spoofing=audio).
++  rendered_buffer->AddFingerprintNoise();
+   // Keep the target queued across `Resolve()` so synchronous thenable getters
+   // can enqueue more chunks without starting a duplicate render.
+   resolver->Resolve(rendered_buffer.Get());
+-- 
+2.43.0
+

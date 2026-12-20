@@ -1,0 +1,308 @@
+From a48cd2d00ab6c501723e5e1cbe4284e00325637c Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:50:20 +0800
+Subject: [PATCH] =?UTF-8?q?0011:=20canvas-base-noise=20(=E7=94=BB=E5=B8=83?=
+ =?UTF-8?q?=E5=83=8F=E7=B4=A0=E6=89=B0=E5=8A=A8=E5=BA=95=E5=BA=A7:ShuffleS?=
+ =?UTF-8?q?ubchannelColorData=20+=20=E7=A7=8D=E5=AD=90=E6=B4=BE=E7=94=9F)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/platform/graphics/static_bitmap_image.{h,cc}
+          新增 static bool IsCanvasFingerprintNoiseEnabled()
+          新增 static void ShuffleSubchannelColorData(const void*, const SkImageInfo&, int, int)
+开关:   --fingerprint(种子)、--disable-spoofing(*canvas*)
+
+来源: 语义取自 Bromite/Cromite 的 canvas 子通道扰动
+  (Cromite patches/Multiple-fingerprinting-mitigations, GPL-3,见 THIRD_PARTY.md),
+  按 162 基线重写。上游 fingerprint-chromium 的 012/013/014/016 都假定
+  148 树里已有 Bromite 的 `ShuffleSubchannelColorData(const void* addr,
+  const SkImageInfo& info, int srcX, int srcY)`;我们 162 基线没有这个函数
+  (Cromite 那份签名是 `const SkPixmap&`),所以先立这条底座,后续 0009/0012/
+  0013/0014 只加调用点。
+
+实现(与 Bromite 原版的三处差异):
+  1. 种子派生: Bromite 用 base::RandDouble()/RandInt() 每次随机 —— 同一个环境
+     两次读画布结果不同,反而成了"每次都不一样"的强指纹。这里改成 pure
+     function(种子, 像素坐标): FNV-1a(指向 seed) -> Mix64 拆出 (x,y) 与通道
+     位掩码,同一环境读多少次都逐字节一致,换种子换噪声。
+  2. 预算: 改 (w*h)/128 取 2..10 个像素(上游 012 的改法);原版 (w+h)/128 在
+     小画布上几乎恒为 2。
+  3. 跳过纯黑/纯白,只翻 R/G/B 最低位(±1),alpha 不动;支持 RGBA_8888 /
+     BGRA_8888 / RGB_888x(016 readPixels 会用)/ RGB_565 / ARGB_4444 / Gray_8。
+     选点去重(最多重试 8 次),极小画布不重复占预算。
+
+接线: platform/graphics/DEPS 放行 +components/ungoogled;
+  platform/BUILD.gn deps 加 //components/ungoogled(base/command_line.h 已放行)。
+
+验证: patches_check 重放通过;扰动算法同/异种子一致性与 LSB 不变式在本地
+  桩测试里断言(见 commit 后脚本),真机编译留到下次 APK 构建。
+---
+ third_party/blink/renderer/platform/BUILD.gn  | 3231 +++++++++++++++++
+ .../blink/renderer/platform/graphics/DEPS     |  112 +
+ .../platform/graphics/static_bitmap_image.cc  |  187 +
+ .../platform/graphics/static_bitmap_image.h   |  186 +
+ 4 files changed, 3716 insertions(+)
+ create mode 100644 third_party/blink/renderer/platform/BUILD.gn
+ create mode 100644 third_party/blink/renderer/platform/graphics/DEPS
+ create mode 100644 third_party/blink/renderer/platform/graphics/static_bitmap_image.h
+
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 509d9d5..12edfc6 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1912,6 +1912,7 @@ component("platform") {
+     "//components/paint_preview/common",
+     "//components/search_engines:search_engine_utils",
+     "//components/translate/core/language_detection",
++    "//components/ungoogled",
+     "//components/viz/client",
+     "//components/viz/common",
+     "//components/webrtc:net_address_utils",
+diff --git a/third_party/blink/renderer/platform/graphics/DEPS b/third_party/blink/renderer/platform/graphics/DEPS
+index 2567477..08667ef 100644
+--- a/third_party/blink/renderer/platform/graphics/DEPS
++++ b/third_party/blink/renderer/platform/graphics/DEPS
+@@ -13,6 +13,7 @@ include_rules = [
+     "+base/threading/sequenced_task_runner_handle.h",
+     "+cc",
+     "+components/paint_preview/common",
++    "+components/ungoogled",
+     "+components/viz/client",
+     "+components/viz/common",
+     "+gpu/config",
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+index c1d777f..9fe17e4 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -4,9 +4,16 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ 
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <string>
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/numerics/checked_math.h"
++#include "components/ungoogled/fingerprint_seed.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "gpu/command_buffer/client/gles2_interface.h"
+ #include "skia/ext/skia_utils_base.h"
+ #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
+@@ -78,6 +85,186 @@ sk_sp<SkImage> ResolveSourceImageForOrientation(const PaintImage& paint_image,
+ 
+ }  // namespace
+ 
++// Aurora(0011): canvas fingerprint noise helpers. The pattern is a pure
++// function of (--fingerprint seed, pixel coordinate), so every read of the
++// same canvas inside the same environment yields identical bytes, while
++// different environments get different bytes.
++namespace {
++
++uint64_t Mix64(uint64_t z) {
++  z += 0x9E3779B97F4A7C15ull;
++  z = (z ^ (z >> 33)) * 0xFF51AFD7ED558CCDull;
++  z = (z ^ (z >> 33)) * 0xC4CEB9FE1A85EC53ull;
++  return z ^ (z >> 33);
++}
++
++// Folds --fingerprint into a 64-bit seed. Returns false when canvas noise is
++// off for this process (no seed, or --disable-spoofing contains "canvas").
++bool GetCanvasNoiseSeed(uint64_t* seed) {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprint)) {
++    return false;
++  }
++  if (command_line->HasSwitch(switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++              .find("canvas") != std::string::npos) {
++    return false;
++  }
++  const std::string raw = ungoogled::fingerprint::GetFingerprintSeedString();
++  uint64_t h = 1469598103934665603ull;  // FNV-1a 64 offset basis
++  for (unsigned char c : raw) {
++    h ^= c;
++    h *= 1099511628211ull;
++  }
++  *seed = Mix64(h);
++  return true;
++}
++
++// Pure black / pure white pixels are left alone: blank canvases are often
++// fully transparent or fully white, and touching those is visible.
++bool IsProtectedPixel(const uint8_t* p, SkColorType ct) {
++  switch (ct) {
++    case kRGBA_8888_SkColorType:
++    case kBGRA_8888_SkColorType:
++    case kRGB_888x_SkColorType:
++      return (p[0] == 0 && p[1] == 0 && p[2] == 0) ||
++             (p[0] == 0xFF && p[1] == 0xFF && p[2] == 0xFF);
++    case kGray_8_SkColorType:
++      return p[0] == 0 || p[0] == 0xFF;
++    default:
++      return false;
++  }
++}
++
++// Flips the least-significant bit of R/G/B (a +-1 change), driven by |h|.
++// Alpha is never touched.
++void PerturbPixel(uint8_t* p, SkColorType ct, uint64_t h) {
++  // Three channel bits; make sure at least one is set so the pixel really
++  // changes (otherwise ~1 in 8 sampled pixels would be a no-op and the noise
++  // budget shrinks silently).
++  h &= 7;
++  if (h == 0) {
++    h = 1;
++  }
++  switch (ct) {
++    case kRGBA_8888_SkColorType:
++    case kRGB_888x_SkColorType:
++      p[0] ^= static_cast<uint8_t>(h & 1);
++      p[1] ^= static_cast<uint8_t>((h >> 1) & 1);
++      p[2] ^= static_cast<uint8_t>((h >> 2) & 1);
++      break;
++    case kBGRA_8888_SkColorType:
++      p[2] ^= static_cast<uint8_t>(h & 1);         // R
++      p[1] ^= static_cast<uint8_t>((h >> 1) & 1);  // G
++      p[0] ^= static_cast<uint8_t>((h >> 2) & 1);  // B
++      break;
++    case kGray_8_SkColorType:
++      p[0] ^= static_cast<uint8_t>(h & 1);
++      break;
++    case kRGB_565_SkColorType: {
++      uint16_t v;
++      std::memcpy(&v, p, sizeof(v));
++      v ^= static_cast<uint16_t>(((h & 1) << 11) | (((h >> 1) & 1) << 5) |
++                                 ((h >> 2) & 1));
++      std::memcpy(p, &v, sizeof(v));
++      break;
++    }
++    case kARGB_4444_SkColorType: {
++      uint16_t v;
++      std::memcpy(&v, p, sizeof(v));
++      v ^= static_cast<uint16_t>(((h & 1) << 8) | (((h >> 1) & 1) << 4) |
++                                 ((h >> 2) & 1));
++      std::memcpy(p, &v, sizeof(v));
++      break;
++    }
++    default:
++      break;
++  }
++}
++
++}  // namespace
++
++bool StaticBitmapImage::IsCanvasFingerprintNoiseEnabled() {
++  uint64_t seed = 0;
++  return GetCanvasNoiseSeed(&seed);
++}
++
++// static
++void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
++                                                   const SkImageInfo& info,
++                                                   int srcX,
++                                                   int srcY) {
++  (void)srcX;
++  (void)srcY;
++  uint64_t seed = 0;
++  if (!addr || !GetCanvasNoiseSeed(&seed)) {
++    return;
++  }
++  const int width = info.width();
++  const int height = info.height();
++  const int bytes_per_pixel = info.bytesPerPixel();
++  const size_t row_bytes = info.minRowBytes();
++  if (width <= 0 || height <= 0 || bytes_per_pixel <= 0 ||
++      row_bytes < static_cast<size_t>(width) * bytes_per_pixel) {
++    return;
++  }
++
++  // 2..10 pixels scaled by area (Bromite's budget): enough to break exact-hash
++  // fingerprinting without visibly changing the image.
++  int budget = (width * height) / 128;
++  if (budget > 10) {
++    budget = 10;
++  } else if (budget < 2) {
++    budget = 2;
++  }
++
++  uint8_t* const base = reinterpret_cast<uint8_t*>(const_cast<void*>(addr));
++  const SkColorType color_type = info.colorType();
++
++  struct Point {
++    int x;
++    int y;
++  };
++  std::array<Point, 10> used{};
++  int used_count = 0;
++
++  for (int i = 0; i < budget; ++i) {
++    int x = 0;
++    int y = 0;
++    bool fresh = false;
++    for (int attempt = 0; attempt < 8 && !fresh; ++attempt) {
++      const uint64_t h =
++          Mix64(seed ^ (static_cast<uint64_t>(i) << 32) ^
++                (static_cast<uint64_t>(attempt) * 0xD6E8FEB86659FD93ull));
++      x = static_cast<int>(h % static_cast<uint64_t>(width));
++      y = static_cast<int>((h >> 32) % static_cast<uint64_t>(height));
++      fresh = true;
++      for (int j = 0; j < used_count; ++j) {
++        if (used[j].x == x && used[j].y == y) {
++          fresh = false;
++          break;
++        }
++      }
++    }
++    if (!fresh) {
++      continue;  // Tiny canvas: no unused pixel left, spend no budget.
++    }
++    used[used_count++] = {x, y};
++
++    uint8_t* const pixel = base + static_cast<size_t>(y) * row_bytes +
++                           static_cast<size_t>(x) * bytes_per_pixel;
++    if (IsProtectedPixel(pixel, color_type)) {
++      continue;
++    }
++    const uint64_t pixel_hash = Mix64(
++        seed ^ (static_cast<uint64_t>(x) << 32) ^
++        (static_cast<uint64_t>(y) * 0x9E3779B97F4A7C15ull) ^
++        0xA24BAED4963EE407ull);
++    PerturbPixel(pixel, color_type, pixel_hash);
++  }
++}
++
+ scoped_refptr<StaticBitmapImage> StaticBitmapImage::Create(
+     PaintImage image,
+     ImageOrientation orientation) {
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.h b/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
+index 59e0d64..8da65e8 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
+@@ -125,6 +125,22 @@ class PLATFORM_EXPORT StaticBitmapImage : public Image {
+   // unspecified.
+   bool ReadPixelsWithOrientation(const SkPixmap& dst_pixmap);
+ 
++  // Aurora(0011): canvas fingerprint noise base (Bromite-style subchannel
++  // shuffling, re-implemented on the 162 baseline with a seed-derived pattern
++  // instead of base::RandDouble so the same seed always yields the same bytes).
++  // Returns true when --fingerprint is set and --disable-spoofing does not
++  // contain "canvas".
++  static bool IsCanvasFingerprintNoiseEnabled();
++
++  // Perturbs the RGB least-significant bits of a handful of pixels in |addr|
++  // (|info| describes format/stride; |srcX|/|srcY| are accepted for call-site
++  // parity with upstream but ignored). Alpha is never modified. No-op when
++  // canvas noise is disabled.
++  static void ShuffleSubchannelColorData(const void* addr,
++                                         const SkImageInfo& info,
++                                         int srcX,
++                                         int srcY);
++
+   virtual gfx::Size GetSize() const = 0;
+   virtual SkAlphaType GetAlphaType() const = 0;
+   virtual gfx::ColorSpace GetColorSpace() const = 0;

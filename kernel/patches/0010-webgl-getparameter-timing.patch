@@ -1,0 +1,121 @@
+From f69012d29d18c995407e15afd61ced97c66725bc Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:49:04 +0800
+Subject: [PATCH] =?UTF-8?q?0010:=20webgl-getparameter-timing=20(=E4=BC=AA?=
+ =?UTF-8?q?=E8=A3=85=E5=90=8E=E7=9A=84=20UNMASKED=5F*=20=E8=AF=BB=E5=8F=96?=
+ =?UTF-8?q?=E5=8A=A0=2016us=20=E6=97=B6=E5=BA=8F=E6=88=90=E6=9C=AC)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+          getParameter() 的两个 UNMASKED_* case(0008 落下的分支内)
+        third_party/blink/renderer/modules/webgl/webgl_fingerprint.{h,cc}
+新增:   ApplyWebGLUnmaskedParameterTimingDelay(pname)
+开关:   --fingerprint(种子)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    020-webgl-getparameter-timing.patch
+
+上游补丁在 162 基线上要 patch -F3(模糊匹配),按语义重放:读取被伪装的
+UNMASKED_VENDOR/RENDERER_WEBGL 后忙等约 16us。真实驱动读 GL 字符串要过一次
+GL 调用,直接返回常量会让这个接口在时序上明显"太快",是可测量的侧信道。
+只在 IsWebGLFingerprintEnabled() 为真时生效,未伪装的环境零开销。
+
+modules/webgl/DEPS 放行 +base/time/time.h。
+
+验证: patches_check 重放通过。16us 为上游原值,未做基准标定。
+---
+ third_party/blink/renderer/modules/webgl/DEPS  |  1 +
+ .../modules/webgl/webgl_fingerprint.cc         | 18 ++++++++++++++++++
+ .../renderer/modules/webgl/webgl_fingerprint.h |  4 ++++
+ .../webgl/webgl_rendering_context_base.cc      |  2 ++
+ 4 files changed, 25 insertions(+)
+
+diff --git a/third_party/blink/renderer/modules/webgl/DEPS b/third_party/blink/renderer/modules/webgl/DEPS
+index dfdba25..177b8ac 100644
+--- a/third_party/blink/renderer/modules/webgl/DEPS
++++ b/third_party/blink/renderer/modules/webgl/DEPS
+@@ -2,6 +2,7 @@ include_rules = [
+     "+base/command_line.h",
+     "+base/notimplemented.h",
+     "+base/strings/string_util.h",
++    "+base/time/time.h",
+     "+components/ungoogled",
+     "+device/vr/buildflags/buildflags.h",
+     "+device/vr/public/mojom/vr_service.mojom-blink.h",
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+index 450216c..d87509a 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+@@ -9,6 +9,7 @@
+ #include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/strings/string_util.h"
++#include "base/time/time.h"
+ #include "components/ungoogled/fingerprint_seed.h"
+ #include "components/ungoogled/ungoogled_switches.h"
+ #include "components/ungoogled/webgl_config_data.h"
+@@ -163,6 +164,23 @@ bool TryGetWebGLUnmaskedParameter(ScriptState* script_state,
+   return LookupWebGLParameter(script_state, pname, is_webgl2, out);
+ }
+ 
++void ApplyWebGLUnmaskedParameterTimingDelay(unsigned pname) {
++  if (pname != kUnmaskedVendorWebgl && pname != kUnmaskedRendererWebgl) {
++    return;
++  }
++  if (!IsWebGLFingerprintEnabled()) {
++    return;
++  }
++
++  // ~16us busy wait on the calling thread: upstream semantics, keeps
++  // getParameter(UNMASKED_*) from being measurably cheaper than the real GL
++  // string query path that a non-spoofed context would take.
++  const base::TimeTicks deadline =
++      base::TimeTicks::Now() + base::Microseconds(16);
++  while (base::TimeTicks::Now() < deadline) {
++  }
++}
++
+ bool TryGetWebGLShaderPrecision(unsigned shader_type,
+                                 unsigned precision_type,
+                                 bool is_webgl2,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h
+index 4bc1a0d..d594f0e 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h
+@@ -43,6 +43,10 @@ bool TryGetWebGLUnmaskedParameter(ScriptState* script_state,
+                                   bool is_webgl2,
+                                   ScriptValue* out);
+ 
++// Adds a small native timing cost for spoofed WEBGL_debug_renderer_info
++// parameters so repeated getParameter(UNMASKED_*) calls have realistic timing.
++void ApplyWebGLUnmaskedParameterTimingDelay(unsigned pname);
++
+ // Tries to override a getShaderPrecisionFormat() result. Returns true and fills
+ // |range| (min,max) and |*precision| when overridden; false otherwise.
+ bool TryGetWebGLShaderPrecision(unsigned shader_type,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 1749f85..34771b0 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -4413,6 +4413,7 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+         ScriptValue fingerprint_value;
+         if (TryGetWebGLUnmaskedParameter(script_state, pname, IsWebGL2(),
+                                          &fingerprint_value)) {
++          ApplyWebGLUnmaskedParameterTimingDelay(pname);
+           return fingerprint_value;
+         }
+         return WebGLAny(script_state,
+@@ -4427,6 +4428,7 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+         ScriptValue fingerprint_value;
+         if (TryGetWebGLUnmaskedParameter(script_state, pname, IsWebGL2(),
+                                          &fingerprint_value)) {
++          ApplyWebGLUnmaskedParameterTimingDelay(pname);
+           return fingerprint_value;
+         }
+         return WebGLAny(script_state,
+-- 
+2.43.0
+

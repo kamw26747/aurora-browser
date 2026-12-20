@@ -1,0 +1,183 @@
+From 83d4d706fa744eafd40d68f70153ae7228df6627 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:54:07 +0800
+Subject: [PATCH] =?UTF-8?q?0017:=20fonts=20(platform=3Dandroid=20=E6=97=B6?=
+ =?UTF-8?q?=E5=8F=AA=E6=9A=B4=E9=9C=B2=20AOSP=20=E6=A0=87=E5=87=86?=
+ =?UTF-8?q?=E5=AD=97=E4=BD=93,=E9=9A=90=E8=97=8F=E5=8E=82=E5=95=86?=
+ =?UTF-8?q?=E5=AD=97=E4=BD=93)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/platform/fonts/font_cache.cc
+          FontCache::GetFontPlatformData() —— 非 AOSP family 直接 return nullptr,
+          Blink 走它本来对该 family 的 fallback 路径
+开关:   --fingerprint、--fingerprint-platform=android、--disable-spoofing(*font*)
+依赖:   无
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    006-font-fingerprint.patch(1 个 hunk 落不下:它拦在 148 的
+    FontFaceCreationType::kCreateFontByFamily 与 162 的
+    FontFaceCreationType::kFamily 名字不同)
+
+为什么没沿用上游 006 的策略(它也是自研风格,不是 Bromite 原版):
+  1. 上游按"声称平台"给每个 family 算 std::hash(seed+family),在声称平台表内
+     就"用当前系统字体表里随机挑一个替换" —— 等于声称有 Arial 实际用 Roboto
+     渲染,fonts.check('Arial') 为 true 但量出来的字宽对不上,是"更明显的
+     不一致";跨平台表里也没有 android(上游只写了 windows/macos/linux)。
+  2. 上游把 2%/5% 隐藏当成"随机指纹"—— 隐藏是读同一份 seed 的确定性行为,
+     但 2% 这个比例意味着同一台机器上几乎看不到差异,只有跨机器才不同,
+     达不到"设备间不可关联"的目的,反而让检查结果随 family 抖动而不可预测。
+
+本实现(Android 优先的单一策略,不搞跨平台字体替换):
+  只有 platform=android 时启用"标准 AOSP 字体白名单":
+    放行: CSS 通用族名(sans-serif/serif/monospace/system-ui/-webkit-standard
+          等,以及 ui-*),及前缀匹配 roboto / noto / droid / cutive /
+          coming soon(AOSP fonts.xml 里的真实家族,覆盖 Roboto 全系、
+          Noto Sans/Serif/CJK/Color Emoji/Symbols/各脚本 fallback)。
+    其余(三星 SamsungOne、小米 MiSans、华为 HarmonyOS Sans、OPPO Sans 等
+    OEM 字体)一律 return nullptr,交由 Blink 原有 fallback。
+  白色单里的 family 若在真机上不存在(比如桌面人格下写 Arial),行为与不伪装
+  时一致(找不到就 fallback),不制造"声称存在"的假象。
+  非 android 的 platform 不改动:Android 宿主上本来就没有 Windows/macOS 字体,
+  伪装成桌面时字体面本就不可能自洽,这部分列为已知缺口,留给桌面版内核或
+  后续 0017b(随附字体包)解决。
+
+DEPS: platform/DEPS 放行 +components/ungoogled、+base/strings/string_util.h;
+base/command_line.h 在 platform/DEPS 原本就有。
+
+验证: patches_check 重放通过。
+---
+ third_party/blink/renderer/platform/DEPS      | 126 ++++++++++++++++++
+ .../renderer/platform/fonts/font_cache.cc     |  70 ++++++++++
+ 2 files changed, 196 insertions(+)
+ create mode 100644 third_party/blink/renderer/platform/DEPS
+
+diff --git a/third_party/blink/renderer/platform/DEPS b/third_party/blink/renderer/platform/DEPS
+index 1f8f83d..9e0cc41 100644
+--- a/third_party/blink/renderer/platform/DEPS
++++ b/third_party/blink/renderer/platform/DEPS
+@@ -1,4 +1,5 @@
+ include_rules = [
++    "+components/ungoogled",
+     # To only allow a subset of base/ in Blink, we explicitly list all
+     # directories and files instead of writing 'base/'.
+     "+base/allocator/buildflags.h",
+@@ -35,6 +36,7 @@ include_rules = [
+     "+base/run_loop.h",
+     "+base/strings/pattern.h",
+     "+base/strings/string_split.h",
++    "+base/strings/string_util.h",
+     "+base/strings/stringprintf.h",
+     "+base/strings/sys_string_conversions.h",
+     "+base/task/common/lazy_now.h",
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 375f5b5..148f2b4 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -35,17 +35,20 @@
+ #include <memory>
+ 
+ #include "base/byte_size.h"
++#include "base/command_line.h"
+ #include "base/debug/alias.h"
+ #include "base/feature_list.h"
+ #include "base/no_destructor.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/escape.h"
++#include "base/strings/string_util.h"
+ #include "base/system/sys_info.h"
+ #include "base/timer/elapsed_timer.h"
+ #include "base/trace_event/process_memory_dump.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "skia/ext/font_utils.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -154,6 +157,63 @@ const FontPlatformData* FontCache::SystemFontPlatformData(
+ }
+ #endif
+ 
++namespace {
++
++// Aurora(0017): stock AOSP font families. AOSP ships Roboto, Noto (Sans/Serif/
++// CJK/Emoji/Symbols/script fallbacks), Droid (legacy) and a couple of demo
++// families; vendor skins add their own (SamsungOne, MiSans, HarmonyOS Sans,
++// Oppo Sans, ...). Only the stock set is exposed when the fingerprint platform
++// is android, so the font list stops identifying the OEM ROM.
++bool IsStockAndroidFontFamily(const std::string& family) {
++  // CSS generic families and Blink's built-ins are not real font names and
++  // must always resolve through the normal path.
++  static const char* const kAlwaysAllowed[] = {
++      "sans-serif",  "serif",      "monospace",     "cursive",
++      "fantasy",     "system-ui",  "-webkit-standard", "-webkit-body",
++      "-webkit-pictograph", "math", "ui-sans-serif", "ui-serif",
++      "ui-monospace", "ui-rounded", "emoji",        "fangsong",
++  };
++  const std::string lower = base::ToLowerASCII(family);
++  for (const char* allowed : kAlwaysAllowed) {
++    if (lower == allowed) {
++      return true;
++    }
++  }
++  static const char* const kPrefixes[] = {
++      "roboto",       // Roboto, Roboto Condensed/Slab/Mono/Flex
++      "noto",         // Noto Sans/Serif/CJK/Color Emoji/Symbols/script
++      "droid",        // legacy Droid Sans/Serif/Mono
++      "cutive",       // AOSP demo fonts
++      "coming soon",
++  };
++  for (const char* prefix : kPrefixes) {
++    if (base::StartsWith(lower, prefix)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// Whether the Android stock-font filter applies to this process:
++// --fingerprint set, --fingerprint-platform=android, and
++// --disable-spoofing not containing "font".
++bool IsAndroidFontFilterEnabled() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprint)) {
++    return false;
++  }
++  if (command_line->HasSwitch(switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++              .find("font") != std::string::npos) {
++    return false;
++  }
++  return base::ToLowerASCII(command_line->GetSwitchValueASCII(
++             switches::kFingerprintPlatform)) == "android";
++}
++
++}  // namespace
++
+ const FontPlatformData* FontCache::GetFontPlatformData(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+@@ -167,6 +227,16 @@ const FontPlatformData* FontCache::GetFontPlatformData(
+   }
+ #endif
+ 
++  // Aurora(0017): hide non-AOSP font families under platform=android so the
++  // exposed font list matches a stock device. Returning nullptr makes Blink
++  // fall back exactly as it would for a font the device does not have.
++  if (creation_params.CreationType() == FontFaceCreationType::kFamily &&
++      alternate_font_name != AlternateFontName::kLastResort &&
++      !creation_params.Family().empty() && IsAndroidFontFilterEnabled() &&
++      !IsStockAndroidFontFamily(creation_params.Family().Utf8())) {
++    return nullptr;
++  }
++
+   return font_platform_data_cache_.GetOrCreateFontPlatformData(
+       this, font_description, creation_params, alternate_font_name);
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,169 @@
+From 7a178e9bf08a19556d779e4c2b2ad8d32bec2940 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:56:45 +0800
+Subject: [PATCH] =?UTF-8?q?0018:=20screen-and-viewport=20(screen.*=20?=
+ =?UTF-8?q?=E4=B8=8E=20devicePixelRatio=20=E6=8C=89=E7=8E=AF=E5=A2=83?=
+ =?UTF-8?q?=E5=BC=80=E5=85=B3=E8=BF=94=E5=9B=9E)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/core/frame/screen.cc
+          Screen::GetRect(available) —— 一处覆盖 width/height/availWidth/
+          availHeight/availLeft/availTop(左/上恒 0,Android 无任务栏偏移)
+        third_party/blink/renderer/core/frame/local_dom_window.cc
+          LocalDOMWindow::devicePixelRatio()
+开关:   --fingerprint、--fingerprint-screen-width、--fingerprint-screen-height、
+        --fingerprint-device-scale-factor、--disable-spoofing(*screen*)
+依赖:   无(0001 已定义这四个开关,0002/0003 已透传到渲染进程,这条才开始消费)
+
+来源: 自研(fingerprint-chromium 的 001 只有开关定义,没有 screen/dpr 的消费点;
+  其 screen 开关在 148 树上由 runtime feature 消费,162 基线已移除那套 feature)。
+语义与 Console 的 aurora-env.switches 约定一致:
+  --fingerprint-screen-width/-height 是 CSS 像素(如 Pixel 8 Pro 412x915);
+  --fingerprint-device-scale-factor 是 JS 的 devicePixelRatio(2.625)。
+  两个值缺一或非法(非正整数 / dpr>10)时不生效,回退真实值,不写半个伪装。
+
+已知缺口(记在 README):
+  * window.innerWidth/innerHeight 仍是真实窗口尺寸,未与 screen 对齐
+    —— 改它要连带改 documentElement.clientWidth 与布局视口,否则 inner 与
+    clientWidth 不一致反而更显眼;这两项与屏幕尺寸的"移动端仿真一致性"
+    归 0018b(与 Console 的 viewport 仿真是同一件事)。
+  * matchMedia('(resolution: Xdppx)') 读的是 compositor 的真实 device scale,
+    与 JS 的 devicePixelRatio 覆盖不同源;改真 scale 会牵动渲染分辨率,
+    不在本补丁范围。设备上不配 --fingerprint-device-scale-factor 就一致。
+  * outerWidth/outerHeight 仍是真实窗口尺寸;Android 上 outer==inner,未改。
+
+DEPS: core/DEPS 在 0004/0007 已放行 +components/ungoogled、+base/command_line.h、
++base/strings/string_number_conversions.h,本补丁不动 DEPS。
+
+验证: patches_check 重放通过。
+---
+ .../renderer/core/frame/local_dom_window.cc   | 2948 +++++++++++++++++
+ .../blink/renderer/core/frame/screen.cc       |  250 ++
+ 2 files changed, 3198 insertions(+)
+ create mode 100644 third_party/blink/renderer/core/frame/local_dom_window.cc
+ create mode 100644 third_party/blink/renderer/core/frame/screen.cc
+
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index 3d6d076..986d5b4 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -32,11 +32,13 @@
+ 
+ #include "base/command_line.h"
+ #include "base/metrics/histogram_macros.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_id_helper.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "build/build_config.h"
+ #include "cc/input/snap_selection_strategy.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+ #include "net/storage_access_api/status.h"
+ #include "third_party/blink/public/common/dom/dom_node_id.h"
+@@ -1962,6 +1964,27 @@ double LocalDOMWindow::devicePixelRatio() const {
+     return 0.0;
+   }
+ 
++  // Aurora(0018): --fingerprint-device-scale-factor overrides the JS-visible
++  // ratio (2.625 for a Pixel 8 Pro, etc.). Note: this does not change the
++  // compositor's real scale, so resolution media queries still see the device
++  // ratio; callers in Aurora are expected to pair the two in the env file.
++  {
++    const base::CommandLine* command_line =
++        base::CommandLine::ForCurrentProcess();
++    if (command_line->HasSwitch(switches::kFingerprint) &&
++        !(command_line->HasSwitch(switches::kDisableSpoofing) &&
++          command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++                  .find("screen") != std::string::npos)) {
++      double dpr = 0.0;
++      if (base::StringToDouble(command_line->GetSwitchValueASCII(
++                                   switches::kFingerprintDeviceScaleFactor),
++                               &dpr) &&
++          dpr > 0.0 && dpr <= 10.0) {
++        return dpr;
++      }
++    }
++  }
++
+   return GetFrame()->DevicePixelRatio();
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index 8bc2c67..5b161ec 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -28,7 +28,10 @@
+ 
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ 
++#include "base/command_line.h"
+ #include "base/no_destructor.h"
++#include "base/strings/string_number_conversions.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -42,6 +45,43 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++// Aurora(0018): --fingerprint-screen-width / -height give the CSS-pixel screen
++// size the environment claims (e.g. 412x915 for a Pixel 8 Pro). Returns false
++// unless the seed is set, spoofing is not disabled for "screen", and both
++// values parse as positive ints.
++bool GetFingerprintScreenSize(int* width, int* height) {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprint)) {
++    return false;
++  }
++  if (command_line->HasSwitch(switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++              .find("screen") != std::string::npos) {
++    return false;
++  }
++  int w = 0;
++  int h = 0;
++  if (!base::StringToInt(
++          command_line->GetSwitchValueASCII(switches::kFingerprintScreenWidth),
++          &w) ||
++      !base::StringToInt(
++          command_line->GetSwitchValueASCII(switches::kFingerprintScreenHeight),
++          &h)) {
++    return false;
++  }
++  if (w <= 0 || h <= 0) {
++    return false;
++  }
++  *width = w;
++  *height = h;
++  return true;
++}
++
++}  // namespace
++
+ Screen::Screen(LocalDOMWindow* window, int64_t display_id)
+     : ExecutionContextClient(window), display_id_(display_id) {}
+ 
+@@ -173,6 +213,16 @@ bool Screen::isExtended() const {
+ gfx::Rect Screen::GetRect(bool available) const {
+   if (!DomWindow())
+     return gfx::Rect();
++  // Aurora(0018): report the environment's screen size for screen.width/height
++  // and screen.availWidth/availHeight, with availLeft/Top = 0 (Android has no
++  // multi-monitor taskbar offset).
++  {
++    int width = 0;
++    int height = 0;
++    if (GetFingerprintScreenSize(&width, &height)) {
++      return gfx::Rect(0, 0, width, height);
++    }
++  }
+   LocalFrame* frame = DomWindow()->GetFrame();
+   const display::ScreenInfo& screen_info = GetScreenInfo();
+   gfx::Rect rect = available ? screen_info.available_rect : screen_info.rect;

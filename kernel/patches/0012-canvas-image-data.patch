@@ -1,0 +1,85 @@
+From bf28779816d291e683a859fe64cfe2a8a5d6e5d6 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:51:15 +0800
+Subject: [PATCH] =?UTF-8?q?0012:=20canvas-image-data=20(getImageData=20?=
+ =?UTF-8?q?=E4=B8=8E=20ImageDataBuffer=20=E7=BC=96=E7=A0=81=E5=8A=A0?=
+ =?UTF-8?q?=E7=94=BB=E5=B8=83=E5=99=AA=E5=A3=B0)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+          getImageDataInternal() 的 readPixels 成功分支
+        third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+          EncodeImage() 开头(所有经 ImageDataBuffer 的导出:toDataURL/toBlob/
+          OffscreenCanvas.convertToBlob)
+开关:   --fingerprint(种子)、--disable-spoofing(*canvas*)
+依赖:   0011(ShuffleSubchannelColorData + IsCanvasFingerprintNoiseEnabled)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    012-canvas-get-image-data.patch(6 个 hunk 在 162 基线上落不下,按语义重写)
+
+与上游 012 的差异:
+  1. 不开新副本、不重写 StaticBitmapImage 里的扰动算法(那份重写是在 148 树
+     的 Bromite 函数体上改的,内容是把 RandDouble 换成 std::hash(seed+x+y) 的
+     字符串拼接;我们 0011 已经用 SeedSelect 同源的 FNV+Mix64 实现,语义等价
+     且不依赖 std::hash 的实现细节)。
+  2. getImageData 直接在 readPixels 成功后的 ImageData::GetSkPixmap() 上扰动
+     (上游同语义,变量名不同);不扰动 putImageData/drawImage 输入,不做双重
+     扰动(同一像素在一个调用里只经手一次)。
+  3. 上游把 RuntimeEnabledFeatures::FingerprintingCanvasImageDataNoiseEnabled()
+     换成命令行判断;这里统一走 0011 的 IsCanvasFingerprintNoiseEnabled()。
+
+验证: patches_check 重放通过。
+---
+ .../modules/canvas/canvas2d/base_rendering_context_2d.cc   | 7 +++++++
+ .../blink/renderer/platform/graphics/image_data_buffer.cc  | 7 +++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 368daca..1632b22 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1676,6 +1676,13 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+       SkIRect bounds =
+           snapshot->PaintImageForCurrentFrame().GetSkImageInfo().bounds();
+       DCHECK(!bounds.intersect(SkIRect::MakeXYWH(sx, sy, sw, sh)));
++    } else if (StaticBitmapImage::IsCanvasFingerprintNoiseEnabled()) {
++      // Aurora(0012): canvas fingerprint noise. Applied to the freshly read-back
++      // ImageData only, so putImageData/drawImage paths stay untouched and the
++      // same environment keeps returning the same bytes for the same canvas.
++      SkPixmap image_data_pixmap = image_data->GetSkPixmap();
++      StaticBitmapImage::ShuffleSubchannelColorData(
++          image_data_pixmap.writable_addr(), image_data_pixmap.info(), sx, sy);
+     }
+   }
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+index 2fa68f8..1caf9c6 100644
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
+@@ -33,6 +33,7 @@
+ #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
+ 
+ #include "base/compiler_specific.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/types/optional_util.h"
+@@ -152,6 +153,12 @@ base::span<const uint8_t> ImageDataBuffer::PixelData() const {
+ bool ImageDataBuffer::EncodeImage(const ImageEncodingMimeType mime_type,
+                                   const double& quality,
+                                   Vector<unsigned char>* encoded_image) const {
++  // Aurora(0012): every encode (toDataURL / toBlob / OffscreenCanvas convertToBlob
++  // that goes through ImageDataBuffer) carries the canvas noise.
++  if (StaticBitmapImage::IsCanvasFingerprintNoiseEnabled()) {
++    StaticBitmapImage::ShuffleSubchannelColorData(pixmap_.writable_addr(),
++                                                  pixmap_.info(), 0, 0);
++  }
+   std::optional<skhdr::Metadata> hdr_metadata =
+       ImageEncoderUtils::ToSkHdrMetadata(hdr_metadata_);
+   return ImageEncoder::Encode(encoded_image, pixmap_,
+-- 
+2.43.0
+

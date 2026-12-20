@@ -1,0 +1,301 @@
+From c89a8a4e55c8e954d2f55c6ed33165b022164368 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:52:54 +0800
+Subject: [PATCH] =?UTF-8?q?0015:=20client-rects=20(getClientRects=20/=20ge?=
+ =?UTF-8?q?tBoundingClientRect=20=E5=83=8F=E7=B4=A0=E7=BA=A7=E5=81=8F?=
+ =?UTF-8?q?=E7=A7=BB=E5=99=AA=E5=A3=B0)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/core/dom/document.{h,cc}
+          构造时按种子算本 Document 的偏移量(对 x/y 用独立域)
+        third_party/blink/renderer/core/dom/element.{h,cc}
+          getClientRects() / GetBoundingClientRectNoLifecycleUpdate()
+        third_party/blink/renderer/core/dom/range.cc
+          Range::getClientRects() / Range::getBoundingClientRect()
+        ui/gfx/geometry/quad_f.{h,cc}
+          新增 QuadF::Offset(x, y)(退化四边形不动)
+开关:   --fingerprint(种子)、--disable-spoofing(*clientrects*)
+依赖:   无(不依赖 0011;这是 DOM 版面侧,不是画布侧)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    014-client-rects.patch(5 个 hunk 在 162 基线上落不下:它改的是 148 树里
+    Bromite 留下的 RuntimeEnabledFeatures::FingerprintingClientRectsNoise
+    和 Document::noise_factor_x_ 字段,162 基线里这两样都不存在)
+
+本补丁重写的部分:
+  1. 162 没有 noise_factor_/,全部由本补丁引入:Document 新增
+     ClientRectsNoiseEnabled()/Dx()/Dy(),构造期由 SeedSelect 定值,
+     范围 ±0.001 px(上游 014 的 `norm_x * 0.002`,`norm_x`∈[-0.5,0.5])。
+     固定 per-Document 而不再每次调用随机(否则同一 DOM 两次读不一样,更显眼)。
+     标签用 "clientrects:x"/"clientrects:y",与 0014 的 "canvas:measuretext"
+     以及 UA/GPU/硬件各面域隔离 —— 上游 014 的 x/y 标签沿用了
+     "clientrects_noise_x"(和 015 的 measuretext 标签串了)。
+  2. x/y 独立取值:上游 014 是从同一 seed 加不同后缀算的 ✓,保留。
+  3. 元素侧不是 Scale 而是 Offset(像素平移);对"绝对定位且 top/left 是 0 或
+     固定值"的元素跳过偏移(ShouldSkipClientRectsOffset),否则
+     getBoundingClientRect().left != offsetLeft 会直接暴露偏移存在。
+  4. Range 侧同样走 Offset;QuadF 新增 Offset() 并跳过零宽/零高退化四边形
+     (折叠选区保持精确 0,不破坏别处 is_empty 语义)。
+
+上游 014 里 Element.fakeShadowRoot 相关改动(与 007 同源)不采用,理由同 0006。
+DEPS: core/DEPS 在 0004 已放行 +components/ungoogled 与 +base/command_line.h,
+本补丁不需要再动。
+
+验证: patches_check 重放通过。
+---
+ .../blink/renderer/core/dom/document.cc       |   30 +
+ .../blink/renderer/core/dom/document.h        | 3572 +++++++++++++++++
+ .../blink/renderer/core/dom/element.cc        |   31 +
+ third_party/blink/renderer/core/dom/element.h |    3 +
+ third_party/blink/renderer/core/dom/range.cc  |   17 +-
+ ui/gfx/geometry/quad_f.cc                     |   15 +
+ ui/gfx/geometry/quad_f.h                      |    6 +
+ 7 files changed, 3673 insertions(+), 1 deletion(-)
+ create mode 100644 third_party/blink/renderer/core/dom/document.h
+
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index dcff512..0756e79 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -36,6 +36,7 @@
+ #include <utility>
+ 
+ #include "base/auto_reset.h"
++#include "base/command_line.h"
+ #include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/dcheck_is_on.h"
+@@ -52,6 +53,8 @@
+ #include "cc/animation/animation_timeline.h"
+ #include "cc/input/overscroll_behavior.h"
+ #include "cc/input/scroll_snap_data.h"
++#include "components/ungoogled/fingerprint_seed.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "mojo/public/cpp/bindings/lib/wtf_hash_util.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+@@ -1147,6 +1150,33 @@ Document::Document(const DocumentInit& initializer,
+       data_(MakeGarbageCollected<DocumentData>(GetExecutionContext())) {
+   TRACE_EVENT("blink", "Document::Document", perfetto::Flow::FromPointer(this));
+   DCHECK(agent_);
++  {
++    // Aurora(0015): client rect noise offsets, +-0.001px, fixed per Document.
++    // Seeded with SeedSelect so the same environment reports the same rects on
++    // every load while different environments disagree; x and y use separate
++    // domains so they are not linked.
++    const base::CommandLine* command_line =
++        base::CommandLine::ForCurrentProcess();
++    if (command_line->HasSwitch(switches::kFingerprint) &&
++        !(command_line->HasSwitch(switches::kDisableSpoofing) &&
++          command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++                  .find("clientrects") != std::string::npos)) {
++      constexpr uint32_t kSteps = 2001;  // spans [-0.5, 0.5] in 1/2000 steps
++      const double nx =
++          static_cast<double>(
++              ungoogled::fingerprint::SeedSelect("clientrects:x", kSteps)) /
++              (kSteps - 1) -
++          0.5;
++      const double ny =
++          static_cast<double>(
++              ungoogled::fingerprint::SeedSelect("clientrects:y", kSteps)) /
++              (kSteps - 1) -
++          0.5;
++      client_rects_noise_enabled_ = true;
++      client_rects_noise_dx_ = static_cast<float>(nx * 0.002);
++      client_rects_noise_dy_ = static_cast<float>(ny * 0.002);
++    }
++  }
+   if (base::FeatureList::IsEnabled(features::kDelayAsyncScriptExecution) &&
+       features::kDelayAsyncScriptExecutionDelayByDefaultParam.Get()) {
+     script_runner_delayer_->Activate();
+diff --git a/third_party/blink/renderer/core/dom/document.h b/third_party/blink/renderer/core/dom/document.h
+index 9631b62..c756724 100644
+--- a/third_party/blink/renderer/core/dom/document.h
++++ b/third_party/blink/renderer/core/dom/document.h
+@@ -1834,6 +1834,14 @@ class CORE_EXPORT Document : public ContainerNode,
+   void AdjustRectForScrollAndAbsoluteZoom(gfx::RectF&,
+                                           const LayoutObject&) const;
+ 
++  // Aurora(0015): per-document client rect noise. Enabled only when
++  // --fingerprint is set and --disable-spoofing does not contain
++  // "clientrects"; the offsets are fixed for the lifetime of the Document and
++  // are +-0.001px at most (seeded by SeedSelect with domain "clientrects:*").
++  bool ClientRectsNoiseEnabled() const { return client_rects_noise_enabled_; }
++  float ClientRectsNoiseDx() const { return client_rects_noise_dx_; }
++  float ClientRectsNoiseDy() const { return client_rects_noise_dy_; }
++
+   ElementDataCache* GetElementDataCache() { return element_data_cache_.Get(); }
+ 
+   void DidLoadAllScriptBlockingResources();
+@@ -3014,6 +3022,10 @@ class CORE_EXPORT Document : public ContainerNode,
+   double overscroll_accumulated_delta_x_ = 0;
+   double overscroll_accumulated_delta_y_ = 0;
+ 
++  bool client_rects_noise_enabled_ = false;
++  float client_rects_noise_dx_ = 0.0f;
++  float client_rects_noise_dy_ = 0.0f;
++
+   uint64_t dom_tree_version_;
+   static uint64_t global_tree_version_;
+ 
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index c1691b5..36bd028 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -290,6 +290,7 @@
+ #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
+ #include "third_party/blink/renderer/core/skeleton/skeleton_loader.h"
+ #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
++#include "third_party/blink/renderer/core/style/computed_style.h"
+ #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+ #include "third_party/blink/renderer/core/style/style_interest_delay.h"
+ #include "third_party/blink/renderer/core/svg/svg_a_element.h"
+@@ -3621,6 +3622,21 @@ void Element::ClientQuads(Vector<gfx::QuadF>& quads) const {
+   }
+ }
+ 
++bool Element::ShouldSkipClientRectsOffset() const {
++  if (!GetLayoutObject() || !GetLayoutObject()->Style()) {
++    return false;
++  }
++  const ComputedStyle& style = *GetLayoutObject()->Style();
++  if (style.GetPosition() != EPosition::kAbsolute) {
++    return false;
++  }
++  const Length& top = style.Top();
++  const Length& left = style.Left();
++  const bool top_is_deterministic = top.IsZero() || top.IsFixed();
++  const bool left_is_deterministic = left.IsZero() || left.IsFixed();
++  return top_is_deterministic && left_is_deterministic;
++}
++
+ DOMRectList* Element::getClientRects() {
+   Vector<gfx::RectF> rects = GetClientRectsNoAdjustment();
+   if (rects.empty()) {
+@@ -3632,6 +3648,15 @@ DOMRectList* Element::getClientRects() {
+     GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
+                                                      *element_layout_object);
+   }
++  // Aurora(0015): per-document client rect noise.
++  if (GetDocument().ClientRectsNoiseEnabled() &&
++      !ShouldSkipClientRectsOffset()) {
++    const float dx = GetDocument().ClientRectsNoiseDx();
++    const float dy = GetDocument().ClientRectsNoiseDy();
++    for (auto& rect : rects) {
++      rect.Offset(dx, dy);
++    }
++  }
+   return MakeGarbageCollected<DOMRectList>(rects);
+ }
+ 
+@@ -3715,6 +3740,12 @@ gfx::RectF Element::GetBoundingClientRectNoLifecycleUpdate() const {
+   DCHECK(element_layout_object);
+   GetDocument().AdjustRectForScrollAndAbsoluteZoom(result,
+                                                    *element_layout_object);
++  // Aurora(0015): per-document client rect noise.
++  if (GetDocument().ClientRectsNoiseEnabled() &&
++      !ShouldSkipClientRectsOffset()) {
++    result.Offset(GetDocument().ClientRectsNoiseDx(),
++                  GetDocument().ClientRectsNoiseDy());
++  }
+   return result;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/dom/element.h b/third_party/blink/renderer/core/dom/element.h
+index ebc6db6..ed55cd1 100644
+--- a/third_party/blink/renderer/core/dom/element.h
++++ b/third_party/blink/renderer/core/dom/element.h
+@@ -667,6 +667,9 @@ class CORE_EXPORT Element : public ContainerNode {
+   gfx::Rect VisibleBoundsRespectingClipsInLocalRoot() const;
+ 
+   DOMRectList* getClientRects();
++  // Aurora(0015): true for absolutely positioned elements with deterministic
++  // top/left, where offsetting the rect would contradict offsetLeft/offsetTop.
++  bool ShouldSkipClientRectsOffset() const;
+   HeapVector<Member<DOMQuad>> getBoxQuads(const BoxQuadOptions* options,
+                                           ExceptionState&) const;
+   DOMQuad* convertQuadFromNode(
+diff --git a/third_party/blink/renderer/core/dom/range.cc b/third_party/blink/renderer/core/dom/range.cc
+index 90e8349..7f63d21 100644
+--- a/third_party/blink/renderer/core/dom/range.cc
++++ b/third_party/blink/renderer/core/dom/range.cc
+@@ -1671,6 +1671,15 @@ DOMRectList* Range::getClientRects() const {
+   Vector<gfx::QuadF> quads;
+   GetBorderAndTextQuads(quads);
+ 
++  // Aurora(0015): per-document client rect noise.
++  if (owner_document_->ClientRectsNoiseEnabled()) {
++    const float dx = owner_document_->ClientRectsNoiseDx();
++    const float dy = owner_document_->ClientRectsNoiseDy();
++    for (gfx::QuadF& quad : quads) {
++      quad.Offset(dx, dy);
++    }
++  }
++
+   return MakeGarbageCollected<DOMRectList>(quads);
+ }
+ 
+@@ -1678,7 +1687,13 @@ DOMRect* Range::getBoundingClientRect() const {
+   // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
+   // impact is understood.
+   SyncScrollAttemptHeuristic::DidAccessScrollOffset();
+-  return DOMRect::FromRectF(BoundingRect());
++  auto rect = BoundingRect();
++  // Aurora(0015): per-document client rect noise.
++  if (owner_document_->ClientRectsNoiseEnabled()) {
++    rect.Offset(owner_document_->ClientRectsNoiseDx(),
++                owner_document_->ClientRectsNoiseDy());
++  }
++  return DOMRect::FromRectF(rect);
+ }
+ 
+ // TODO(editing-dev): We should make
+diff --git a/ui/gfx/geometry/quad_f.cc b/ui/gfx/geometry/quad_f.cc
+index b6306c2..23ec076 100644
+--- a/ui/gfx/geometry/quad_f.cc
++++ b/ui/gfx/geometry/quad_f.cc
+@@ -137,6 +137,21 @@ void QuadF::Scale(float x_scale, float y_scale) {
+   p4_.Scale(x_scale, y_scale);
+ }
+ 
++void QuadF::Offset(float x_offset, float y_offset) {
++  const auto [min, max] = Extents();
++  const float width = max.x() - min.x();
++  const float height = max.y() - min.y();
++  // Degenerate quads (e.g. collapsed ranges) keep exact zeros so that
++  // "empty" checks elsewhere still hold.
++  if (WithinEpsilon(width, 0.0f) || WithinEpsilon(height, 0.0f)) {
++    return;
++  }
++  p1_.Offset(x_offset, y_offset);
++  p2_.Offset(x_offset, y_offset);
++  p3_.Offset(x_offset, y_offset);
++  p4_.Offset(x_offset, y_offset);
++}
++
+ void QuadF::operator+=(const Vector2dF& rhs) {
+   p1_ += rhs;
+   p2_ += rhs;
+diff --git a/ui/gfx/geometry/quad_f.h b/ui/gfx/geometry/quad_f.h
+index c9d21e3..05a20af 100644
+--- a/ui/gfx/geometry/quad_f.h
++++ b/ui/gfx/geometry/quad_f.h
+@@ -106,6 +106,12 @@ class COMPONENT_EXPORT(GEOMETRY) QuadF {
+   // Scale each point in the quad by the scale factors along each axis.
+   void Scale(float x_scale, float y_scale);
+ 
++  // Offset each point in the quad by the same amount along each axis.
++  void Offset(float offset) { Offset(offset, offset); }
++  // Offset each point in the quad by the offset values along each axis.
++  // Degenerate quads (zero width or height) are left untouched.
++  void Offset(float x_offset, float y_offset);
++
+   // Tests whether any part of the rectangle intersects with this quad.
+   // This only works for convex quads.
+   // This intersection is edge-inclusive and will return true even if the
+-- 
+2.43.0
+

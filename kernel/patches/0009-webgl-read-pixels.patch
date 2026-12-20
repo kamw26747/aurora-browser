@@ -1,0 +1,89 @@
+From 9f70f225e2781cbe9d105f2b7fa11586939f0e82 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:50:53 +0800
+Subject: [PATCH] =?UTF-8?q?0009:=20webgl-read-pixels=20(WebGL=20readPixels?=
+ =?UTF-8?q?=20=E8=AF=BB=E5=9B=9E=E5=8A=A0=E7=94=BB=E5=B8=83=E5=99=AA?=
+ =?UTF-8?q?=E5=A3=B0,=E7=A7=BB=E6=A4=8D=E4=B8=8A=E6=B8=B8=20016)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+          ReadPixelsHelper() 里 ContextGL()->ReadPixels() 之后
+开关:   --fingerprint(种子)、--disable-spoofing(*canvas*)
+依赖:   0008(include 顺序/DEPS)、0011(ShuffleSubchannelColorData 底座 +
+          IsCanvasFingerprintNoiseEnabled)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    016-webgl-readpixels.patch
+上游在 162 基线上要 patch -F3,按语义重放并收紧两处:
+
+1. 只处理 GL_RGBA / GL_RGB + GL_UNSIGNED_BYTE 两种读回(上游对"其他格式假设
+   为 RGBA",但 GL_LUMINANCE 等单字节格式会被按 4 字节/px 越界写;GL_ALPHA
+   在上游映射到 kAlpha_8 后又用 SkColor 解包改写,实际改的是亮度语义)。
+   其余 format/type 组合原样透传,不猜。
+2. 开关判断用 0011 的 IsCanvasFingerprintNoiseEnabled()(与 2D 路径同一套
+   --fingerprint / --disable-spoofing=canvas 语义),不再各写一遍命令行字符串。
+
+这样 WebGL readPixels 与 getImageData/toDataURL 对同一画布给出一致的噪声
+(同一 seed 派生同一扰动),不会出现"2D 有噪声、WebGL 没噪声"的对比差。
+
+验证: patches_check 重放通过;噪声函数本身见 0011 的桩测试。
+---
+ .../webgl/webgl_rendering_context_base.cc     | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 34771b0..6a019ab 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -152,6 +152,7 @@
+ #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/sk_image_info_hash.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/static_bitmap_image_transform.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/video_frame_image_util.h"
+@@ -170,6 +171,7 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
+ #include "third_party/skia/include/core/SkColorType.h"
+ #include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkImageInfo.h"
+ #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
+ #include "ui/gfx/geometry/size.h"
+ 
+@@ -5585,6 +5587,29 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+       return;
+     }
+     ContextGL()->ReadPixels(x, y, width, height, format, type, data);
++
++    // Aurora(0009): perturb read-back pixels so WebGL readPixels() carries the
++    // same per-seed noise as the 2D canvas paths. Only the two 8-bit color
++    // formats WebGL exposes with UNSIGNED_BYTE are handled; GL_ALPHA and other
++    // format/type pairs pass through untouched (alpha must not change, and a
++    // packed 16-bit readback is not byte-addressable here).
++    if (data && type == GL_UNSIGNED_BYTE &&
++        StaticBitmapImage::IsCanvasFingerprintNoiseEnabled()) {
++      SkColorType color_type;
++      bool supported = true;
++      if (format == GL_RGBA) {
++        color_type = kRGBA_8888_SkColorType;
++      } else if (format == GL_RGB) {
++        color_type = kRGB_888x_SkColorType;
++      } else {
++        supported = false;
++      }
++      if (supported && width > 0 && height > 0) {
++        const SkImageInfo image_info =
++            SkImageInfo::Make(width, height, color_type, kUnpremul_SkAlphaType);
++        StaticBitmapImage::ShuffleSubchannelColorData(data, image_info, 0, 0);
++      }
++    }
+   }
+ }
+ 
+-- 
+2.43.0
+

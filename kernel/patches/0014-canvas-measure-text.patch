@@ -1,0 +1,147 @@
+From 18f974536c66f64d6d44cc90cc7c342930db1954 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:52:16 +0800
+Subject: [PATCH] =?UTF-8?q?0014:=20canvas-measure-text=20(measureText=20?=
+ =?UTF-8?q?=E6=96=87=E6=9C=AC=E5=BA=A6=E9=87=8F=E5=99=AA=E5=A3=B0,?=
+ =?UTF-8?q?=E7=A7=BB=E6=A4=8D=E4=B8=8A=E6=B8=B8=20015=20=E8=AF=AD=E4=B9=89?=
+ =?UTF-8?q?)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+          BaseRenderingContext2D::measureText()
+        third_party/blink/renderer/core/html/canvas/text_metrics.{h,cc}
+          新增 TextMetrics::Shuffle(double factor)
+开关:   --fingerprint(种子)、--disable-spoofing(*canvas*)
+依赖:   0011(IsCanvasFingerprintNoiseEnabled)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    015-canvas-measure-text.patch
+原补丁在 162 基线上落不下(它改的是 148 树里已存在的 Bromite
+`text_metrics->Shuffle(canvas->GetDocument().GetNoiseFactorX())` 调用),
+而且它那版有两个实质问题,这里都不沿用:
+
+1. 上游把 `norm_x * 0.00001`(约 1e-5 的绝对值)当成乘法 factor 传给
+   Shuffle(),而 Bromite 的 Shuffle 是 `width_ *= factor` —— 148 树里那等于把
+   所有度量乘到近 0,measureText 结果直接坏掉。这里传的是
+   `factor = 1.0 + delta`,delta ∈ [-1e-5, +1e-5),即真正的 ±0.001% 扰动。
+2. 上游把 delta 按 `std::hash(seed + "clientrects_noise_x")` 算成常量、对所有
+   文本同值,但标签名还是 clientrects 的(复制粘贴);这里用 SeedSelect(
+   "canvas:measuretext", 1000001) 在池里选址,与 UA/版本/硬件/GPU 各面域隔离。
+   因子按环境固定而不是按文本哈希: 同一文本反复测稳定;按文本哈希的话攻击者
+   测足够多字符串取平均就能把噪声抹平。
+
+TextMetrics::Shuffle(double) 按 Bromite 语义缩放 9 个标量度量
+(width / actualBoundingBox* / fontBoundingBox* / emHeight*);
+162 的 baselines_ 改成了 Baselines 绑定类型,不动它(基线偏移量在指纹里
+权重远低于宽度,且不碰绑定对象少一处 API 依赖)。空字符串不扰动(保持全 0)。
+
+DEPS: modules/canvas/DEPS 放行 +components/ungoogled。
+
+验证: patches_check 重放通过。
+---
+ .../renderer/core/html/canvas/text_metrics.cc | 169 ++++++++++++++++++
+ .../renderer/core/html/canvas/text_metrics.h  | 110 ++++++++++++
+ .../blink/renderer/modules/canvas/DEPS        |  56 ++++++
+ .../canvas2d/base_rendering_context_2d.cc     |  18 +-
+ 4 files changed, 352 insertions(+), 1 deletion(-)
+ create mode 100644 third_party/blink/renderer/core/html/canvas/text_metrics.cc
+ create mode 100644 third_party/blink/renderer/core/html/canvas/text_metrics.h
+ create mode 100644 third_party/blink/renderer/modules/canvas/DEPS
+
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.cc b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+index 4a1ecf4..9b18e0b 100644
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.cc
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
+@@ -56,6 +56,23 @@ float TextMetrics::GetFontBaseline(
+   }
+ }
+ 
++void TextMetrics::Shuffle(double factor) {
++  if (factor == 1.0) {
++    return;
++  }
++  // x-direction
++  width_ *= factor;
++  actual_bounding_box_left_ *= factor;
++  actual_bounding_box_right_ *= factor;
++  // y-direction
++  font_bounding_box_ascent_ *= factor;
++  font_bounding_box_descent_ *= factor;
++  actual_bounding_box_ascent_ *= factor;
++  actual_bounding_box_descent_ *= factor;
++  em_height_ascent_ *= factor;
++  em_height_descent_ *= factor;
++}
++
+ void TextMetrics::Trace(Visitor* visitor) const {
+   visitor->Trace(baselines_);
+   ScriptWrappable::Trace(visitor);
+diff --git a/third_party/blink/renderer/core/html/canvas/text_metrics.h b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+index c5c0235..a0cb4c8 100644
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.h
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.h
+@@ -77,6 +77,11 @@ class CORE_EXPORT TextMetrics final : public ScriptWrappable {
+   static float GetFontBaseline(const V8CanvasTextBaseline::Enum,
+                                const SimpleFontData&);
+ 
++  // Aurora(0014): scales all horizontal/vertical metrics by |factor|.
++  // Called by BaseRenderingContext2D::measureText() with a per-environment
++  // factor very close to 1 (Bromite-style text-metric noise).
++  void Shuffle(double factor);
++
+   void Trace(Visitor*) const override;
+ 
+  private:
+diff --git a/third_party/blink/renderer/modules/canvas/DEPS b/third_party/blink/renderer/modules/canvas/DEPS
+index 96b0ffd..605d0aa 100644
+--- a/third_party/blink/renderer/modules/canvas/DEPS
++++ b/third_party/blink/renderer/modules/canvas/DEPS
+@@ -1,5 +1,6 @@
+ include_rules = [
+   "+cc/base/features.h",
++  "+components/ungoogled",
+   "+cc/base/math_util.h",
+ ]
+ 
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 1632b22..21b03f9 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -46,6 +46,7 @@
+ #include "cc/paint/paint_op_buffer.h"
+ #include "cc/paint/record_paint_canvas.h"
+ #include "cc/paint/skia_paint_canvas.h"
++#include "components/ungoogled/fingerprint_seed.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #include "components/viz/common/resources/transferable_resource.h"
+@@ -2375,7 +2376,22 @@ void BaseRenderingContext2D::DrawTextInternal(
+ }
+ 
+ TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
+-  return MakeGarbageCollected<TextMetrics>(*shapeText(text));
++  TextMetrics* text_metrics =
++      MakeGarbageCollected<TextMetrics>(*shapeText(text));
++  // Aurora(0014): deterministic per-environment scale factor in
++  // [1 - 1e-5, 1 + 1e-5). Per-environment instead of per-string so repeated
++  // measureText() of the same text is stable, and an attacker cannot average
++  // the noise out by measuring many strings (which a per-string hash would
++  // allow). Empty text keeps exact zeros.
++  if (text.length() > 0 &&
++      StaticBitmapImage::IsCanvasFingerprintNoiseEnabled()) {
++    const uint32_t step =
++        ungoogled::fingerprint::SeedSelect("canvas:measuretext", 1000001u);
++    const double factor =
++        1.0 + (static_cast<double>(step) / 1000000.0 - 0.5) * 2e-5;
++    text_metrics->Shuffle(factor);
++  }
++  return text_metrics;
+ }
+ 
+ ShapedText* BaseRenderingContext2D::shapeText(const String& text) {
+-- 
+2.43.0
+
