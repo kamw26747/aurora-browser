@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aurora 指纹回归页</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p.hint { margin: 0 0 12px; opacity: .75; }
+  button { font: inherit; padding: 8px 14px; margin: 0 8px 12px 0; border-radius: 8px; border: 1px solid #8884; background: #8881; }
+  #status { font-weight: 600; margin-bottom: 8px; }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 12px; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #8883; vertical-align: top; }
+  th { width: 34%; font-weight: 600; }
+  td { word-break: break-all; }
+  .ok { color: #0a7f3f; }
+  .warn { color: #b36b00; }
+  .bad { color: #c62828; }
+  pre { padding: 12px; border-radius: 8px; background: #8881; overflow: auto; font-size: 12px; max-height: 60vh; }
+  section { margin-bottom: 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+</style>
+</head>
+<body>
+<h1>Aurora 指纹回归页</h1>
+<p class="hint">
+  单文件、无外部资源、无网络请求(WebRTC 段只做本地候选收集)。在 Aurora Core 里打开本页,
+  点「采集」得到各指纹面的读数与哈希:同环境两次启动哈希应一致;跨环境应不同;主线程 / Worker / iframe
+  三处读数应一致(见 <code>docs/06-待办清单.md</code> §5)。加 <code>?auto=1</code> 打开即自动采集并填到 <code>#out</code>。
+</p>
+<button id="run">采集</button>
+<button id="copy">复制 JSON</button>
+<div id="status"></div>
+<div id="sections"></div>
+<h2>完整 JSON(用于跨环境/跨重启比对)</h2>
+<pre id="out">(尚未采集)</pre>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// 基础工具:FNV-1a 32 位哈希(稳定、无依赖,跨环境可比)
+// ---------------------------------------------------------------------------
+function fnv1a(bytes) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193);
+  }
+  return ("00000000" + (h >>> 0).toString(16)).slice(-8);
+}
+function hashString(s) {
+  const enc = new TextEncoder().encode(s);
+  return fnv1a(enc);
+}
+function hashBytes(u8) { return fnv1a(u8); }
+function bytesOfFloat32(arr) {
+  return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+}
+function round(v, digits) {
+  const p = Math.pow(10, digits);
+  return Math.round(v * p) / p;
+}
+function safe(fn) {
+  try { return fn(); } catch (e) { return { error: String(e && e.message || e) }; }
+}
+async function safeAsync(fn) {
+  try { return await fn(); } catch (e) { return { error: String(e && e.message || e) }; }
+}
+// 单个指纹面卡住(无音频设备、GPU 进程挂起等)不能拖死整份报告:超时记为 error 继续。
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const timer = setTimeout(() => finish({ error: "timeout after " + ms + "ms (" + label + ")" }), ms);
+    Promise.resolve(promise).then(finish, (e) => finish({ error: String(e && e.message || e) }));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 1. 环境 / UA / 屏幕 / 视口
+// ---------------------------------------------------------------------------
+async function collectEnv() {
+  const out = {};
+  out.userAgent = navigator.userAgent;
+  out.platform = navigator.platform;
+  out.language = navigator.language;
+  out.languages = (navigator.languages || []).slice();
+  out.webdriver = navigator.webdriver;
+  out.cookieEnabled = navigator.cookieEnabled;
+  out.onLine = navigator.onLine;
+  out.doNotTrack = navigator.doNotTrack;
+  out.timezone = safe(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  out.locale = safe(() => Intl.DateTimeFormat().resolvedOptions().locale);
+  out.timezoneOffsetMin = new Date().getTimezoneOffset();
+  out.dateString = safe(() => new Date(2026, 0, 2, 3, 4, 5).toString());
+
+  out.screen = {
+    width: screen.width, height: screen.height,
+    availWidth: screen.availWidth, availHeight: screen.availHeight,
+    availLeft: screen.availLeft, availTop: screen.availTop,
+    colorDepth: screen.colorDepth, pixelDepth: screen.pixelDepth,
+    orientation: safe(() => screen.orientation ? screen.orientation.type : null),
+  };
+  out.devicePixelRatio = devicePixelRatio;
+  out.viewport = {
+    innerWidth, innerHeight, outerWidth, outerHeight,
+    clientWidth: document.documentElement.clientWidth,
+    clientHeight: document.documentElement.clientHeight,
+    screenX, screenY,
+  };
+  // 媒体查询:分辨率、DPR、指针类型(与 0018/0018c 对齐检查)
+  out.media = {
+    dpr1: matchMedia("(min-resolution: 1dppx)").matches,
+    dppx2: matchMedia("(min-resolution: 2dppx)").matches,
+    dppx3: matchMedia("(min-resolution: 3dppx)").matches,
+    widthSelf: matchMedia("(width: " + innerWidth + "px)").matches,
+    screenWidth: matchMedia("(device-width: " + screen.width + "px)").matches,
+    pointerCoarse: matchMedia("(pointer: coarse)").matches,
+    hoverNone: matchMedia("(hover: none)").matches,
+    prefersDark: matchMedia("(prefers-color-scheme: dark)").matches,
+    reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+  };
+  out.consistency = {
+    innerEqualsScreenWidth: innerWidth === screen.width,
+    innerHeightEqualsScreenHeight: innerHeight === screen.height,
+    clientWidthEqualsInner: document.documentElement.clientWidth === innerWidth,
+    clientHeightEqualsInner: document.documentElement.clientHeight === innerHeight,
+  };
+
+  if (navigator.userAgentData) {
+    const d = navigator.userAgentData;
+    out.uaData = {
+      brands: d.brands, mobile: d.mobile, platform: d.platform,
+      high: safe(() => null),
+    };
+    out.uaData.high = await safeAsync(async () => {
+      const h = await d.getHighEntropyValues([
+        "architecture", "bitness", "formFactors", "fullVersionList",
+        "model", "platformVersion", "uaFullVersion", "wow64",
+      ]);
+      return h;
+    });
+  } else {
+    out.uaData = null;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 2. 硬件
+// ---------------------------------------------------------------------------
+function collectHardware() {
+  return {
+    hardwareConcurrency: navigator.hardwareConcurrency,
+    deviceMemory: navigator.deviceMemory,
+    maxTouchPoints: navigator.maxTouchPoints,
+    connection: safe(() => navigator.connection ? {
+      effectiveType: navigator.connection.effectiveType,
+      downlink: navigator.connection.downlink,
+      rtt: navigator.connection.rtt,
+      saveData: navigator.connection.saveData,
+    } : null),
+    battery: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Canvas 2D(场景固定,不依赖时间/随机)
+// ---------------------------------------------------------------------------
+function drawCanvasScene(ctx, w, h) {
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, w, h);
+  const g = ctx.createLinearGradient(0, 0, w, h);
+  g.addColorStop(0, "#f7b733");
+  g.addColorStop(1, "#fc4a1a");
+  ctx.fillStyle = g;
+  ctx.fillRect(10, 10, w - 20, 60);
+  ctx.fillStyle = "#1e88e5";
+  ctx.beginPath();
+  ctx.arc(w / 2, 110, 32, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#333";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(8, 160);
+  ctx.bezierCurveTo(60, 120, 120, 190, 190, 150);
+  ctx.stroke();
+  ctx.fillStyle = "#111";
+  ctx.font = "16px sans-serif";
+  ctx.fillText("Aurora 指纹回归 0123456789", 8, 190);
+  ctx.font = "italic 13px serif";
+  ctx.fillText("The quick brown fox jumps over the lazy dog", 8, 212);
+  ctx.fillStyle = "#e53935";
+  ctx.beginPath();
+  ctx.moveTo(12, 220);
+  ctx.lineTo(70, 250);
+  ctx.lineTo(40, 240);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function collectCanvas() {
+  const w = 240, h = 260;
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  drawCanvasScene(ctx, w, h);
+  const img = ctx.getImageData(0, 0, w, h);
+  const dataUrl = canvas.toDataURL("image/png");
+
+  // measureText:同一文本 + 多字号(0014 的 per-env 缩放系数会让宽度整体偏移)
+  const metrics = {};
+  for (const font of ["16px sans-serif", "16px serif", "13px monospace", "bold 20px sans-serif"]) {
+    ctx.font = font;
+    const m = ctx.measureText("Aurora fingerprint measurement 12345");
+    metrics[font] = {
+      width: round(m.width, 4),
+      actualBoundingBoxAscent: round(m.actualBoundingBoxAscent || 0, 4),
+      actualBoundingBoxDescent: round(m.actualBoundingBoxDescent || 0, 4),
+      fontBoundingBoxAscent: round(m.fontBoundingBoxAscent || 0, 4),
+      fontBoundingBoxDescent: round(m.fontBoundingBoxDescent || 0, 4),
+    };
+  }
+  // 单字符宽度(字体可用性/度量细节)
+  ctx.font = "16px sans-serif";
+  const glyphs = {};
+  for (const ch of ["A", "g", "W", "0", "字", "😀"]) {
+    glyphs[ch] = round(ctx.measureText(ch).width, 4);
+  }
+  return {
+    size: [w, h],
+    pixelHash: hashBytes(new Uint8Array(img.data.buffer)),
+    pixelSum: (() => { let s = 0; for (let i = 0; i < img.data.length; i++) s = (s + img.data[i]) % 0x7fffffff; return s; })(),
+    dataUrlLength: dataUrl.length,
+    dataUrlHash: hashString(dataUrl),
+    dataUrlTail: dataUrl.slice(-24),
+    measureText: metrics,
+    glyphWidths: glyphs,
+  };
+}
+
+async function collectCanvasBlob() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 240; canvas.height = 260;
+  drawCanvasScene(canvas.getContext("2d"), 240, 260);
+  return await new Promise((resolve) => {
+    canvas.toBlob(async (blob) => {
+      if (!blob) { resolve({ error: "toBlob returned null" }); return; }
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      resolve({ size: blob.size, hash: hashBytes(buf), type: blob.type });
+    }, "image/png");
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 4. WebGL / WebGL2(getParameter / UNMASKED / 精度 / readPixels)
+// ---------------------------------------------------------------------------
+function collectWebGL() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 64; canvas.height = 64;
+  const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+  if (!gl) return { error: "webgl unavailable" };
+  const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+  const params = {};
+  const names = [
+    "VENDOR", "RENDERER", "VERSION", "SHADING_LANGUAGE_VERSION",
+    "MAX_TEXTURE_SIZE", "MAX_CUBE_MAP_TEXTURE_SIZE", "MAX_RENDERBUFFER_SIZE",
+    "MAX_TEXTURE_IMAGE_UNITS", "MAX_VERTEX_TEXTURE_IMAGE_UNITS",
+    "MAX_COMBINED_TEXTURE_IMAGE_UNITS", "MAX_VERTEX_ATTRIBS",
+    "MAX_VERTEX_UNIFORM_VECTORS", "MAX_FRAGMENT_UNIFORM_VECTORS",
+    "MAX_VARYING_VECTORS", "MAX_VIEWPORT_DIMS", "MAX_SAMPLES",
+    "ALIASED_LINE_WIDTH_RANGE", "ALIASED_POINT_SIZE_RANGE",
+    "SUBPIXEL_BITS", "RED_BITS", "GREEN_BITS", "BLUE_BITS", "ALPHA_BITS",
+    "DEPTH_BITS", "STENCIL_BITS", "VENDOR_ID", "RENDERER_ID",
+  ];
+  for (const n of names) {
+    if (typeof gl[n] === "undefined") continue;
+    const v = gl.getParameter(gl[n]);
+    params[n] = (v && typeof v === "object" && typeof v.length === "number") ? Array.from(v) : v;
+  }
+  if (dbg) {
+    params.UNMASKED_VENDOR = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
+    params.UNMASKED_RENDERER = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+    params.UNMASKED_VENDOR_WEBGL = dbg.UNMASKED_VENDOR_WEBGL;
+    params.UNMASKED_RENDERER_WEBGL = dbg.UNMASKED_RENDERER_WEBGL;
+  }
+  const prec = {};
+  for (const [shaderName, shaderType] of [["VERTEX", gl.VERTEX_SHADER], ["FRAGMENT", gl.FRAGMENT_SHADER]]) {
+    for (const [precName, precType] of [["LOW", gl.LOW_FLOAT], ["MEDIUM", gl.MEDIUM_FLOAT], ["HIGH", gl.HIGH_FLOAT]]) {
+      const f = gl.getShaderPrecisionFormat(shaderType, precType);
+      prec[shaderName + "_" + precName] = f ? [f.rangeMin, f.rangeMax, f.precision] : null;
+    }
+  }
+  // 离屏小三角形渲染,readPixels 取哈希(0009/0010 的噪声与着色器精度会影响结果)
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(vs, "attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p, 0.0, 1.0); }");
+  gl.compileShader(vs);
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fs, "precision mediump float; varying vec2 v; void main(){ gl_FragColor = vec4(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5, 0.25, 1.0); }");
+  gl.compileShader(fs);
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+  gl.useProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.8, -0.6, 0.7, -0.9, 0.1, 0.9]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, "p");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  gl.viewport(0, 0, 64, 64);
+  gl.clearColor(0.1, 0.2, 0.3, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const pixels = new Uint8Array(64 * 64 * 4);
+  gl.readPixels(0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  const attrs = gl.getContextAttributes() || {};
+
+  const out = {
+    version: gl.getParameter(gl.VERSION),
+    params,
+    precision: prec,
+    contextAttributes: {
+      alpha: attrs.alpha, antialias: attrs.antialias, depth: attrs.depth,
+      stencil: attrs.stencil, preserveDrawingBuffer: attrs.preserveDrawingBuffer,
+      powerPreference: attrs.powerPreference, failIfMajorPerformanceCaveat: attrs.failIfMajorPerformanceCaveat,
+    },
+    extensions: (gl.getSupportedExtensions() || []).slice().sort(),
+    readPixelsHash: hashBytes(pixels),
+    readPixelsSum: (() => { let s = 0; for (let i = 0; i < pixels.length; i++) s = (s + pixels[i]) % 0x7fffffff; return s; })(),
+  };
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 5. 几何(ClientRects / BoundingClientRect,0015)
+// ---------------------------------------------------------------------------
+function collectGeometry() {
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;left:-9999px;top:0;width:300px;height:200px;font:14px sans-serif;";
+  host.innerHTML =
+    '<div id="g1" style="position:absolute;left:3px;top:5px;width:120px;height:30px">geo</div>' +
+    '<span id="g2" style="position:absolute;left:7px;top:60px">inline <b>bold</b> text</span>' +
+    '<div id="g3" style="position:absolute;left:0;top:0;width:50px;height:20px">zero</div>';
+  document.body.appendChild(host);
+  const pick = (id) => {
+    const el = document.getElementById(id);
+    const r = el.getBoundingClientRect();
+    const rects = Array.from(el.getClientRects()).map((q) => [q.x, q.y, q.width, q.height]);
+    return {
+      bounding: [r.x, r.y, r.width, r.height, r.top, r.right, r.bottom, r.left],
+      clientRects: rects,
+      offset: [el.offsetWidth, el.offsetHeight, el.offsetLeft, el.offsetTop],
+    };
+  };
+  const out = { g1: pick("g1"), g2: pick("g2"), g3: pick("g3") };
+  host.remove();
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 6. 音频(OfflineAudioContext,0016)
+// ---------------------------------------------------------------------------
+async function collectAudio() {
+  const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Offline) return { error: "OfflineAudioContext unavailable" };
+  const ctx = new Offline(1, 4096, 48000);
+  const osc = ctx.createOscillator();
+  osc.type = "triangle";
+  osc.frequency.value = 440;
+  const gain = ctx.createGain();
+  gain.gain.value = 0.5;
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(0);
+  const buf = await ctx.startRendering();
+  const data = buf.getChannelData(0);
+  let sum = 0, energy = 0, nonzero = 0;
+  for (let i = 0; i < data.length; i++) {
+    sum += data[i]; energy += data[i] * data[i];
+    if (data[i] !== 0) nonzero++;
+  }
+  return {
+    sampleRate: buf.sampleRate,
+    length: buf.length,
+    channels: buf.numberOfChannels,
+    hash: hashBytes(bytesOfFloat32(data)),
+    sum: sum, energy: energy, nonzero: nonzero,
+    first8: Array.from(data.slice(0, 8)),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7. 字体(0017)
+// ---------------------------------------------------------------------------
+function collectFonts() {
+  const base = ["sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui"];
+  const probe = [
+    "Roboto", "Noto Sans", "Noto Sans CJK SC", "Droid Sans", "Cutive Mono",
+    "Arial", "Times New Roman", "Courier New", "Helvetica", "Verdana",
+    "Georgia", "Comic Sans MS", "Segoe UI", "Tahoma", "Trebuchet MS",
+    "Microsoft YaHei", "PingFang SC", "Helvetica Neue", "Ubuntu", "DejaVu Sans",
+    "Samsung Sans", "SamsungOne", "MiSans", "OPPO Sans", "HarmonyOS Sans",
+    "HONOR Sans", "OnePlus Sans", "vivo Sans", "FZLanTingHei", "Huawei Sans",
+  ];
+  const ctx = document.createElement("canvas").getContext("2d");
+  const widthOf = (family) => {
+    ctx.font = '40px "' + family + '", monospace';
+    return ctx.measureText("mmwwll 0123456789 Aurora 字体").width;
+  };
+  const mono = widthOf("__definitely_not_a_font__");
+  const detect = {};
+  for (const f of probe) {
+    const w = widthOf(f);
+    detect[f] = {
+      available: Math.abs(w - mono) > 0.01 || document.fonts.check('16px "' + f + '"'),
+      width: round(w, 3),
+    };
+  }
+  const generic = {};
+  for (const f of base) generic[f] = round((() => {
+    ctx.font = "40px " + f;
+    return ctx.measureText("Aurora 字体 0123456789 mmww").width;
+  })(), 3);
+  return {
+    documentFontsSize: document.fonts ? document.fonts.size : null,
+    genericWidths: generic,
+    probe: detect,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 8. 媒体设备枚举(0021)
+// ---------------------------------------------------------------------------
+async function collectMedia() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    return { error: "enumerateDevices unavailable" };
+  }
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  return {
+    count: devices.length,
+    devices: devices.map((d) => ({
+      kind: d.kind,
+      label: d.label,
+      deviceIdHash: hashString(d.deviceId || ""),
+      groupIdHash: hashString(d.groupId || ""),
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 9. WebRTC 本地地址暴露(0019)
+// ---------------------------------------------------------------------------
+async function collectWebRTC() {
+  if (typeof RTCPeerConnection === "undefined") return { error: "RTCPeerConnection unavailable" };
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  const candidates = [];
+  const localIps = new Set();
+  pc.onicecandidate = (e) => {
+    if (e.candidate && e.candidate.candidate) {
+      candidates.push(e.candidate.candidate);
+      const m = /candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ (\S+)/.exec(e.candidate.candidate);
+      if (m && m[1] && !/\.local$/.test(m[1]) && m[1] !== "0.0.0.0") localIps.add(m[1] + " (" + m[2] + ")");
+    }
+  };
+  try {
+    pc.createDataChannel("aurora-probe");
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1500);
+      pc.onicecandidate = (e) => {
+        if (e.candidate && e.candidate.candidate) {
+          candidates.push(e.candidate.candidate);
+          const m = /candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ (\S+)/.exec(e.candidate.candidate);
+          if (m && m[1] && !/\.local$/.test(m[1]) && m[1] !== "0.0.0.0") localIps.add(m[1] + " (" + m[2] + ")");
+        }
+        if (!e.candidate) { clearTimeout(timer); resolve(); }
+      };
+    });
+    const sdp = pc.localDescription ? pc.localDescription.sdp : "";
+    return {
+      candidateCount: candidates.length,
+      mdnsCandidates: candidates.filter((c) => /\.local/.test(c)).length,
+      rawLocalIps: Array.from(localIps),
+      candidateTypes: candidates.map((c) => {
+        const m = /typ (\S+)/.exec(c);
+        return m ? m[1] : "?";
+      }),
+      sdpHasPrivateIp: /\b(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(sdp),
+      sdpLength: sdp.length,
+      sdpHash: hashString(sdp),
+    };
+  } catch (e) {
+    return { error: String(e && e.message || e), candidateCount: candidates.length };
+  } finally {
+    try { pc.close(); } catch (e) {}
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 10. 传感器表面(0022,仅探测接口是否存在)
+// ---------------------------------------------------------------------------
+function collectSensors() {
+  const names = [
+    "Accelerometer", "Gyroscope", "Magnetometer", "LinearAccelerationSensor",
+    "GravitySensor", "AbsoluteOrientationSensor", "RelativeOrientationSensor",
+    "AmbientLightSensor",
+  ];
+  const out = {};
+  for (const n of names) out[n] = typeof window[n];
+  out.DeviceOrientationEvent = typeof window.DeviceOrientationEvent;
+  out.DeviceMotionEvent = typeof window.DeviceMotionEvent;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 11. 反检测卫生:原型未被 monkey-patch、native 函数仍 native、全局属性集合
+// ---------------------------------------------------------------------------
+function collectHygiene() {
+  const checks = {};
+  checks.toStrCanvasGetImageData = Function.prototype.toString.call(
+    CanvasRenderingContext2D.prototype.getImageData).slice(0, 40);
+  checks.toStrToDataURL = Function.prototype.toString.call(
+    HTMLCanvasElement.prototype.toDataURL).slice(0, 40);
+  checks.toStrGetParameter = Function.prototype.toString.call(
+    WebGLRenderingContext.prototype.getParameter).slice(0, 40);
+  checks.toStrMeasureText = Function.prototype.toString.call(
+    CanvasRenderingContext2D.prototype.measureText).slice(0, 40);
+  checks.toStrQuerySelector = Function.prototype.toString.call(
+    Document.prototype.querySelector).slice(0, 40);
+  checks.hasOwnFakeShadowRoot = Object.getOwnPropertyNames(Element.prototype).includes("fakeShadowRoot");
+  checks.navKeys = Object.getOwnPropertyNames(Object.getPrototypeOf(navigator)).sort();
+  checks.windowKeysCount = Object.getOwnPropertyNames(window).length;
+  checks.globalPropsHash = hashString(Object.getOwnPropertyNames(window).sort().join(","));
+  return checks;
+}
+
+// ---------------------------------------------------------------------------
+// 汇总
+// ---------------------------------------------------------------------------
+const SECTION_HASHERS = {
+  env: (v) => hashString(JSON.stringify({
+    ua: v.userAgent, platform: v.platform, screen: v.screen, dpr: v.devicePixelRatio,
+    viewport: v.viewport, media: v.media, tz: v.timezone, locale: v.locale,
+    langs: v.languages, uaData: v.uaData,
+  })),
+  // connection.downlink/rtt 是网络实时估计(每次不同),不进稳定性哈希,只保留在 JSON 里
+  hardware: (v) => hashString(JSON.stringify({
+    c: v.hardwareConcurrency, m: v.deviceMemory, t: v.maxTouchPoints,
+  })),
+  canvas: (v) => hashString(JSON.stringify({ p: v.pixelHash, u: v.dataUrlHash, m: v.measureText, g: v.glyphWidths })),
+  canvasBlob: (v) => v && v.hash ? v.hash : "error",
+  webgl: (v) => hashString(JSON.stringify(v)),
+  geometry: (v) => hashString(JSON.stringify(v)),
+  audio: (v) => v && v.hash ? v.hash : "error",
+  fonts: (v) => hashString(JSON.stringify(v)),
+  media: (v) => hashString(JSON.stringify(v)),
+  // SDP 里的 ufrag/pwd/mDNS 主机名是每次会话随机的,不进稳定性哈希;
+  // 稳定性哈希只看"是否暴露真实内网 IP"这件事本身。
+  webrtc: (v) => hashString(JSON.stringify({
+    ips: (v.rawLocalIps || []).slice().sort(),
+    mdns: (v.mdnsCandidates || 0) > 0,
+    privateInSdp: !!v.sdpHasPrivateIp,
+  })),
+  sensors: (v) => hashString(JSON.stringify(v)),
+  hygiene: (v) => hashString(JSON.stringify(v)),
+};
+
+async function collectAll() {
+  // 稍等一拍再读视口/outer 尺寸:窗口初始化完成前的读数不稳定(headless 下 outerWidth 可能还是 0)。
+  // 刻意不用 requestAnimationFrame:无头/后台页没有合成帧时 rAF 不触发,会卡住整份报告。
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const result = { collected_at: new Date().toISOString(), page: "aurora-regression-v1" };
+  const entries = [
+    ["env", collectEnv],
+    ["hardware", collectHardware],
+    ["canvas", collectCanvas],
+    ["canvasBlob", collectCanvasBlob],
+    ["webgl", collectWebGL],
+    ["geometry", collectGeometry],
+    ["audio", collectAudio],
+    ["fonts", collectFonts],
+    ["media", collectMedia],
+    ["webrtc", collectWebRTC],
+    ["sensors", collectSensors],
+    ["hygiene", collectHygiene],
+  ];
+  const values = {};
+  for (const [name, fn] of entries) {
+    const value = await withTimeout(safeAsync(fn), 5000, name);
+    values[name] = value;
+    result[name] = value;
+  }
+  const hashes = {};
+  for (const [name, hasher] of Object.entries(SECTION_HASHERS)) {
+    hashes[name] = safe(() => hasher(values[name]));
+  }
+  result.hashes = hashes;
+  // 整体哈希只由各段"稳定性哈希"串成:原始字段里本来就有随会话变化的值
+  // (connection.downlink、WebRTC 的 ufrag/mDNS 主机名、导航耗时等),不能直接入哈希。
+  result.overall_hash = hashString(JSON.stringify(hashes));
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// 展示
+// ---------------------------------------------------------------------------
+function render(result) {
+  const sections = document.getElementById("sections");
+  sections.innerHTML = "";
+  const rows = [];
+  rows.push(["overall_hash", result.overall_hash]);
+  for (const [k, v] of Object.entries(result.hashes || {})) rows.push(["hash." + k, v]);
+  if (result.env) {
+    rows.push(["userAgent", result.env.userAgent]);
+    rows.push(["navigator.platform", result.env.platform]);
+    rows.push(["uaData", JSON.stringify(result.env.uaData && result.env.uaData.high)]);
+    rows.push(["screen", JSON.stringify(result.env.screen)]);
+    rows.push(["viewport", JSON.stringify(result.env.viewport)]);
+    rows.push(["devicePixelRatio", result.env.devicePixelRatio]);
+    rows.push(["timezone/locale", String(result.env.timezone) + " / " + String(result.env.locale)]);
+    const c = result.env.consistency || {};
+    rows.push(["一致性(inner==screen / client==inner)",
+      "innerW==screenW: " + c.innerEqualsScreenWidth + " · innerH==screenH: " + c.innerHeightEqualsScreenHeight +
+      " · clientW==innerW: " + c.clientWidthEqualsInner]);
+  }
+  if (result.canvas) {
+    rows.push(["canvas pixelHash / dataUrlHash", result.canvas.pixelHash + " / " + result.canvas.dataUrlHash]);
+  }
+  if (result.webgl && !result.webgl.error) {
+    rows.push(["WebGL RENDERER", String(result.webgl.params && result.webgl.params.RENDERER)]);
+    rows.push(["WebGL UNMASKED", String(result.webgl.params && result.webgl.params.UNMASKED_VENDOR) + " / " +
+      String(result.webgl.params && result.webgl.params.UNMASKED_RENDERER)]);
+    rows.push(["WebGL readPixelsHash", String(result.webgl.readPixelsHash) + " · antialias=" +
+      String(result.webgl.contextAttributes && result.webgl.contextAttributes.antialias)]);
+  }
+  if (result.audio) rows.push(["audio hash / sampleRate", String(result.audio.hash) + " / " + String(result.audio.sampleRate)]);
+  if (result.webrtc) rows.push(["WebRTC 本地地址", JSON.stringify({ rawLocalIps: result.webrtc.rawLocalIps, mdns: result.webrtc.mdnsCandidates, count: result.webrtc.candidateCount })]);
+  if (result.hygiene) rows.push(["hygiene", "fakeShadowRoot=" + result.hygiene.hasOwnFakeShadowRoot + " · window keys=" + result.hygiene.windowKeysCount]);
+
+  const table = document.createElement("table");
+  for (const [k, v] of rows) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th"); th.textContent = k;
+    const td = document.createElement("td"); td.textContent = String(v);
+    tr.append(th, td);
+    table.appendChild(tr);
+  }
+  sections.appendChild(table);
+}
+
+let lastJson = "";
+function setStatus(text, cls) {
+  const el = document.getElementById("status");
+  el.textContent = text;
+  el.className = cls || "";
+}
+
+async function run() {
+  setStatus("采集中…", "warn");
+  try {
+    const result = await collectAll();
+    lastJson = JSON.stringify(result, null, 2);
+    document.getElementById("out").textContent = lastJson;
+    render(result);
+    setStatus("采集完成 · overall_hash=" + result.overall_hash, "ok");
+  } catch (e) {
+    setStatus("采集失败:" + (e && e.message || e), "bad");
+    document.getElementById("out").textContent = String(e && e.stack || e);
+  }
+}
+
+document.getElementById("run").addEventListener("click", run);
+document.getElementById("copy").addEventListener("click", async () => {
+  if (!lastJson) return;
+  try {
+    await navigator.clipboard.writeText(lastJson);
+    setStatus("已复制 JSON 到剪贴板", "ok");
+  } catch (e) {
+    setStatus("复制失败(可手动从下方文本框全选复制)", "warn");
+  }
+});
+
+if (location.search.includes("auto=1")) {
+  window.addEventListener("load", () => { run(); });
+}
+</script>
+</body>
+</html>
