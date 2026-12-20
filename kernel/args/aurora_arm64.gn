@@ -29,6 +29,14 @@ is_java_debug = false
 cc_wrapper = "ccache"
 clang_use_chrome_plugins = false
 
+# ---- 关掉 Clang modules(只为让 ccache 能缓存) ----
+# Chromium 162 在 android/arm64 上默认 use_clang_modules=true(见 build/config/c++/c++.gni),
+# 编译命令行会带 -fmodules/-fno-implicit-modules;ccache 对带 -fmodules 的调用一律
+# 判为 "Could not use modules" 并拒绝缓存(实测 Uncacheable calls 100% 是这个原因,
+# 可缓存调用只剩 ~14%),ccache 接力等于失效。关掉后命令行恢复普通 C++ 编译,
+# 覆盖率应回到接近 100%;代价是单个 TU 略有变慢,但换来后续每轮几乎全回放。
+use_clang_modules = false
+
 # ---- 去掉不需要的子系统/执行方式 ----
 enable_nacl = false
 use_remoteexec = false
