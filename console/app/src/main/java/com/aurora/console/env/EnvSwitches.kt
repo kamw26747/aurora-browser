@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
  * 把一个 [FingerprintProfile] 渲染成内核读的 `aurora-env.switches`(逐行开关清单)。
  *
  * 契约(与内核补丁一一对应,改这里前先看 kernel/patches/README.md):
- *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 16 个开关 +
+ *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 17 个开关 +
  *    `--disable-spoofing`;清单里出现白名单外的名字会被内核直接丢弃(不报错)。
  *  - 格式:一行一个 `--name=value` 或无值的 `--flag`,UTF-8 无 BOM,`#` 开头为注释;
  *    值里不能有 `\r`/`\t`/换行(内核会跳过该行),这里先清洗掉。
@@ -46,6 +46,7 @@ object EnvSwitches {
             lines += "--fingerprint-platform-version=$it"
         }
         // UA 品牌:Android 宿主上固定 chrome(UA-CH 显示名 Google Chrome);品牌后缀池由内核 0004 决定。
+        lines += "--fingerprint-form-factors=${formFactorsOf(p.`class`)}"
         lines += "--fingerprint-brand=chrome"
         clean(p.browserFullVersion).takeIf { it.isNotEmpty() }?.let {
             lines += "--fingerprint-brand-version=$it"
@@ -98,6 +99,19 @@ object EnvSwitches {
     const val FACE_GPU = "gpu"
     const val FACE_AUDIO = "audio"
     const val FACE_SENSORS = "sensors"
+
+    /**
+     * 人格 class → 内核 `--fingerprint-form-factors` 取值(0018b):
+     * android_phone -> mobile(UA-CH Mobile, mobile=true)、
+     * android_tablet -> tablet(Tablet, mobile=false)、
+     * desktop_emulated -> desktop(Desktop, mobile=false)。
+     */
+    fun formFactorsOf(personaClass: String): String = when (personaClass.trim().lowercase(Locale.ROOT)) {
+        "android_phone" -> "mobile"
+        "android_tablet" -> "tablet"
+        "desktop_emulated" -> "desktop"
+        else -> throw IllegalArgumentException("不支持的人格形态: $personaClass")
+    }
 
     /** 人格 OS 名 → 内核 `--fingerprint-platform` 取值(0004 只认这四个)。 */
     fun platformOf(osName: String): String = when (osName.trim().lowercase(Locale.ROOT)) {

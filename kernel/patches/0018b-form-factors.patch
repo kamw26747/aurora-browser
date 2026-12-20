@@ -1,0 +1,127 @@
+From 1d5b16ed8295acf58c0f1819acfa8f68d1545773 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:35:00 +0800
+Subject: [PATCH] 0018b: form factors (--fingerprint-form-factors, UA-CH
+ Sec-CH-UA-Form-Factors)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+把 0004 里"platform=android 恒 mobile=true、form_factors 完全不动"的形态位补上:
+
+- 新开关 --fingerprint-form-factors=mobile|tablet|desktop(加入 0001 开关表、
+  0002 透传名单、0003/0004b 环境清单白名单,共 17 个):
+    mobile  -> form_factors={"Mobile"},  mobile=true
+    tablet  -> form_factors={"Tablet"},  mobile=false
+    desktop -> form_factors={"Desktop"}, mobile=false
+  非法/空值不覆盖,保留原生值(不把未知串写进 header)。
+- 注入点在 user_agent_metadata.cc 的 UpdateUserAgentMetadataFingerprint 末尾:
+  渲染进程(0004 的 navigator.userAgentData.getHighEntropyValues)与浏览器进程
+  (0004b 的导航 UA-CH 请求头、client_hints)共用同一份元数据计算,天然一致。
+- 不给该开关时行为与 0004 完全一致(不改变任何现有输出)。
+---
+ components/ungoogled/ungoogled_switches.cc    |  4 ++++
+ components/ungoogled/ungoogled_switches.h     |  4 ++++
+ .../renderer_host/aurora_env_switches.cc      |  3 ++-
+ .../renderer_host/render_process_host_impl.cc |  1 +
+ .../common/user_agent/user_agent_metadata.cc  | 22 +++++++++++++++++++
+ 5 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 57dcbb6..735c782 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -79,6 +79,10 @@ const char kFingerprintBrandVersion[] = "fingerprint-brand-version";
+ // Specify the device model
+ const char kFingerprintDeviceModel[] = "fingerprint-device-model";
+ 
++// Specify the form factors (mobile | tablet | desktop): drives UA-CH
++// Sec-CH-UA-Form-Factors and the Sec-CH-UA-Mobile flag.
++const char kFingerprintFormFactors[] = "fingerprint-form-factors";
++
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index b46d96e..47a3915 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -42,6 +42,10 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBrandVersion[];
+ // Specify the device model (UA-CH Sec-CH-UA-Model / navigator.userAgentData.model)
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceModel[];
+ 
++// Specify the form factors (UA-CH Sec-CH-UA-Form-Factors / navigator.userAgentData
++// high-entropy "formFactors"): mobile | tablet | desktop. Omitted = keep native.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFormFactors[];
++
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 37d3fc4..e860ed6 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -22,13 +22,14 @@
+ namespace content::aurora {
+ namespace {
+ 
+-// 与 0002 推进 kSwitchNames 的 16 个名字一致;唯一可被环境清单写入的集合。
++// 与 0002 推进 kSwitchNames 的 17 个名字一致;唯一可被环境清单写入的集合。
+ bool IsAllowedName(std::string_view name) {
+   static const std::string_view kAllowed[] = {
+       switches::kFingerprint,
+       switches::kFingerprintBrand,
+       switches::kFingerprintBrandVersion,
+       switches::kFingerprintDeviceModel,
++      switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
+       switches::kFingerprintLocation,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 308c1df..4b7ff72 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4069,6 +4069,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintBrand,
+       switches::kFingerprintBrandVersion,
+       switches::kFingerprintDeviceModel,
++      switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
+       switches::kFingerprintLocation,
+diff --git a/third_party/blink/common/user_agent/user_agent_metadata.cc b/third_party/blink/common/user_agent/user_agent_metadata.cc
+index 3d14766..d63fb8d 100644
+--- a/third_party/blink/common/user_agent/user_agent_metadata.cc
++++ b/third_party/blink/common/user_agent/user_agent_metadata.cc
+@@ -493,6 +493,28 @@ void UpdateUserAgentMetadataFingerprint(UserAgentMetadata* metadata) {
+     metadata->model =
+         ungoogled::GetFingerprintSwitchValue(switches::kFingerprintDeviceModel);
+   }
++
++  // Aurora(0018b): 形态位。--fingerprint-form-factors=mobile|tablet|desktop
++  // 同时决定 Sec-CH-UA-Form-Factors 与 Sec-CH-UA-Mobile(navigator.userAgentData.mobile):
++  //   mobile  -> {"Mobile"}, mobile = true  (手机人格,与 0004 的 android 缺省一致)
++  //   tablet  -> {"Tablet"}, mobile = false (Android 平板;真实平板默认也带 Mobile UA,
++  //                                        置 false 是为了对齐"平板形态/桌面版"人格)
++  //   desktop -> {"Desktop"}, mobile = false
++  // 非法/空值不覆盖:保留原生 form_factors(不会把未知串透传成 header)。
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintFormFactors)) {
++    const std::string form_factor = base::ToLowerASCII(
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintFormFactors));
++    if (form_factor == "mobile") {
++      metadata->form_factors = {"Mobile"};
++      metadata->mobile = true;
++    } else if (form_factor == "tablet") {
++      metadata->form_factors = {"Tablet"};
++      metadata->mobile = false;
++    } else if (form_factor == "desktop") {
++      metadata->form_factors = {"Desktop"};
++      metadata->mobile = false;
++    }
++  }
+ }
+ 
+ std::string GetUserAgentFingerprintBrandInfo() {
+-- 
+2.43.0
+

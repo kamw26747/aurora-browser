@@ -30,6 +30,7 @@ class EnvSwitchesTest {
         assertEquals("--fingerprint=$seed", lines.first())
         assertTrue("--fingerprint-platform=android" in lines)
         assertTrue("--fingerprint-platform-version=15.0.0" in lines)
+        assertTrue("--fingerprint-form-factors=mobile" in lines)
         assertTrue("--fingerprint-brand=chrome" in lines)
         assertTrue("--fingerprint-brand-version=158.0.7000.0" in lines)
         assertTrue("--fingerprint-device-model=Pixel 8 Pro" in lines)
@@ -55,6 +56,7 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-screen-height=800" in tLines) // 1200 / 1.5
         assertTrue("--fingerprint-device-scale-factor=1.5" in tLines)
         assertTrue("--fingerprint-device-model=SM-X110" in tLines)
+        assertTrue("--fingerprint-form-factors=tablet" in tLines)
 
         val desktop = EnvSwitches.render(templateProfile(TemplateKind.DESKTOP, envId, "US-Desktop-01"), seed)
         val dLines = switchLines(desktop)
@@ -65,6 +67,7 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-screen-height=1080" in dLines)
         assertTrue("--fingerprint-device-scale-factor=1" in dLines)
         assertTrue("--fingerprint-device-model=Desktop PC" in dLines)
+        assertTrue("--fingerprint-form-factors=desktop" in dLines)
     }
 
     @Test
@@ -121,6 +124,14 @@ class EnvSwitchesTest {
         assertEquals("macos", EnvSwitches.platformOf("macOS"))
         assertEquals("linux", EnvSwitches.platformOf("Linux"))
         assertThrows(IllegalArgumentException::class.java) { EnvSwitches.platformOf("iOS") }
+    }
+
+    @Test
+    fun formFactorMapping() {
+        assertEquals("mobile", EnvSwitches.formFactorsOf("android_phone"))
+        assertEquals("tablet", EnvSwitches.formFactorsOf("android_tablet"))
+        assertEquals("desktop", EnvSwitches.formFactorsOf("desktop_emulated"))
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.formFactorsOf("watch") }
     }
 
     @Test
