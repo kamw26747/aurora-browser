@@ -1,0 +1,258 @@
+From d87c7ef5d5696e58e25f077e3b81b86d4db4ccc2 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:37:38 +0800
+Subject: [PATCH] 0003: per-environment fingerprint switches
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+在 RenderProcessHostImpl::AppendRendererCommandLine 里,接在
+PropagateBrowserCommandLineToRenderer 之后,按本 renderer 所属
+StoragePartition 的路径向上查找 aurora-env.switches,把其中的指纹开关追加到
+该渲染进程的命令行。18 条 Blink 侧补丁因此无需改动:它们仍读
+base::CommandLine,而每个环境的渲染进程拿到的是自己那份值。
+
+- 新文件 content/browser/renderer_host/aurora_env_switches.{h,cc}
+  清单格式:每行 '--<name>' 或 '--<name>=<value>',# 注释,上限 16KB
+  白名单:只接受 0002 里那 15 个开关名。否则能写 Profile 目录的人就能注入
+  --no-sandbox 之类开关,把沙箱层绕过去
+- 查找:从 StoragePartition::GetPath() 向上最多 5 层,覆盖
+  <profile>/Storage/ext/<name> 与 <profile> 本身两种形态
+- 优先级:环境清单后写,覆盖命令行默认值(0002 的全局透传因此变成'默认值')
+- BUILD.gn:content/browser 的 sources 加入新文件(按字母序插在 async_* 之后)
+---
+ content/browser/BUILD.gn                      |   2 +
+ .../renderer_host/aurora_env_switches.cc      | 118 ++++++++++++++++++
+ .../renderer_host/aurora_env_switches.h       |  55 ++++++++
+ .../renderer_host/render_process_host_impl.cc |   8 ++
+ 4 files changed, 183 insertions(+)
+ create mode 100644 content/browser/renderer_host/aurora_env_switches.cc
+ create mode 100644 content/browser/renderer_host/aurora_env_switches.h
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 8ce76a0..3f5b5fe 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -1653,6 +1653,8 @@ source_set("browser") {
+     "renderer_host/ancestor_throttle.h",
+     "renderer_host/async_before_unload_commit_deferring_condition.cc",
+     "renderer_host/async_before_unload_commit_deferring_condition.h",
++    "renderer_host/aurora_env_switches.cc",
++    "renderer_host/aurora_env_switches.h",
+     "renderer_host/back_forward_cache_disabling_feature_handle.cc",
+     "renderer_host/back_forward_cache_disabling_feature_handle.h",
+     "renderer_host/batched_proxy_ipc_sender.cc",
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+new file mode 100644
+index 0000000..a4a3dc2
+--- /dev/null
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -0,0 +1,118 @@
++// Copyright 2026 The Aurora Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/browser/renderer_host/aurora_env_switches.h"
++
++#include <string_view>
++
++#include "base/command_line.h"
++#include "base/files/file_util.h"
++#include "base/strings/string_split.h"
++#include "components/ungoogled/ungoogled_switches.h"
++
++namespace content::aurora {
++namespace {
++
++// 与 0002 推进 kSwitchNames 的 15 个名字一致;唯一可被环境清单写入的集合。
++bool IsAllowedName(std::string_view name) {
++  static const std::string_view kAllowed[] = {
++      switches::kFingerprint,
++      switches::kFingerprintBrand,
++      switches::kFingerprintBrandVersion,
++      switches::kFingerprintDeviceScaleFactor,
++      switches::kFingerprintHardwareConcurrency,
++      switches::kFingerprintLocation,
++      switches::kFingerprintPlatform,
++      switches::kFingerprintPlatformVersion,
++      switches::kFingerprintScreenHeight,
++      switches::kFingerprintScreenWidth,
++      switches::kFingerprintTimezone,
++      switches::kFingerprintingCanvasImageDataNoise,
++      switches::kFingerprintingCanvasMeasureTextNoise,
++      switches::kFingerprintingClientRectsNoise,
++      switches::kDisableSpoofing,
++  };
++  for (const std::string_view allowed : kAllowed) {
++    if (name == allowed) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace
++
++bool IsAllowedEnvSwitch(const std::string& name) {
++  return IsAllowedName(name);
++}
++
++size_t AppendEnvSwitchesFromFile(const base::FilePath& switch_file,
++                                 base::CommandLine* command_line) {
++  std::string contents;
++  if (!base::ReadFileToStringWithMaxSize(switch_file, &contents,
++                                         kMaxEnvSwitchesFileBytes)) {
++    return 0;
++  }
++
++  size_t appended = 0;
++  for (std::string_view line :
++       base::SplitStringPiece(contents, "\n", base::TRIM_WHITESPACE,
++                              base::SPLIT_WANT_NONEMPTY)) {
++    if (line.front() == '#') {
++      continue;
++    }
++    if (line.size() < 3 || line[0] != '-' || line[1] != '-') {
++      continue;  // 不是开关行,忽略
++    }
++    std::string_view body = line.substr(2);
++    std::string_view name = body;
++    std::string_view value;
++    const size_t sep = body.find('=');
++    if (sep != std::string_view::npos) {
++      name = body.substr(0, sep);
++      value = body.substr(sep + 1);
++    }
++    if (!IsAllowedName(name)) {
++      continue;  // 白名单外:一律丢弃
++    }
++    if (value.find_first_of("\r\t") != std::string_view::npos) {
++      continue;  // 值里不允许出现控制字符
++    }
++    if (sep == std::string_view::npos) {
++      command_line->AppendSwitch(std::string(name));
++    } else {
++      // 同名开关后写覆盖先写(--fingerprint 等由环境清单覆盖命令行默认值)。
++      command_line->AppendSwitchASCII(std::string(name), std::string(value));
++    }
++    ++appended;
++  }
++  return appended;
++}
++
++size_t AppendEnvSwitchesForPartition(
++    const base::FilePath& storage_partition_path,
++    base::CommandLine* command_line) {
++  if (storage_partition_path.empty()) {
++    return 0;
++  }
++  // 典型层级:<user-data>/AuroraEnvs/<envId> 是 Profile,
++  // StoragePartition 可能是 <profile> 本身或 <profile>/Storage/ext/<name>。
++  // 向上找 5 层足够覆盖,并在文件系统根处停止。
++  constexpr int kMaxDepth = 5;
++  base::FilePath dir = storage_partition_path;
++  for (int depth = 0; depth <= kMaxDepth; ++depth) {
++    const base::FilePath candidate = dir.AppendASCII(kEnvSwitchesFileName);
++    if (base::PathExists(candidate)) {
++      return AppendEnvSwitchesFromFile(candidate, command_line);
++    }
++    const base::FilePath parent = dir.DirName();
++    if (parent == dir) {
++      break;
++    }
++    dir = parent;
++  }
++  return 0;
++}
++
++}  // namespace content::aurora
+diff --git a/content/browser/renderer_host/aurora_env_switches.h b/content/browser/renderer_host/aurora_env_switches.h
+new file mode 100644
+index 0000000..0b3fe2c
+--- /dev/null
++++ b/content/browser/renderer_host/aurora_env_switches.h
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Aurora Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// 每个环境的指纹开关来源(见 docs/04 §3)。
++//
++// fingerprint-chromium 是"一个进程一个指纹",开关写在浏览器进程命令行里,
++// 由 PropagateBrowserCommandLineToRenderer 全局透传。Aurora 在同一个浏览器
++// 进程里同时开多个环境,故改为:**每个环境自己的 Profile 目录里放一份开关清单
++// (aurora-env.switches),渲染进程启动时按它所属的 StoragePartition 路径向上
++// 查找并追加**。这样 18 条 Blink 侧补丁不用改一行——它们照旧读命令行开关。
++//
++// 安全约束:清单里的开关名必须在白名单内(只允许 Aurora 的指纹开关),否则
++// 任何能写 Profile 目录的人都能向渲染进程注入 --no-sandbox 之类的开关。
++
++#ifndef CONTENT_BROWSER_RENDERER_HOST_AURORA_ENV_SWITCHES_H_
++#define CONTENT_BROWSER_RENDERER_HOST_AURORA_ENV_SWITCHES_H_
++
++#include <cstddef>
++#include <string>
++
++#include "base/files/file_path.h"
++#include "content/common/content_export.h"
++
++namespace base {
++class CommandLine;
++}
++
++namespace content::aurora {
++
++// 环境开关清单的文件名,放在该环境 Profile 目录下。
++inline constexpr char kEnvSwitchesFileName[] = "aurora-env.switches";
++
++// 清单单行格式:`--<switch-name>` 或 `--<switch-name>=<value>`。
++// 以 `#` 开头的行与空行被忽略,单文件上限 16KB。
++inline constexpr size_t kMaxEnvSwitchesFileBytes = 16 * 1024;
++
++// 从 storage_partition_path 起向上最多 5 层查找 aurora-env.switches,
++// 找到第一份就用它追加开关;都没有则什么也不做(返回 0)。
++// 返回实际追加的开关个数。
++CONTENT_EXPORT size_t AppendEnvSwitchesForPartition(
++    const base::FilePath& storage_partition_path,
++    base::CommandLine* command_line);
++
++// 直接读取指定的清单文件并追加(供上面以及单测使用)。
++CONTENT_EXPORT size_t AppendEnvSwitchesFromFile(
++    const base::FilePath& switch_file,
++    base::CommandLine* command_line);
++
++// 开关名是否允许来自环境清单(白名单;名字不含前导 "--")。
++CONTENT_EXPORT bool IsAllowedEnvSwitch(const std::string& name);
++
++}  // namespace content::aurora
++
++#endif  // CONTENT_BROWSER_RENDERER_HOST_AURORA_ENV_SWITCHES_H_
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index caaab15..4b69484 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -134,6 +134,7 @@
+ #include "content/browser/process_reuse_policy.h"
+ #include "content/browser/push_messaging/push_messaging_manager.h"
+ #include "content/browser/quota/quota_context.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/browser/renderer_host/embedded_frame_sink_provider_impl.h"
+ #include "content/browser/renderer_host/frame_tree.h"
+ #include "content/browser/renderer_host/media/media_stream_track_metrics_host.h"
+@@ -3932,6 +3933,13 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+       *base::CommandLine::ForCurrentProcess();
+   PropagateBrowserCommandLineToRenderer(browser_command_line, command_line);
+ 
++  // Aurora:按本 renderer 所属环境追加指纹开关(见 0003 与 docs/04 §3)。
++  // 放在 Propagate 之后:同名开关后写覆盖先写,环境清单优先于浏览器命令行默认值。
++  if (StoragePartitionImpl* aurora_partition = GetStoragePartition()) {
++    aurora::AppendEnvSwitchesForPartition(aurora_partition->GetPath(),
++                                          command_line);
++  }
++
+   // Pass on the browser locale.
+   const base::i18n::LanguageTag locale =
+       GetContentClient()->browser()->GetApplicationLocale();
+-- 
+2.43.0
+
