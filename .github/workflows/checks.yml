@@ -63,6 +63,29 @@ jobs:
               print(f"ok {wf}")
           PY
 
+  # Console(Android):JVM 单测(清单渲染/种子派生)+ lint。不依赖 Chromium 源码,
+  # 但需要 Android SDK;GitHub ubuntu runner 自带,缺 platform 时 AGP 会自动补装。
+  console:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Run Console unit tests & lint
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          cd console
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
+          grep -h '<testsuite ' app/build/test-results/testDebugUnitTest/*.xml
+
   # 内核补丁可应用性:只拉补丁触及的文件(当前 2 个),几秒钟判"能不能打上",
   # 不用等 kernel-build 拉完 Chromium(约 9 分钟)+ gn + 4 小时编译才发现冲突。
   patches:
