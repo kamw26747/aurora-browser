@@ -89,13 +89,16 @@ def main() -> int:
         print("没有补丁文件,跳过")
         return 0
 
-    # 1. 汇总所有需要从基线取的文件(排除补丁自己新增的)
+    # 1. 汇总所有需要从基线取的文件(排除补丁队列里自己新增的:
+    #    0001 新建 components/ungoogled/*,0004 又会改它,这类文件基线里不存在)
+    parsed = [(p, parse_patch(p.read_text(errors="replace"))) for p in patches]
+    created = {path for _, entries in parsed for path, state in entries if state == "new"}
     needed: dict[str, str] = {}
     total = 0
-    for p in patches:
-        for path, state in parse_patch(p.read_text(errors="replace")):
+    for _, entries in parsed:
+        for path, state in entries:
             total += 1
-            if state == "new":
+            if state == "new" or path in created:
                 continue
             needed[path] = state
     print(f"revision={rev} patches={len(patches)} 文件条目={total} 需取基线文件={len(needed)}")

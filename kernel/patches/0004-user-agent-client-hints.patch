@@ -1,0 +1,1050 @@
+From ff0e11890441a37885e9763151d6d9147c8a582d Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 12:57:58 +0800
+Subject: [PATCH] 0004: UA and UA-CH fingerprint (port of fingerprint-chromium
+ 002)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: components/embedder_support/user_agent_utils.cc
+        content/browser/client_hints/client_hints.cc
+        third_party/blink/common/user_agent/user_agent_metadata.{h,cc}
+        third_party/blink/renderer/core/{frame/navigator.cc,frame/navigator_ua.cc,
+          execution_context/navigator_base.cc,loader/frame_fetch_context.cc}
+依赖字段: --fingerprint-brand / -brand-version / -platform / -platform-version
+          / -device-model,种子 --fingerprint
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215
+  patches/extra/fingerprint/002-user-agent-fingerprint.patch
+按本仓库 162.0.8228.0 基线重放:原补丁 10 个文件里 6 个有冲突(8 个 hunk),
+主要是 include 区与函数签名漂移(162 里 navigator.platform() 已改为委托
+NavigatorBase,client_hints.cc 里 ua_metadata 变量改名为 ua);语义点
+(GetUnifiedPlatform / GetUserAgentPlatform / UpdateUserAgentMetadataFingerprint /
+navigator.platform / GetUserAgentFingerprintBrandInfo)全部保留。
+
+对上游的三处适配:
+
+1. 种子模型(必须改,否则等于没做)
+   上游 `--fingerprint=<十进制 int>` 直接 `seed % 池大小` 选版本;我们的种子是
+   Console 用 HMAC 派生的十六进制串(32 hex,kernel/aurora/fingerprint),对同一串
+   调 base::StringToInt 得 0,所有环境都会选到池里第 0 项。
+   新增 components/ungoogled/fingerprint_seed.{h,cc}:SeedSelect(label, pool_size)
+   = FNV-1a(label | seed) % pool_size。纯函数、带面标签(UA 版本 / 各平台版本 /
+   Edge 版本互不可推)、浏览器与 renderer 读同一开关结果一致。只做"从静态池挑
+   一项",不可预测性仍来自 Console 侧派生。
+
+2. 平台表补 android(本项目主战场,上游是桌面 fork)
+   fingerprint_data.h 版本池刷新到 162 基线(162.0.8228.x / Edge 162.0.4xxx /
+   Android 14~16),新增 kAndroidPlatform / kAndroidVersions。
+   platform=android 时 metadata 置 platform=Android、platform_version 取池、
+   architecture/bitness 清空、mobile=true;navigator.platform=Linux armv81。
+   platform 为 windows/linux/macos 时同时清空 model、置 bitness=64/mobile=false,
+   并在 GetUserAgentInternal 里跳过 " Mobile" 后缀 —— Android 宿主上才能得到
+   桌面形态的 UA 串("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ... Chrome/...")。
+
+3. 新增开关 --fingerprint-device-model(0001 开关表 / 0002 kSwitchNames /
+   0003 白名单各加一行,共 16 个)
+   上游没有机型字段,但我们的 persona 有 device.model;Android UA-CH 的
+   Sec-CH-UA-Model / navigator.userAgentData.model 默认会报真机型号。给了开关
+   就覆盖,没给则保留原值(不清空成空串,空串比真值更异常)。
+
+另外两处小改:
+  - 无任何 UA 相关开关时 UpdateUserAgentMetadataFingerprint 直接返回,未配置
+    环境的页面拿到的 UA-CH 与原生逐字节一致(上游是无条件改写版本号)。
+  - 沿用上游"去掉 --headless 给 UA 串加的 Headless 前缀"。
+
+构建卫生(上游未做,我们的 `gn gen` 要保持干净):
+  - components/ungoogled 加入 fingerprint_data.h / fingerprint_seed.{h,cc};
+  - components/embedder_support/BUILD.gn、third_party/blink/common/BUILD.gn、
+    third_party/blink/renderer/core/BUILD.gn 各加 //components/ungoogled 依赖;
+  - content/DEPS、components/embedder_support/DEPS、
+    third_party/blink/common/DEPS 放行 +components/ungoogled;
+    third_party/blink/renderer/core/DEPS 另放行 +base/command_line.h
+    (0005~0021 在 core 里读开关同样需要)。
+
+验证:
+  - 逻辑:在 mock 的 base 头文件上用 g++ 编译 SeedSelect 与
+    UpdateUserAgentMetadataFingerprint,断言 android persona / windows+edge
+    persona / 无开关不改写三类场景(结果见提交说明);
+  - 能不能打上:tools/patches_check.py 按 0001->0004 顺序重放;
+  - 设备侧(待 0004b 后一起跑):环境内 navigator.userAgentData、请求头
+    Sec-CH-UA-* 与抓包三处一致。
+
+已知缺口(下一步 0004b,记在 patches/README.md):
+  - 浏览器进程侧的读数(导航请求头 client_hints.cc、WebContents 级 UA 串)仍读
+    浏览器进程命令行,per-env 的开关到不了那里:本补丁里 client_hints.cc 的调用
+    在 per-env 下是空转(不产生错误值),导航 UA / 导航 Sec-CH-UA-* 仍为原生值。
+    需要按 BrowserContext/StoragePartition 注入(与 0019 的 per-profile 网络同机制)。
+  - brand=android 不再作为取值(用 brand=chrome;Android 上其显示名本来就是
+    Google Chrome)。README 的环境清单示例已同步改成 chrome 并补 device-model。
+---
+ components/embedder_support/BUILD.gn          |   1 +
+ components/embedder_support/DEPS              |   1 +
+ .../embedder_support/user_agent_utils.cc      |  63 +++-
+ components/ungoogled/BUILD.gn                 |   3 +
+ components/ungoogled/fingerprint_data.h       |  92 ++++++
+ components/ungoogled/fingerprint_seed.cc      |  47 +++
+ components/ungoogled/fingerprint_seed.h       |  39 +++
+ components/ungoogled/ungoogled_switches.cc    |   3 +
+ components/ungoogled/ungoogled_switches.h     |   3 +
+ content/DEPS                                  |   2 +
+ content/browser/client_hints/client_hints.cc  |   4 +
+ .../renderer_host/aurora_env_switches.cc      |   3 +-
+ .../renderer_host/render_process_host_impl.cc |   1 +
+ third_party/blink/common/BUILD.gn             |   1 +
+ third_party/blink/common/DEPS                 |   2 +
+ .../common/user_agent/user_agent_metadata.cc  | 296 ++++++++++++++++++
+ .../common/user_agent/user_agent_metadata.h   |  10 +
+ third_party/blink/renderer/core/BUILD.gn      |   1 +
+ third_party/blink/renderer/core/DEPS          |   4 +
+ .../core/execution_context/navigator_base.cc  |  18 ++
+ .../blink/renderer/core/frame/navigator.cc    |  20 ++
+ .../blink/renderer/core/frame/navigator_ua.cc |   4 +
+ .../core/loader/frame_fetch_context.cc        |   4 +
+ 23 files changed, 613 insertions(+), 9 deletions(-)
+ create mode 100644 components/ungoogled/fingerprint_data.h
+ create mode 100644 components/ungoogled/fingerprint_seed.cc
+ create mode 100644 components/ungoogled/fingerprint_seed.h
+
+diff --git a/components/embedder_support/BUILD.gn b/components/embedder_support/BUILD.gn
+index b1f41a3..e2f9b00 100644
+--- a/components/embedder_support/BUILD.gn
++++ b/components/embedder_support/BUILD.gn
+@@ -58,6 +58,7 @@ static_library("user_agent") {
+   deps = [
+     ":embedder_support",
+     "//build:branding_buildflags",
++    "//components/ungoogled",
+     "//components/version_info",
+     "//net",
+     "//third_party/blink/public/common:headers",
+diff --git a/components/embedder_support/DEPS b/components/embedder_support/DEPS
+index 85fc43c..17e26af 100644
+--- a/components/embedder_support/DEPS
++++ b/components/embedder_support/DEPS
+@@ -6,6 +6,7 @@ include_rules = [
+   "+components/permissions",
+   "+components/policy/core/common",
+   "+components/prefs",
++  "+components/ungoogled",
+   "+components/version_info",
+   "+content/public/browser",
+   "+content/public/common",
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 5b03881..30c3eb3 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -25,6 +25,7 @@
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+ #include "components/embedder_support/switches.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/version_info/version_info.h"
+ #include "net/http/http_util.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -114,6 +115,21 @@ const std::string& GetWindowsPlatformVersion() {
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++// Aurora: --fingerprint-platform 指定桌面平台时,即使宿主是 Android,也不再
++// 给 product 追加 " Mobile";UA 串才会是桌面形态(与 GetUnifiedPlatform() 的
++// 覆盖配套,见 0004 补丁说明)。
++bool IsDesktopPlatformOverride() {
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprintPlatform)) {
++    return false;
++  }
++  const std::string platform = base::ToLowerASCII(
++      command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++  return platform == "windows" || platform == "linux" || platform == "macos";
++}
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
++
+ const blink::UserAgentBrandList GetUserAgentBrandList(
+     const std::string& major_version,
+     const std::string& full_version,
+@@ -220,6 +236,20 @@ blink::UserAgentBrandList ShuffleBrandList(
+ }
+ 
+ std::string GetUserAgentPlatform() {
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++    const std::string platform_value = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++    if (platform_value == "windows") {
++      return "";
++    } else if (platform_value == "linux") {
++      return "X11; ";
++    } else if (platform_value == "macos") {
++      return "Macintosh; ";
++    } else if (platform_value == "android") {
++      return "Linux; ";
++    }
++  }
+ #if BUILDFLAG(IS_WIN)
+   return "";
+ #elif BUILDFLAG(IS_MAC)
+@@ -240,6 +270,20 @@ std::string GetUserAgentPlatform() {
+ }
+ 
+ std::string GetUnifiedPlatform() {
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++    const std::string platform_value = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++    if (platform_value == "windows") {
++      return "Windows NT 10.0; Win64; x64";
++    } else if (platform_value == "linux") {
++      return "X11; Linux x86_64";
++    } else if (platform_value == "macos") {
++      return "Macintosh; Intel Mac OS X 10_15_7";
++    } else if (platform_value == "android") {
++      return "Linux; Android 10; K";
++    }
++  }
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
+   // This constant is only used on Android (desktop) and Linux.
+   constexpr char kUnifiedPlatformChromeOSX64[] = "X11; CrOS x86_64 14541.0.0";
+@@ -410,19 +454,22 @@ std::string BuildUserAgentFromProduct(const std::string& product) {
+ // depending on the Reduce User-Agent reduction phase features.
+ std::string GetUserAgentInternal() {
+   std::string product = GetProductAndVersion();
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kHeadless)) {
+-    product.insert(0, "Headless");
+-  }
+-
++  // Aurora: 上游 002 移除了 --headless 时给 product 加 "Headless" 前缀的逻辑,
++  // 避免无头模式在 UA 里自报身份。
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kUseMobileUserAgent)) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kUseMobileUserAgent) &&
++      !IsDesktopPlatformOverride()) {
+     product += " Mobile";
+   }
+ #endif
+ 
+-  return ShouldSendUserAgentUnifiedPlatform()
+-             ? BuildUnifiedPlatformUserAgentFromProduct(product)
+-             : BuildUserAgentFromProduct(product);
++  std::string user_agent =
++      ShouldSendUserAgentUnifiedPlatform()
++          ? BuildUnifiedPlatformUserAgentFromProduct(product)
++          : BuildUserAgentFromProduct(product);
++  // Aurora: 品牌后缀(Edg/…、OPR/…、Vivaldi/…);Chrome 或无品牌时为空串。
++  user_agent += blink::GetUserAgentFingerprintBrandInfo();
++  return user_agent;
+ }
+ 
+ }  // namespace
+diff --git a/components/ungoogled/BUILD.gn b/components/ungoogled/BUILD.gn
+index d8d23eb..b544f18 100644
+--- a/components/ungoogled/BUILD.gn
++++ b/components/ungoogled/BUILD.gn
+@@ -4,6 +4,9 @@
+ 
+ component("ungoogled_switches") {
+   sources = [
++    "fingerprint_data.h",
++    "fingerprint_seed.cc",
++    "fingerprint_seed.h",
+     "ungoogled_switches.h",
+     "ungoogled_switches.cc",
+   ]
+diff --git a/components/ungoogled/fingerprint_data.h b/components/ungoogled/fingerprint_data.h
+new file mode 100644
+index 0000000..4a5f2d5
+--- /dev/null
++++ b/components/ungoogled/fingerprint_data.h
+@@ -0,0 +1,92 @@
++// Copyright (c) 2020 The ungoogled-chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// 来源: fingerprint-chromium 148.0.7778.215
++//       patches/extra/fingerprint/002-user-agent-fingerprint.patch 新增的
++//       components/ungoogled/fingerprint_data.h(BSD-3-Clause, 见 THIRD_PARTY.md)。
++// 改动(相对上游):
++//   1. 版本池从 148.x 刷新到本项目基线 162.0.8228.x —— UA 声称的版本必须与
++//      内核特性同代,否则特性探测(如 CSS/JS 新接口)会与版本号互相矛盾。
++//   2. 新增 Android 平台与版本池:本项目主战场是 Android 人格,上游是桌面 fork,
++//      原表里没有 android。
++// 版本池是静态表,升内核时随基线一起刷新;次版本号无需与真实发版一一对应,
++// 只需落在同期合理区间(Chromium 162.0.8228.x、Edge 162.0.4xxx.x、Android 14~16)。
++
++// Fingerprint data constants for browser/platform spoofing.
++
++#ifndef COMPONENTS_UNGOOGLED_FINGERPRINT_DATA_H_
++#define COMPONENTS_UNGOOGLED_FINGERPRINT_DATA_H_
++
++namespace ungoogled {
++namespace fingerprint {
++
++// =============================================================================
++// Browser Display Names
++// =============================================================================
++
++constexpr const char* kChromeDisplayName = "Google Chrome";
++constexpr const char* kEdgeDisplayName = "Microsoft Edge";
++
++// =============================================================================
++// Browser Default Versions
++// =============================================================================
++
++// Chromium version list (for seed-based selection)
++constexpr const char* kChromiumVersions[] = {
++    "162.0.8228.0",
++    "162.0.8228.27",
++    "162.0.8228.41",
++    "162.0.8228.55"
++};
++
++// Edge full version list (Client Hints, for seed-based selection)
++constexpr const char* kEdgeVersions[] = {
++    "162.0.4229.31",
++    "162.0.4229.45",
++    "162.0.4229.52",
++    "162.0.4229.60"
++};
++
++// Default version for User-Agent string suffix (reduced)
++constexpr const char* kEdgeUAVersion = "162.0.0.0";
++
++// User-Agent string suffixes
++constexpr const char* kEdgeUASuffix = " Edg/";
++// Opera / Vivaldi only get a UA suffix when an explicit version is supplied via
++// --fingerprint-brand-version (no default version is maintained for them).
++constexpr const char* kOperaUASuffix = " OPR/";
++constexpr const char* kVivaldiUASuffix = " Vivaldi/";
++
++// =============================================================================
++// Platform Constants
++// =============================================================================
++
++// Platform names
++constexpr const char* kWindowsPlatform = "Windows";
++constexpr const char* kLinuxPlatform = "Linux";
++constexpr const char* kMacOSPlatform = "macOS";
++constexpr const char* kAndroidPlatform = "Android";
++
++// Platform version arrays (for seed-based selection)
++// Windows: UniversalApiContract 版本(与 GetPlatformVersion() 原生值一致)
++constexpr const char* kWindowsVersions[] = {"19.0.0"};
++constexpr const char* kLinuxVersions[] = {"6.8.0", "6.14.0"};
++constexpr const char* kMacOSVersions[] = {
++    "15.0.0", "15.0.1", "15.1.0", "15.1.1", "15.2.0",
++    "15.3.0", "15.3.1", "15.3.2", "15.4.0", "15.4.1",
++    "15.5.0", "15.6.0", "15.6.1", "15.7.0", "15.7.1", "15.7.2",
++    "26.0.0", "26.0.1", "26.1.0", "26.2.0",
++    "26.3.0", "26.3.1", "26.3.2", "26.4.0", "26.4.1"
++};
++// Android: UA-CH 的 Sec-CH-UA-Platform-Version 取值形如 "15.0.0"(Android 版本号)
++constexpr const char* kAndroidVersions[] = {"14.0.0", "15.0.0", "16.0.0"};
++
++// Default architectures
++constexpr const char* kX86Architecture = "x86";
++constexpr const char* kArmArchitecture = "arm";
++
++}  // namespace fingerprint
++}  // namespace ungoogled
++
++#endif  // COMPONENTS_UNGOOGLED_FINGERPRINT_DATA_H_
+diff --git a/components/ungoogled/fingerprint_seed.cc b/components/ungoogled/fingerprint_seed.cc
+new file mode 100644
+index 0000000..257f482
+--- /dev/null
++++ b/components/ungoogled/fingerprint_seed.cc
+@@ -0,0 +1,47 @@
++// Copyright 2026 The Aurora Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/ungoogled/fingerprint_seed.h"
++
++#include "base/command_line.h"
++#include "components/ungoogled/ungoogled_switches.h"
++
++namespace ungoogled::fingerprint {
++namespace {
++
++constexpr uint64_t kFnv1aOffsetBasis = 0xcbf29ce484222325ULL;
++constexpr uint64_t kFnv1aPrime = 0x100000001b3ULL;
++
++uint64_t Fnv1a(uint64_t hash, std::string_view bytes) {
++  for (const char c : bytes) {
++    hash ^= static_cast<uint8_t>(c);
++    hash *= kFnv1aPrime;
++  }
++  return hash;
++}
++
++}  // namespace
++
++bool HasFingerprintSeed() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      switches::kFingerprint);
++}
++
++std::string GetFingerprintSeedString() {
++  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++      switches::kFingerprint);
++}
++
++uint32_t SeedSelect(std::string_view label, size_t pool_size) {
++  if (pool_size == 0) {
++    return 0;
++  }
++  const std::string seed = GetFingerprintSeedString();
++  uint64_t hash = Fnv1a(kFnv1aOffsetBasis, label);
++  hash = Fnv1a(hash, "|");
++  hash = Fnv1a(hash, seed);
++  return static_cast<uint32_t>(hash % pool_size);
++}
++
++}  // namespace ungoogled::fingerprint
+diff --git a/components/ungoogled/fingerprint_seed.h b/components/ungoogled/fingerprint_seed.h
+new file mode 100644
+index 0000000..e1da6a7
+--- /dev/null
++++ b/components/ungoogled/fingerprint_seed.h
+@@ -0,0 +1,39 @@
++// Copyright 2026 The Aurora Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_UNGOOGLED_FINGERPRINT_SEED_H_
++#define COMPONENTS_UNGOOGLED_FINGERPRINT_SEED_H_
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <string_view>
++
++namespace ungoogled::fingerprint {
++
++// Aurora 与上游 fingerprint-chromium 在种子模型上的唯一差异:
++// 上游 `--fingerprint=<十进制 int>` 直接 `seed % 池大小` 选版本;我们的种子是
++// Console 用 HMAC 派生出的十六进制串(见 kernel/aurora/fingerprint,文档
++// docs/02 §4.2),对同一串调用 base::StringToInt 会得到 0,所有环境都会选到池里
++// 第 0 项 —— 等于版本随机化失效。
++//
++// SeedSelect() 把 (面标签, 种子串) 折成池下标:
++//   * 纯函数:浏览器进程与 renderer 读同一个 --fingerprint 值,结果逐位一致;
++//   * 带标签:UA 版本、平台版本、Edge 版本各用各的标签,互不可推(域隔离);
++//   * 非密码学强度:只负责"从静态池里挑一项",真正的不可预测性来自 Console 侧
++//     的 HMAC 派生(种子本身不落盘、不进命令行,命令行里已是派生值)。
++
++// 当前进程是否有 --fingerprint(没有时调用方应退回原生行为/池首项)。
++bool HasFingerprintSeed();
++
++// 返回 --fingerprint 的原始字符串(无开关时为空串)。
++std::string GetFingerprintSeedString();
++
++// 以 label 为域、以当前进程的 --fingerprint 为键,返回 [0, pool_size) 的下标。
++// pool_size 为 0 时返回 0。
++uint32_t SeedSelect(std::string_view label, size_t pool_size);
++
++}  // namespace ungoogled::fingerprint
++
++#endif  // COMPONENTS_UNGOOGLED_FINGERPRINT_SEED_H_
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index d55643d..d8953d4 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -26,6 +26,9 @@ const char kFingerprintBrand[] = "fingerprint-brand";
+ // Specify the browser version
+ const char kFingerprintBrandVersion[] = "fingerprint-brand-version";
+ 
++// Specify the device model
++const char kFingerprintDeviceModel[] = "fingerprint-device-model";
++
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index ff67aa7..ba91683 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -34,6 +34,9 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBrand[];
+ // Specify the browser version
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBrandVersion[];
+ 
++// Specify the device model (UA-CH Sec-CH-UA-Model / navigator.userAgentData.model)
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceModel[];
++
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+ 
+diff --git a/content/DEPS b/content/DEPS
+index a727a9b..328d67f 100644
+--- a/content/DEPS
++++ b/content/DEPS
+@@ -41,6 +41,8 @@ include_rules = [
+   "+components/startup_metric_utils",
+   "+components/variations",
+   "+components/value_store",
++  # Aurora: 指纹开关组件(0002/0003/0004 在 content/browser 里读开关)。
++  "+components/ungoogled",
+ 
+   "+crypto",
+   "+grit/blink_resources.h",
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index e6dac69..28f4180 100644
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -711,6 +711,10 @@ void UpdateNavigationRequestClientUaHeadersImpl(
+     if (!ua_metadata.has_value())
+       ua_metadata = delegate->GetUserAgentMetadata();
+ 
++    // Aurora: 把该环境(渲染进程/浏览器上下文)的 UA-CH 覆盖应用到网络请求头,
++    // 与 JS 侧 navigator.userAgentData / navigator.platform 同源(见 0004)。
++    UpdateUserAgentMetadataFingerprint(&ua_metadata.value());
++
+     // The `Sec-CH-UA` client hint is attached to all outgoing requests. This is
+     // (intentionally) different than other client hints.
+     // It's barred behind ShouldAddClientHints to make sure it's controlled by
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index a4a3dc2..a5d50b1 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -14,12 +14,13 @@
+ namespace content::aurora {
+ namespace {
+ 
+-// 与 0002 推进 kSwitchNames 的 15 个名字一致;唯一可被环境清单写入的集合。
++// 与 0002 推进 kSwitchNames 的 16 个名字一致;唯一可被环境清单写入的集合。
+ bool IsAllowedName(std::string_view name) {
+   static const std::string_view kAllowed[] = {
+       switches::kFingerprint,
+       switches::kFingerprintBrand,
+       switches::kFingerprintBrandVersion,
++      switches::kFingerprintDeviceModel,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
+       switches::kFingerprintLocation,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 4b69484..308c1df 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4068,6 +4068,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprint,
+       switches::kFingerprintBrand,
+       switches::kFingerprintBrandVersion,
++      switches::kFingerprintDeviceModel,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
+       switches::kFingerprintLocation,
+diff --git a/third_party/blink/common/BUILD.gn b/third_party/blink/common/BUILD.gn
+index ce802a2..8eec1c9 100644
+--- a/third_party/blink/common/BUILD.gn
++++ b/third_party/blink/common/BUILD.gn
+@@ -312,6 +312,7 @@ source_set("common") {
+     "//base",
+     "//build:android_buildflags",
+     "//build:chromecast_buildflags",
++    "//components/ungoogled",
+     "//media",
+     "//media/capture:capture_base",
+     "//media/capture/mojom:video_capture_mojom_support",
+diff --git a/third_party/blink/common/DEPS b/third_party/blink/common/DEPS
+index 59b736b..46beaef 100644
+--- a/third_party/blink/common/DEPS
++++ b/third_party/blink/common/DEPS
+@@ -2,6 +2,8 @@ include_rules = [
+     # In general this directory should not depend on any of components/,
+     # content/ or other third_party/blink directories.
+     "-components",
++    # Aurora: 只放行指纹开关组件(0004 的 UA-CH 覆盖读 --fingerprint-*)。
++    "+components/ungoogled",
+     "-content",
+     "-third_party/blink",
+ 
+diff --git a/third_party/blink/common/user_agent/user_agent_metadata.cc b/third_party/blink/common/user_agent/user_agent_metadata.cc
+index 905d30f..b9287e2 100644
+--- a/third_party/blink/common/user_agent/user_agent_metadata.cc
++++ b/third_party/blink/common/user_agent/user_agent_metadata.cc
+@@ -5,10 +5,17 @@
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ 
+ #include <algorithm>
++#include <iterator>
+ 
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/containers/to_vector.h"
+ #include "base/pickle.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "components/ungoogled/fingerprint_data.h"
++#include "components/ungoogled/fingerprint_seed.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "net/http/structured_headers.h"
+ #include "third_party/blink/public/common/features.h"
+ 
+@@ -237,4 +244,293 @@ bool operator==(const UserAgentOverride& a, const UserAgentOverride& b) {
+          a.ua_metadata_override == b.ua_metadata_override;
+ }
+ 
++namespace {
++
++// ---- Aurora: UA-CH 伪装 -------------------------------------------------
++// 移植自 fingerprint-chromium 002-user-agent-fingerprint.patch(BSD-3-Clause),
++// 注入点/字段见 kernel/patches/README.md。与上游的差异只有两处:
++//   a) 选池下标改用 SeedSelect()/HasFingerprintSeed()(fingerprint_seed.h),
++//      因为我们的 --fingerprint 是十六进制派生种子而非十进制 int;
++//   b) 平台表补了 android 分支(本项目主战场),并同步覆盖 bitness/mobile/model。
++
++// GREASE 品牌名符号表与版本表(与 spec / 上游一致)。
++constexpr const char* kGreasyChars[] = {" ", "(", ":", "-", ".", "/", ")",
++                                        ";", "=", "?", "_"};
++constexpr const char* kGreasedVersions[] = {"8", "99", "24"};
++
++std::vector<size_t> GetRandomOrder(int seed, size_t size) {
++  if (size == 2u) {
++    return {static_cast<size_t>(seed % 2), static_cast<size_t>((seed + 1) % 2)};
++  }
++  if (size == 3u) {
++    static constexpr size_t orders[][3] = {
++        {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
++    return {orders[seed % 6][0], orders[seed % 6][1], orders[seed % 6][2]};
++  }
++  static constexpr size_t orders[][4] = {
++      {0, 1, 2, 3}, {0, 1, 3, 2}, {0, 2, 1, 3}, {0, 2, 3, 1}, {0, 3, 1, 2},
++      {0, 3, 2, 1}, {1, 0, 2, 3}, {1, 0, 3, 2}, {1, 2, 0, 3}, {1, 2, 3, 0},
++      {1, 3, 0, 2}, {1, 3, 2, 0}, {2, 0, 1, 3}, {2, 0, 3, 1}, {2, 1, 0, 3},
++      {2, 1, 3, 0}, {2, 3, 0, 1}, {2, 3, 1, 0}, {3, 0, 1, 2}, {3, 0, 2, 1},
++      {3, 1, 0, 2}, {3, 1, 2, 0}, {3, 2, 0, 1}, {3, 2, 1, 0}};
++  return {orders[seed % 24][0], orders[seed % 24][1], orders[seed % 24][2],
++          orders[seed % 24][3]};
++}
++
++blink::UserAgentBrandList ShuffleBrandList(blink::UserAgentBrandList brands,
++                                           int seed) {
++  const std::vector<size_t> order = GetRandomOrder(seed, brands.size());
++  blink::UserAgentBrandList shuffled(brands.size());
++  for (size_t i = 0; i < order.size(); i++) {
++    shuffled[order[i]] = brands[i];
++  }
++  return shuffled;
++}
++
++blink::UserAgentBrandVersion GetGreasedBrandVersion(int seed,
++                                                    bool full_version) {
++  std::string brand = std::string("Not") +
++                      kGreasyChars[seed % std::size(kGreasyChars)] + "A" +
++                      kGreasyChars[(seed + 1) % std::size(kGreasyChars)] +
++                      "Brand";
++  std::string version = kGreasedVersions[seed % std::size(kGreasedVersions)];
++  if (full_version) {
++    version += ".0.0.0";
++  }
++  return {brand, version};
++}
++
++blink::UserAgentBrandList GenerateBrandList(
++    int seed,
++    std::optional<std::string> chrome_brand,
++    const std::string& version,
++    bool full_version,
++    std::optional<blink::UserAgentBrandVersion> additional_brand) {
++  blink::UserAgentBrandList brands;
++  brands.push_back(GetGreasedBrandVersion(seed, full_version));
++  brands.push_back({"Chromium", version});
++  if (chrome_brand.has_value()) {
++    brands.push_back({chrome_brand.value(), version});
++  }
++  if (additional_brand.has_value()) {
++    brands.push_back(additional_brand.value());
++  }
++  return ShuffleBrandList(brands, seed);
++}
++
++// 选 Chromium 版本的优先级(与上游一致,仅第 3 步换成 seed 派生下标):
++//   1. brand=chrome 且给了 --fingerprint-brand-version -> 用该版本;
++//   2. 非 Chrome 品牌(Edge 等) -> 池首项(最新);
++//   3. 有 --fingerprint -> 按 "ua:chromium-version" 域从池里选;
++//   4. 否则池首项。
++std::string GetChromiumVersion() {
++  using namespace ungoogled::fingerprint;
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++
++  if (command_line->HasSwitch(switches::kFingerprintBrand)) {
++    const std::string brand = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintBrand));
++    if (brand == "chrome" &&
++        command_line->HasSwitch(switches::kFingerprintBrandVersion)) {
++      return command_line->GetSwitchValueASCII(
++          switches::kFingerprintBrandVersion);
++    }
++    if (!brand.empty() && brand != "chrome") {
++      return kChromiumVersions[0];
++    }
++  }
++
++  if (HasFingerprintSeed()) {
++    return kChromiumVersions[SeedSelect("ua:chromium-version",
++                                        std::size(kChromiumVersions))];
++  }
++  return kChromiumVersions[0];
++}
++
++// 无种子时退回池首项(等价上游把缺省的 int seed 当 0 的语义)。
++uint32_t SeedOrFirst(std::string_view label, size_t pool_size) {
++  using namespace ungoogled::fingerprint;
++  return HasFingerprintSeed() ? SeedSelect(label, pool_size) : 0;
++}
++
++std::string GetMajorVersion(const std::string& full_version) {
++  const size_t pos = full_version.find('.');
++  return pos != std::string::npos ? full_version.substr(0, pos) : full_version;
++}
++
++// 平台版本的池化取值;显式 --fingerprint-platform-version 优先。
++std::string GetFingerprintPlatformVersion(const std::string& platform) {
++  using namespace ungoogled::fingerprint;
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(switches::kFingerprintPlatformVersion)) {
++    return command_line->GetSwitchValueASCII(
++        switches::kFingerprintPlatformVersion);
++  }
++  if (platform == "windows") {
++    return kWindowsVersions[SeedOrFirst("ua:platform-version:windows",
++                                        std::size(kWindowsVersions))];
++  }
++  if (platform == "linux") {
++    return kLinuxVersions[SeedOrFirst("ua:platform-version:linux",
++                                      std::size(kLinuxVersions))];
++  }
++  if (platform == "macos") {
++    return kMacOSVersions[SeedOrFirst("ua:platform-version:macos",
++                                      std::size(kMacOSVersions))];
++  }
++  if (platform == "android") {
++    return kAndroidVersions[SeedOrFirst("ua:platform-version:android",
++                                        std::size(kAndroidVersions))];
++  }
++  return std::string();
++}
++
++// 没有任何 UA 相关开关时不碰 metadata:保证未配置环境的页面拿到原生 UA-CH。
++bool HasAnyFingerprintUASwitch() {
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  return command_line->HasSwitch(switches::kFingerprint) ||
++         command_line->HasSwitch(switches::kFingerprintBrand) ||
++         command_line->HasSwitch(switches::kFingerprintBrandVersion) ||
++         command_line->HasSwitch(switches::kFingerprintPlatform) ||
++         command_line->HasSwitch(switches::kFingerprintPlatformVersion) ||
++         command_line->HasSwitch(switches::kFingerprintDeviceModel);
++}
++
++}  // namespace
++
++void UpdateUserAgentMetadataFingerprint(UserAgentMetadata* metadata) {
++  if (!metadata || !HasAnyFingerprintUASwitch()) {
++    return;
++  }
++
++  using namespace ungoogled::fingerprint;
++
++  const std::string chromium_version = GetChromiumVersion();
++  const std::string chromium_major = GetMajorVersion(chromium_version);
++  int brand_seed = 0;
++  base::StringToInt(chromium_major, &brand_seed);
++
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++
++  // 默认只有 Chromium(无附加品牌);只有显式 --fingerprint-brand 才加。
++  std::optional<std::string> chrome_brand;
++  std::optional<blink::UserAgentBrandVersion> additional_brand_major;
++  std::optional<blink::UserAgentBrandVersion> additional_brand_full;
++
++  if (command_line->HasSwitch(switches::kFingerprintBrand)) {
++    const std::string brand_name = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintBrand));
++    const std::string custom_version =
++        command_line->HasSwitch(switches::kFingerprintBrandVersion)
++            ? command_line->GetSwitchValueASCII(
++                  switches::kFingerprintBrandVersion)
++            : std::string();
++
++    if (brand_name == "chrome") {
++      chrome_brand = kChromeDisplayName;
++    } else if (brand_name == "edge") {
++      const std::string edge_version =
++          custom_version.empty()
++              ? kEdgeVersions[SeedOrFirst("ua:edge-version",
++                                          std::size(kEdgeVersions))]
++              : custom_version;
++      additional_brand_major = {kEdgeDisplayName, GetMajorVersion(edge_version)};
++      additional_brand_full = {kEdgeDisplayName, edge_version};
++    }
++  }
++
++  metadata->brand_version_list = GenerateBrandList(
++      brand_seed, chrome_brand, chromium_major, /*full_version=*/false,
++      additional_brand_major);
++  metadata->brand_full_version_list = GenerateBrandList(
++      brand_seed, chrome_brand, chromium_version, /*full_version=*/true,
++      additional_brand_full);
++
++  metadata->full_version = additional_brand_full.has_value()
++                               ? additional_brand_full->version
++                               : chromium_version;
++
++  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++    const std::string platform_value = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++    if (platform_value == "windows") {
++      metadata->platform = kWindowsPlatform;
++      metadata->platform_version = GetFingerprintPlatformVersion("windows");
++      metadata->architecture = kX86Architecture;
++      metadata->bitness = "64";
++      metadata->wow64 = false;
++      metadata->mobile = false;
++      metadata->model.clear();
++    } else if (platform_value == "linux") {
++      metadata->platform = kLinuxPlatform;
++      metadata->platform_version = GetFingerprintPlatformVersion("linux");
++      metadata->architecture = kX86Architecture;
++      metadata->bitness = "64";
++      metadata->wow64 = false;
++      metadata->mobile = false;
++      metadata->model.clear();
++    } else if (platform_value == "macos") {
++      metadata->platform = kMacOSPlatform;
++      metadata->platform_version = GetFingerprintPlatformVersion("macos");
++      metadata->architecture = kArmArchitecture;
++      metadata->bitness = "64";
++      metadata->wow64 = false;
++      metadata->mobile = false;
++      metadata->model.clear();
++    } else if (platform_value == "android") {
++      metadata->platform = kAndroidPlatform;
++      metadata->platform_version = GetFingerprintPlatformVersion("android");
++      // Android 的真实 UA-CH 不发 architecture/bitness;mobile 恒为 true
++      // (桌面板式/XR 除外,本项目不涉及)。
++      metadata->architecture.clear();
++      metadata->bitness.clear();
++      metadata->wow64 = false;
++      metadata->mobile = true;
++      // model 保留原值,只有显式给出 --fingerprint-device-model 时才覆盖,
++      // 避免没配机型时变成空串(比留真值更异常);缺口记在 README 验证清单。
++    }
++  }
++
++  if (command_line->HasSwitch(switches::kFingerprintDeviceModel)) {
++    metadata->model = command_line->GetSwitchValueASCII(
++        switches::kFingerprintDeviceModel);
++  }
++}
++
++std::string GetUserAgentFingerprintBrandInfo() {
++  using namespace ungoogled::fingerprint;
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprintBrand)) {
++    return std::string();
++  }
++  const std::string brand = base::ToLowerASCII(
++      command_line->GetSwitchValueASCII(switches::kFingerprintBrand));
++  const std::string version =
++      command_line->HasSwitch(switches::kFingerprintBrandVersion)
++          ? command_line->GetSwitchValueASCII(
++                switches::kFingerprintBrandVersion)
++          : std::string();
++
++  if (brand == "chrome") {
++    return std::string();
++  }
++  if (brand == "edge") {
++    return std::string(kEdgeUASuffix) +
++           (version.empty() ? kEdgeUAVersion : version);
++  }
++  // Opera / Vivaldi 不维护默认版本:只有显式给了版本才追加后缀。
++  if (brand == "opera") {
++    return version.empty() ? std::string()
++                           : std::string(kOperaUASuffix) + version;
++  }
++  if (brand == "vivaldi") {
++    return version.empty() ? std::string()
++                           : std::string(kVivaldiUASuffix) + version;
++  }
++  if (!brand.empty()) {
++    return " " + brand + "/" + (version.empty() ? brand : version);
++  }
++  return std::string();
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/public/common/user_agent/user_agent_metadata.h b/third_party/blink/public/common/user_agent/user_agent_metadata.h
+index 089e424..d2efc14 100644
+--- a/third_party/blink/public/common/user_agent/user_agent_metadata.h
++++ b/third_party/blink/public/common/user_agent/user_agent_metadata.h
+@@ -99,6 +99,16 @@ bool BLINK_COMMON_EXPORT operator==(const UserAgentMetadata& a,
+ bool BLINK_COMMON_EXPORT operator==(const UserAgentOverride& a,
+                                     const UserAgentOverride& b);
+ 
++// Aurora: 按 --fingerprint-brand / -brand-version / -platform / -platform-version
++// / -device-model 覆盖 UA-CH 元数据(品牌列表、版本、平台、机型)。未设置任何
++// 相关开关时为空操作,不改变原生行为。
++BLINK_COMMON_EXPORT void UpdateUserAgentMetadataFingerprint(
++    UserAgentMetadata* metadata);
++
++// Aurora: 返回要追加到 User-Agent 串末尾的品牌后缀(如 " Edg/162.0.0.0");
++// 品牌为 Chrome 或未指定时返回空串。
++BLINK_COMMON_EXPORT std::string GetUserAgentFingerprintBrandInfo();
++
+ }  // namespace blink
+ 
+ #endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_USER_AGENT_USER_AGENT_METADATA_H_
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index 3eecac9..5e55de9 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -411,6 +411,7 @@ component("core") {
+     "//components/performance_manager/public/mojom:mojom_blink",
+     "//components/shared_highlighting/core/common",
+     "//components/subresource_filter/core/common",
++    "//components/ungoogled",
+     "//gin",
+     "//gpu/config",
+     "//mojo/public/cpp/bindings",
+diff --git a/third_party/blink/renderer/core/DEPS b/third_party/blink/renderer/core/DEPS
+index 2ce9679..29128cf 100644
+--- a/third_party/blink/renderer/core/DEPS
++++ b/third_party/blink/renderer/core/DEPS
+@@ -4,6 +4,8 @@ include_rules = [
+     "+base/apple/scoped_cftyperef.h",
+     "+base/atomic_sequence_num.h",
+     "+base/cancelable_callback.h",
++    # Aurora: 指纹补丁在 core 里读命令行开关(0004 起;后续 0005~0021 同)。
++    "+base/command_line.h",
+     "+base/memory/protected_memory.h",
+     "+base/memory/values_equivalent.h",
+     "+base/message_loop/message_pump.h",
+@@ -73,6 +75,8 @@ include_rules = [
+     "+cc/trees/target_property.h",
+     "+cc/trees/ukm_manager.h",
+     "+components/subresource_filter/core/common/scoped_rule.h",
++    # Aurora: 只放行指纹开关组件。
++    "+components/ungoogled",
+     "+components/performance_manager/public/mojom/coordination_unit.mojom-blink.h",
+     "+components/performance_manager/public/mojom/web_memory.mojom-blink.h",
+     "+components/viz/common/frame_timing_details.h",
+diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+index 83f427c..95f2cf5 100644
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -4,8 +4,11 @@
+ 
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
++#include "base/strings/string_util.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+@@ -32,6 +35,21 @@ constexpr char kLinuxX86_64[] = "Linux x86_64";
+ #endif
+ 
+ String GetReducedNavigatorPlatform() {
++  // Aurora: 同 Navigator::platform();Worker 等走 NavigatorBase 的路径也要一致。
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++    const std::string custom_platform = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++    if (custom_platform == "windows") {
++      return "Win32";
++    } else if (custom_platform == "linux") {
++      return "Linux x86_64";
++    } else if (custom_platform == "macos") {
++      return "MacIntel";
++    } else if (custom_platform == "android") {
++      return "Linux armv81";
++    }
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   if (base::android::device_info::is_desktop() ||
+       base::android::device_info::is_xr()) {
+diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
+index 72964f4..b464991 100644
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -23,6 +23,9 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ 
++#include "base/command_line.h"
++#include "base/strings/string_util.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+@@ -40,6 +43,23 @@ namespace blink {
+ Navigator::Navigator(ExecutionContext* context) : NavigatorBase(context) {}
+ 
+ String Navigator::platform() const {
++  // Aurora: --fingerprint-platform 覆盖 navigator.platform(与 UA 串、
++  // UA-CH 的 platform 字段一致)。
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++    const std::string custom_platform = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++    if (custom_platform == "windows") {
++      return "Win32";
++    } else if (custom_platform == "linux") {
++      return "Linux x86_64";
++    } else if (custom_platform == "macos") {
++      return "MacIntel";
++    } else if (custom_platform == "android") {
++      return "Linux armv81";
++    }
++  }
++
+   if (!DomWindow())
+     return NavigatorBase::platform();
+   const String& platform_override =
+diff --git a/third_party/blink/renderer/core/frame/navigator_ua.cc b/third_party/blink/renderer/core/frame/navigator_ua.cc
+index d334ce3..dc2596d 100644
+--- a/third_party/blink/renderer/core/frame/navigator_ua.cc
++++ b/third_party/blink/renderer/core/frame/navigator_ua.cc
+@@ -15,6 +15,10 @@ NavigatorUAData* NavigatorUA::userAgentData() {
+       MakeGarbageCollected<NavigatorUAData>(GetUAExecutionContext());
+ 
+   UserAgentMetadata metadata = GetUserAgentMetadata();
++
++  // Aurora: JS 侧 navigator.userAgentData 的覆盖(与网络请求头同源)。
++  UpdateUserAgentMetadataFingerprint(&metadata);
++
+   ua_data->SetBrandVersionList(metadata.brand_version_list);
+   ua_data->SetMobile(metadata.mobile);
+   ua_data->SetPlatform(String::FromUtf8(metadata.platform),
+diff --git a/third_party/blink/renderer/core/loader/frame_fetch_context.cc b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+index 841d8fc..8e356c2 100644
+--- a/third_party/blink/renderer/core/loader/frame_fetch_context.cc
++++ b/third_party/blink/renderer/core/loader/frame_fetch_context.cc
+@@ -58,6 +58,7 @@ BASE_FEATURE(kFastMemoryCacheWithDevTools, base::FEATURE_ENABLED_BY_DEFAULT);
+ #include "third_party/blink/public/common/client_hints/client_hints.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/common/permissions_policy/document_policy_features.h"
++#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/mojom/loader/request_context_frame_type.mojom-blink.h"
+ #include "third_party/blink/public/platform/modules/service_worker/web_service_worker_network_provider.h"
+@@ -726,6 +727,9 @@ void FrameFetchContext::AddClientHintsIfNecessary(
+ 
+   // Only send User Agent hints if the info is available
+   if (ua) {
++    // Aurora: 渲染进程发出的子资源请求也带上覆盖后的 UA-CH(与导航请求同源)。
++    UpdateUserAgentMetadataFingerprint(&ua.value());
++
+     bool ua_changed = !last_ua_ || *last_ua_ != *ua;
+     if (ua_changed) {
+       last_ua_ = *ua;
+-- 
+2.43.0
+
