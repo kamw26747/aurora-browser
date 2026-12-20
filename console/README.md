@@ -18,9 +18,32 @@ app/src/main/java/com/aurora/console/
 │   ├── components/Common.kt   # SectionCard/InfoRow/StatusPill/TagChip/Banner/ConfirmDialog/LabeledField
 │   └── theme/Theme.kt         # 色板/字阶/形状 + StatusColors
 ├── model/FingerprintProfile.kt # 与 schema/fingerprint_profile.schema.json 对齐,含 toJson/fromJson
-├── data/ProfileStore.kt        # 每环境一个 JSON 文件,0700(正式版替换 Room + SQLCipher)
+├── data/ProfileStore.kt        # 每环境一个 JSON 文件,0700;保存/删除时联动写清单(正式版替换 Room + SQLCipher)
+├── env/
+│   ├── AuroraEnvPaths.kt       # <filesDir>/AuroraEnvs/<envId>/aurora-env.switches 路径契约 + envId 校验
+│   ├── EnvSwitches.kt          # Profile -> 逐行开关清单(纯函数,对齐内核白名单 16+1)
+│   └── EnvWriter.kt            # 派生环境种子 -> 渲染 -> 原子写(temp+rename,0700/0600)
+├── seed/EnvSeed.kt             # HMAC-SHA256(master, "aurora:v1:env|"+envId) -> 64 hex(纯函数)
+├── vault/MasterSeedVault.kt    # 32B 主种子,Android Keystore AES-256-GCM 包裹后落盘(备选:重新生成)
 └── control/ControlClient.kt    # 与 Core 的启动契约(Intent action/extras),阶段 1 替换为 AIDL
 ```
+
+## 开关清单与种子派生
+
+内核只读 `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches`(逐行 `--name=value`,白名单在
+`content/browser/renderer_host/aurora_env_switches.cc`)。Console 侧:
+
+- **种子两级派生**:主种子 32B 随机只存 Keystore 包裹的 Vault(`vault/master_seed.bin`,
+  `[ver=1][12B IV][AES-GCM 密文]`);写进 `--fingerprint=` 的是
+  `HMAC-SHA256(master, "aurora:v1:env|" + envId)` 的 64 位 hex —— 环境级派生值,不是主种子,
+  JSON 里仍只有 `seed_ref`。
+- **屏幕字段换算**:Profile 的 `screen.width/height` 是物理像素,内核 0018 要 CSS px,写出时
+  除以 dpr 四舍五入(Pixel 8 Pro 1344×2992@3x → 448×997)。
+- **平台版本规范化**:Android/macOS/Linux 补成三段(`15` → `15.0.0`);Windows `10`/`11` 映射到
+  UA-CH 的 UniversalApiContract 版本 `19.0.0`。
+- **噪声启停**:0011~0016 以 `--fingerprint` + `--disable-spoofing=<面>` 为准,Console 把关掉的
+  面写成逗号列表(如 `--disable-spoofing=canvas,gpu,audio,sensors`),同时仍写上游三个
+  `--fingerprinting-*-noise` flag 保持一致;值里的换行/制表符会被清洗,防止注入额外开关行。
 
 ## 构建(已验证)
 
@@ -30,6 +53,7 @@ app/src/main/java/com/aurora/console/
 cd console
 ./gradlew :app:assembleDebug        # → app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:lintDebug
+./gradlew :app:testDebugUnitTest    # JVM 单测(清单渲染 8 项 + 种子派生 5 项)
 ```
 
 实测(2026-12-20,JDK 20 + Android SDK 35 + Gradle 8.11.1 + AGP 8.7.2):
@@ -40,6 +64,7 @@ cd console
 | APK 清单 | `package=com.aurora.console`,versionName 0.2.0,minSdk 29 / target 35 |
 | 环境坑 | 沙箱里 `/root/.gradle/init.gradle` 本身是坏脚本(`url https://…` 无引号),用 `gradle -g <空目录>` 绕开;工程侧只需补 `gradle.properties` 的 `android.useAndroidX=true`(骨架期没用 AndroidX,所以之前缺这个文件) |
 | 未验证 | **未在真机/模拟器运行过**(沙箱无 emulator),交互与视觉需人工过一遍;CI 也不构建 Android |
+| `:app:testDebugUnitTest` | **BUILD SUCCESSFUL**(2026-12-20,`gradle -g /tmp/gh`):`EnvSwitchesTest` 8 项 + `EnvSeedTest` 5 项全绿;`:app:assembleDebug` + `:app:lintDebug` 同步通过,APK 24.6MB |
 
 ## 未完成 / 下一步
 
@@ -48,6 +73,9 @@ cd console
 - [ ] Core 回传的 `issues` 接到详情页的"校验阻断"态(现在固定传 `emptyList()`)
 - [ ] 代理池页面与出口探测、`geo_align` 写回
 - [ ] 编辑器的媒体(摄像头/麦克风)与噪声幅度细项
-- [ ] KeystoreVault(种子与代理凭据)、环境导入导出加密包
+- [x] 写 `aurora-env.switches`:字段映射 + `--disable-spoofing` 面列表 + 原子写(单测 8 项);`AuroraEnvs/<envId>/` 目录契约
+- [x] 种子派生 `HMAC-SHA256(master, env|envId)` + Keystore AES-GCM Vault(主种子不落明文;单测含 RFC 4231 向量)
+- [ ] 真机验证 Keystore 路径(AES-GCM 包裹/解密失败重建)与内核读清单联动(沙箱无设备)
+- [ ] KeystoreVault 代理凭据部分、环境导入导出加密包
 - [ ] AIDL 绑定替换 Intent 壳;`onProfileEvent` 驱动运行状态圆点
 - [ ] 本地自动化 API 与 RPA 桥接

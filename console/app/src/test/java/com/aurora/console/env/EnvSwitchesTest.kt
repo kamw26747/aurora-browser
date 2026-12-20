@@ -1,0 +1,135 @@
+package com.aurora.console.env
+
+import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.model.NoiseSettings
+import com.aurora.console.ui.TemplateKind
+import com.aurora.console.ui.templateProfile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EnvSwitchesTest {
+
+    private val envId = "env_01JQ8Z9K3M4N5P6Q7R8S9T0V1W"
+    private val seed = "0123456789abcdef".repeat(4)
+
+    private fun switchLines(content: String): List<String> =
+        content.split('\n').map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+
+    private fun phone(): FingerprintProfile = templateProfile(TemplateKind.PHONE, envId, "SG-Shop-01")
+
+    @Test
+    fun phoneProfileRendersExpectedSwitches() {
+        val content = EnvSwitches.render(phone(), seed)
+        assertTrue("清单必须以换行结尾", content.endsWith("\n"))
+        assertFalse("不能有 BOM", content.startsWith("\uFEFF"))
+
+        val lines = switchLines(content)
+        assertEquals("--fingerprint=$seed", lines.first())
+        assertTrue("--fingerprint-platform=android" in lines)
+        assertTrue("--fingerprint-platform-version=15.0.0" in lines)
+        assertTrue("--fingerprint-brand=chrome" in lines)
+        assertTrue("--fingerprint-brand-version=158.0.7000.0" in lines)
+        assertTrue("--fingerprint-device-model=Pixel 8 Pro" in lines)
+        // 模板存物理像素 1344x2992 @3x -> CSS px 448x997
+        assertTrue("--fingerprint-screen-width=448" in lines)
+        assertTrue("--fingerprint-screen-height=997" in lines)
+        assertTrue("--fingerprint-device-scale-factor=3" in lines)
+        assertTrue("--fingerprint-hardware-concurrency=9" in lines)
+        assertTrue("--timezone=Asia/Singapore" in lines)
+        assertTrue("--fingerprinting-canvas-image-data-noise" in lines)
+        assertTrue("--fingerprinting-canvas-measuretext-noise" in lines)
+        // 默认全开:不写 disable-spoofing
+        assertTrue(lines.none { it.startsWith("--disable-spoofing") })
+    }
+
+    @Test
+    fun tabletAndDesktopProfilesRenderTheirOwnPlatformAndViewport() {
+        val tablet = EnvSwitches.render(templateProfile(TemplateKind.TABLET, envId, "JP-Tablet-01"), seed)
+        val tLines = switchLines(tablet)
+        assertTrue("--fingerprint-platform=android" in tLines)
+        assertTrue("--fingerprint-platform-version=14.0.0" in tLines)
+        assertTrue("--fingerprint-screen-width=1280" in tLines) // 1920 / 1.5
+        assertTrue("--fingerprint-screen-height=800" in tLines) // 1200 / 1.5
+        assertTrue("--fingerprint-device-scale-factor=1.5" in tLines)
+        assertTrue("--fingerprint-device-model=SM-X110" in tLines)
+
+        val desktop = EnvSwitches.render(templateProfile(TemplateKind.DESKTOP, envId, "US-Desktop-01"), seed)
+        val dLines = switchLines(desktop)
+        assertTrue("--fingerprint-platform=windows" in dLines)
+        // Windows 10/11 -> UA-CH 的 UniversalApiContract 版本
+        assertTrue("--fingerprint-platform-version=19.0.0" in dLines)
+        assertTrue("--fingerprint-screen-width=1920" in dLines)
+        assertTrue("--fingerprint-screen-height=1080" in dLines)
+        assertTrue("--fingerprint-device-scale-factor=1" in dLines)
+        assertTrue("--fingerprint-device-model=Desktop PC" in dLines)
+    }
+
+    @Test
+    fun disabledNoiseFacesGoToDisableSpoofingList() {
+        val profile = phone().copy(
+            noise = NoiseSettings(
+                canvasEnabled = false,
+                webglEnabled = false,
+                audioEnabled = false,
+                sensorsEnabled = false,
+            )
+        )
+        val lines = switchLines(EnvSwitches.render(profile, seed))
+        assertFalse("--fingerprinting-canvas-image-data-noise" in lines)
+        assertEquals(
+            "--disable-spoofing=canvas,gpu,audio,sensors",
+            lines.single { it.startsWith("--disable-spoofing") },
+        )
+    }
+
+    @Test
+    fun renderRejectsMalformedSeed() {
+        val p = phone()
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.render(p, "deadbeef") }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.render(p, seed.uppercase()) }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.render(p, seed.dropLast(1)) }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.render(p, seed + "0") }
+    }
+
+    @Test
+    fun valuesCannotInjectExtraSwitchLines() {
+        val p = phone()
+        val evil = p.copy(persona = p.persona.copy(deviceModel = "Pixel 8 Pro\n--no-sandbox=1", browserFullVersion = "158.0.7000.0\r\t"))
+        val lines = switchLines(EnvSwitches.render(evil, seed))
+        assertTrue("注入的换行不能产生新开关行", lines.none { it == "--no-sandbox=1" })
+        assertTrue(lines.any { it.startsWith("--fingerprint-device-model=Pixel 8 Pro --no-sandbox=1") })
+        assertTrue(lines.any { it.startsWith("--fingerprint-brand-version=158.0.7000.0") })
+    }
+
+    @Test
+    fun platformVersionNormalization() {
+        assertEquals("15.0.0", EnvSwitches.normalizePlatformVersion("android", "15"))
+        assertEquals("15.0.0", EnvSwitches.normalizePlatformVersion("android", "15.0.0"))
+        assertEquals("6.8.0", EnvSwitches.normalizePlatformVersion("linux", "6.8"))
+        assertEquals("19.0.0", EnvSwitches.normalizePlatformVersion("windows", "11"))
+        assertEquals("19.0.0", EnvSwitches.normalizePlatformVersion("windows", "10"))
+        assertEquals("", EnvSwitches.normalizePlatformVersion("android", " "))
+    }
+
+    @Test
+    fun platformMapping() {
+        assertEquals("android", EnvSwitches.platformOf("Android"))
+        assertEquals("windows", EnvSwitches.platformOf("Windows"))
+        assertEquals("macos", EnvSwitches.platformOf("macOS"))
+        assertEquals("linux", EnvSwitches.platformOf("Linux"))
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.platformOf("iOS") }
+    }
+
+    @Test
+    fun envPathsAreScopedByEnvId() {
+        val dir = java.io.File("/data/user/0/com.aurora.console/files")
+        val f = AuroraEnvPaths.switchesFile(dir, envId)
+        assertEquals("AuroraEnvs/$envId/aurora-env.switches", f.relativeTo(dir).path)
+        assertThrows(IllegalArgumentException::class.java) { AuroraEnvPaths.envDir(dir, "../profiles") }
+        assertThrows(IllegalArgumentException::class.java) { AuroraEnvPaths.envDir(dir, "env_short") }
+        assertThrows(IllegalArgumentException::class.java) { AuroraEnvPaths.envDir(dir, envId.lowercase()) }
+    }
+}

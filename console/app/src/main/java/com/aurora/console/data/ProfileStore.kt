@@ -1,15 +1,20 @@
 package com.aurora.console.data
 
 import android.content.Context
+import com.aurora.console.env.EnvWriter
 import com.aurora.console.model.FingerprintProfile
 import org.json.JSONObject
 import java.io.File
 
 /**
- * 骨架阶段的本地持久化:每个环境一个 JSON 文件,目录 0700。
- * 正式实现替换为 Room + SQLCipher,种子/代理凭据放 KeystoreVault(见 docs/02 §6)。
+ * 骨架阶段的本地持久化:每个环境一个 JSON 文件,目录 0700;同时把内核要读的开关清单
+ * `AuroraEnvs/<envId>/aurora-env.switches` 一并写出(见 EnvWriter,种子由 KeystoreVault
+ * 里的主种子按 envId 派生,JSON 里只留 seed_ref)。
+ * 正式实现替换为 Room + SQLCipher(见 docs/02 §6)。
  */
 class ProfileStore(context: Context) {
+
+    private val envWriter = EnvWriter(context)
 
     private val dir: File = File(context.filesDir, "profiles").apply {
         if (!exists()) mkdirs()
@@ -32,9 +37,14 @@ class ProfileStore(context: Context) {
             target.delete()
             tmp.renameTo(target)
         }
+        // 内核按 (路径, mtime) 缓存清单;每次保存都重写清单与 mtime,revision 变化随即生效。
+        envWriter.write(profile)
     }
 
-    fun delete(envId: String): Boolean = File(dir, "$envId.json").delete()
+    fun delete(envId: String): Boolean {
+        envWriter.delete(envId)
+        return File(dir, "$envId.json").delete()
+    }
 
     /** 供设置页显示占用(只统计环境 JSON,不含 Vault)。 */
     fun usageBytes(): Long =

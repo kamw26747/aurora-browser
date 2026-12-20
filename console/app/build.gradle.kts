@@ -53,4 +53,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // JVM 单测:env 清单渲染 / 种子派生都是纯函数,不依赖 Android 运行时。
+    // org.json 只在单测里用(Main 代码用 android 自带实现);放 testImplementation 不污染 APK。
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -54,13 +54,13 @@
 --fingerprint-device-scale-factor=2.625
 --fingerprint-hardware-concurrency=8
 --timezone=Asia/Shanghai
---timezone=Asia/Shanghai
 --fingerprinting-canvas-image-data-noise
 --fingerprinting-canvas-measuretext-noise
 --fingerprinting-client-rects-noise
 ```
 
 - **谁来写**:Console/Core 的 Java 层在创建或修改环境时生成,内核只读。格式故意用"逐行开关"而不是 JSON:内核侧不需要 JSON 解析器,语义集中在 Console 一处。
+- **现状(Console 已实现)**:`console/app/src/main/java/com/aurora/console/env/EnvSwitches.kt` 负责渲染、`EnvWriter.kt` 原子写(目录 0700/文件 0600)、`seed/EnvSeed.kt` 派生(`HMAC-SHA256(master, "aurora:v1:env|"+envId)` 的 hex)、`vault/MasterSeedVault.kt` 用 Android Keystore AES-GCM 包裹主种子;`ProfileStore.save/delete` 已联动。注意:`--fingerprint-screen-width/-height` 是 CSS px,而 Profile 存物理像素,Console 除以 dpr 后四舍五入写出(1344×2992@3x → 448×997)。
 - **brand 取值**:`chrome` / `edge` / `opera` / `vivaldi`(上游语义)。Android 上用 `chrome`(UA-CH 里的显示名本来就是 `Google Chrome`);不写种子本身、只写派生 hex 是为了命令行/`ps` 不泄露主种子。
 - **为什么后写覆盖先写**:`base::CommandLine` 同名开关是 map 赋值。`0002` 的全局透传因此退化成"默认值",环境清单是"该环境的真实值"。
 - **为什么要有白名单**:能写 Profile 目录就能写这个文件,若不筛名字,等于能往渲染进程塞 `--no-sandbox`。
@@ -118,6 +118,7 @@
 | 缺口 | 现象 | 归口 |
 |---|---|---|
 | 浏览器进程其余 per-env 消费点 | 0004b 已接上导航 UA 与 UA-CH 请求头(按 `BrowserContext::GetPath()` 读清单 + `ScopedFingerprintSwitchOverrides`);浏览器进程里其它读 `--fingerprint-*` 的地方(如后续 0019~0022 的网络/WebRTC/媒体策略)仍需各自装作用域,否则拿到的是全局默认值。开启 `is_overriding_user_agent`(DevTools)的导航按显式 override 优先,不走环境 UA | 在各补丁内按需接(用 0004b 的同一个作用域助手);同机制归 0020 |
+| 三个上游噪声 flag 未被消费 | `--fingerprinting-canvas-image-data-noise` / `-measuretext-noise` / `-clientrects-noise` 仍在 0001 定义、0002/0003 白名单里,但 0011~0016 的实际启停改成了 `--fingerprint` + `--disable-spoofing=<面>`(面:canvas/gpu/audio/sensors…);也就是说只写 flag 关不掉某一面,Console 已改为同时写 `--disable-spoofing` | 若要与上游语义完全兼容,在 0011b 统一让 flag 参与判定;在此之前以 disable-spoofing 为准 |
 | Android 平板 `mobile` 位 | `platform=android` 时 `metadata->mobile` 固定为 `true`;平板人格(默认请求桌面版)应可为 `false`,需要单独的形态位 | 0004b 或 0018b(屏幕/视口) |
 | `form_factors` | 未覆盖(UA-CH 的 `Sec-CH-UA-Form-Factors`) | 0018b |
 | 只改时区不改时钟 | `--timezone` 只换 ICU 默认时区;`Date.now()` / `performance.now()` 仍是真实 UTC 时间,不改时钟偏移与时间加速 | 不做(指纹面只要求时区一致) |
