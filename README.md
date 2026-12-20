@@ -12,6 +12,7 @@
 | [docs/02-架构设计.md](docs/02-架构设计.md) | Console + Core 双 APK 架构、9 条 ADR、进程与隔离模型、配置模型与种子派生、补丁注入点清单、反检测纪律、安全、性能预算、里程碑 M0~M4 |
 | [docs/03-内核构建流水线.md](docs/03-内核构建流水线.md) | 6 小时 job 内 4.2 小时预算、ccache direct mode 配置、Release 资产 delta 协议、早停/续跑/失败恢复手册、GN 参数取舍、Phase 0 七项实验与通过标准、替代路径 |
 | [docs/04-开源补丁移植评估.md](docs/04-开源补丁移植评估.md) | 开源复用评估:fingerprint-chromium(BSD-3)18 条补丁的能力映射、`components/ungoogled` 前置依赖、进程级开关→每环境注入、148→162 漂移与移植流水线、**GPL-3.0 后的可取用清单** |
+| [docs/05-移动端UI设计.md](docs/05-移动端UI设计.md) | Console 的 Compose 界面:信息架构、4 个屏幕规格、设计 token、适配(600dp/200% 字号/RTL/edge-to-edge)、无障碍、代码对应表 |
 
 ## 仓库结构
 
@@ -90,10 +91,11 @@ Actions → **kernel-relay** → Run workflow:
 | `ccache_relay.py`(分片、增量、还原、校验损坏、compact) | ✅ 3 个 unittest 全部通过 |
 | JSON Schema + 3 个样例人格 + 3 个 workflow YAML | ✅ `jsonschema` / `PyYAML` 校验通过 |
 | `scripts/*.sh` 语法与预检只读运行 | ✅ `bash -n` 通过;预检脚本在沙箱内 dry-run 正常给出预算 |
-| `kernel-build.yml` 真实跑通(含 E1~E7 数据) | ❌ 需在 GitHub 公开仓库实跑;本沙箱无 87GB 可用磁盘/Chromium 源码 |
+| `kernel-build.yml` 真实跑通 | 🚧 已在公开仓库实跑:拉取 8.7min / gn gen 14s / siso 约 7.5 万 edge / ccache 增量打包与还原已通;E1~E7 数据持续回填 docs/03 |
 | GN 参数在目标 Chromium 版本上的有效性 | ❌ 未实跑;`gn_gen.sh` 已内置 `gn args --list` 校验步骤,上游改名会立刻暴露 |
-| 内核补丁 | 🚧 `0001`(开关组件,3 文件 136 行)`git am` 验证通过;`0002`~ 未开始 |
-| Console Gradle 构建、真机安装 | ❌ 本机无 Android SDK 35;按 M0→M4 推进 |
+| 内核补丁 | 🚧 `0001`(开关组件)与 `0002`(开关透传 + GN 依赖)已落地,`checks` 的 `patches` job 在 runner 上 13s 验证可应用;`0003` 起待做 |
+| Console 构建 | ✅ `assembleDebug` 出 24MB APK,`lintDebug` 0 issue(Compose UI 8 个文件 2115 行) |
+| Console 真机安装与交互 | ❌ 沙箱无模拟器;README/`console/README.md` 已写明运行方式 |
 
 ## 三个必须知道的风险
 
@@ -104,9 +106,9 @@ Actions → **kernel-relay** → Run workflow:
 ## 下一步(按顺序)
 
 1. ~~推到公开 GitHub 跑 Phase 0~~ ✅ 已推送;接力实测值持续回填 docs/03 的 E1~E7。
-2. 写 `0002-renderer-switch-propagation`(把 15 个开关按 env 注入渲染进程),随后移植 `002`(UA/UA-CH)与 `018`(时区),在真机上验"渲染进程/Worker/请求头三处一致"。
+2. 写 `0003`(把 15 个开关从全局透传改成按 env 注入渲染进程),随后移植 `002`(UA/UA-CH)与 `018`(时区),在真机上验"渲染进程/Worker/请求头三处一致"。
 3. 批量移植 Canvas / 几何 / WebGL / Audio / 字体 / 硬件,再取 Cromite 补 WebRTC 与 DoH。
-4. 补 Console 的 KeystoreVault 与 AIDL 契约;M2 切 `chrome_public_apk`。
+4. 补 Console 的 KeystoreVault 与 AIDL 契约(UI 已有 4 屏:列表/详情/编辑/设置),M2 切 `chrome_public_apk`。
 
 ## 许可证
 

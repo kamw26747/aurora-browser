@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 ui/theme/Theme.kt 里的 surface 同值,仅用于冷启动窗口底色,避免闪白/闪黑。 -->
+    <color name="aurora_window_bg">#FBFBFE</color>
+    <color name="aurora_icon_bg">#4C5DF5</color>
+</resources>

@@ -1,0 +1,183 @@
+package com.aurora.console.ui
+
+import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.model.MediaSettings
+import com.aurora.console.model.NetworkSettings
+import com.aurora.console.model.NoiseSettings
+import com.aurora.console.model.Persona
+import java.security.SecureRandom
+
+/**
+ * 模板 = 一组自洽的初始字段,数值取自 schema/profiles/ 下的三份样例(手机 Pixel 8 Pro、平板 SM-X110、Windows 桌面仿真)。
+ * 切换模板只换字段,不改 envId(envId 代表"环境"这个实体,模板只是初值)。
+ */
+
+enum class TemplateKind(val title: String, val badge: String, val subtitle: String) {
+    PHONE("Pixel 8 Pro", "手机", "Android 15 · 1344×2992 @3x · 9 核 12GB"),
+    TABLET("Galaxy Tab A9", "平板", "Android 14 · 1920×1200 @1.5x · 8 核 8GB"),
+    DESKTOP("Windows 11 桌面仿真", "桌面", "Windows 11 · 1920×1080 @1x · 16 核 16GB"),
+    BLANK("空白", "自定义", "从零填写,只给安全默认值"),
+}
+
+/** ULID 风格 env_id:env_ + 26 位 Crockford Base32。 */
+fun newEnvId(): String {
+    val alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    val random = SecureRandom()
+    val sb = StringBuilder("env_")
+    repeat(26) { sb.append(alphabet[random.nextInt(alphabet.length)]) }
+    return sb.toString()
+}
+
+fun templateProfile(kind: TemplateKind, envId: String, name: String): FingerprintProfile = when (kind) {
+    TemplateKind.PHONE -> FingerprintProfile(
+        envId = envId,
+        name = name,
+        persona = Persona(
+            `class` = "android_phone",
+            osName = "Android",
+            osVersion = "15",
+            browserMajor = 158,
+            browserFullVersion = "158.0.7000.0",
+            deviceBrand = "Google",
+            deviceModel = "Pixel 8 Pro",
+            cpuCores = 9,
+            memoryGb = 12.0,
+            arch = "arm64",
+            gpuVendor = "Qualcomm",
+            gpuRenderer = "Adreno (TM) 750",
+            screenWidth = 1344,
+            screenHeight = 2992,
+            dpr = 3.0,
+            orientation = "portrait-primary",
+            fontProfile = "android_15_aosp",
+            timezone = "Asia/Singapore",
+            languages = listOf("en-SG", "en-US", "zh-CN"),
+            acceptLanguage = "en-SG,en-US;q=0.9,zh-CN;q=0.8",
+            localeDefault = "en-SG",
+            hourCycle = "h23",
+        ),
+        noise = NoiseSettings(),
+        media = MediaSettings(camera = "virtual:file", microphone = "virtual:silence", deviceCount = 2),
+        network = NetworkSettings(
+            proxyType = "socks5",
+            proxyHost = "proxy-sg-01.example.net",
+            proxyPort = 1080,
+            proxyAuthRef = "vault://proxy/sg-01",
+            doh = "https://dns.example.net/dns-query",
+        ),
+        revision = 1,
+    )
+
+    TemplateKind.TABLET -> FingerprintProfile(
+        envId = envId,
+        name = name,
+        persona = Persona(
+            `class` = "android_tablet",
+            osName = "Android",
+            osVersion = "14",
+            browserMajor = 158,
+            browserFullVersion = "158.0.7000.0",
+            deviceBrand = "samsung",
+            deviceModel = "SM-X110",
+            cpuCores = 8,
+            memoryGb = 8.0,
+            arch = "arm64",
+            gpuVendor = "Qualcomm",
+            gpuRenderer = "Adreno (TM) 610",
+            screenWidth = 1920,
+            screenHeight = 1200,
+            dpr = 1.5,
+            orientation = "landscape-primary",
+            fontProfile = "android_14_samsung",
+            timezone = "Asia/Tokyo",
+            languages = listOf("ja-JP", "en-US"),
+            acceptLanguage = "ja-JP,en-US;q=0.8",
+            localeDefault = "ja-JP",
+            hourCycle = "h23",
+        ),
+        noise = NoiseSettings(),
+        media = MediaSettings(camera = "none", microphone = "virtual:silence", deviceCount = 1),
+        network = NetworkSettings(
+            proxyType = "http",
+            proxyHost = "proxy-jp-02.example.net",
+            proxyPort = 8080,
+            proxyAuthRef = "vault://proxy/jp-02",
+            doh = "https://dns.example.net/dns-query",
+        ),
+        revision = 1,
+    )
+
+    TemplateKind.DESKTOP -> FingerprintProfile(
+        envId = envId,
+        name = name,
+        persona = Persona(
+            `class` = "desktop_emulated",
+            osName = "Windows",
+            osVersion = "11",
+            browserMajor = 158,
+            browserFullVersion = "158.0.7000.0",
+            // 样例 JSON 里桌面人格省略 brand/model,但内核的 R3 要求非空 —— 这里显式给通用值,
+            // 否则模板一创建就是"校验阻断"状态(见 docs/04 §2.1 的同一条发现)。
+            deviceBrand = "Generic",
+            deviceModel = "Desktop PC",
+            cpuCores = 16,
+            memoryGb = 16.0,
+            arch = "x64",
+            gpuVendor = "Google Inc. (NVIDIA)",
+            gpuRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)",
+            screenWidth = 1920,
+            screenHeight = 1080,
+            dpr = 1.0,
+            orientation = "landscape-primary",
+            fontProfile = "windows_11_latin",
+            timezone = "America/Los_Angeles",
+            languages = listOf("en-US", "en"),
+            acceptLanguage = "en-US,en;q=0.9",
+            localeDefault = "en-US",
+            hourCycle = "h12",
+        ),
+        noise = NoiseSettings(),
+        media = MediaSettings(),
+        network = NetworkSettings(
+            proxyType = "socks5",
+            proxyHost = "proxy-us-01.example.net",
+            proxyPort = 1080,
+            proxyAuthRef = "vault://proxy/us-01",
+            doh = "https://dns.example.net/dns-query",
+        ),
+        revision = 1,
+    )
+
+    TemplateKind.BLANK -> FingerprintProfile(
+        envId = envId,
+        name = name,
+        persona = Persona(
+            `class` = "android_phone",
+            osName = "Android",
+            osVersion = "",
+            browserMajor = 0,
+            browserFullVersion = "",
+            deviceBrand = "",
+            deviceModel = "",
+            cpuCores = 8,
+            memoryGb = 8.0,
+            arch = "arm64",
+            gpuVendor = "",
+            gpuRenderer = "",
+            screenWidth = 1080,
+            screenHeight = 2400,
+            dpr = 2.75,
+            orientation = "portrait-primary",
+            fontProfile = "android_15_aosp",
+            timezone = "Asia/Shanghai",
+            languages = listOf("zh-CN"),
+            acceptLanguage = "zh-CN",
+            localeDefault = "zh-CN",
+            hourCycle = "h23",
+        ),
+        noise = NoiseSettings(),
+        media = MediaSettings(),
+        network = NetworkSettings(proxyType = "socks5", proxyHost = "", proxyPort = 1080),
+        revision = 1,
+    )
+}

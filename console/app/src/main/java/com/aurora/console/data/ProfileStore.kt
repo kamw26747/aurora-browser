@@ -35,4 +35,8 @@ class ProfileStore(context: Context) {
     }
 
     fun delete(envId: String): Boolean = File(dir, "$envId.json").delete()
+
+    /** 供设置页显示占用(只统计环境 JSON,不含 Vault)。 */
+    fun usageBytes(): Long =
+        dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
 }

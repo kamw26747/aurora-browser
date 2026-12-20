@@ -1,0 +1,154 @@
+package com.aurora.console.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.aurora.console.control.ControlClient
+import com.aurora.console.data.ProfileStore
+import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.ui.theme.AuroraTheme
+
+/**
+ * 显式导航栈:List → Detail → Edit。只 4 个目标,不值得为它引入 navigation-compose。
+ */
+sealed interface Screen {
+    data object List : Screen
+    data class Detail(val envId: String) : Screen
+    data class Edit(val envId: String?, val template: TemplateKind = TemplateKind.PHONE) : Screen
+    data object Settings : Screen
+}
+
+@Composable
+fun AuroraApp(store: ProfileStore, control: ControlClient) {
+    val context = LocalContext.current
+    var profiles by remember { mutableStateOf(store.list()) }
+    var coreInstalled by remember { mutableStateOf(control.isCoreInstalled()) }
+    val stack = remember { mutableStateListOf<Screen>(Screen.List) }
+
+    fun reload() {
+        profiles = store.list()
+        coreInstalled = control.isCoreInstalled()
+    }
+
+    fun push(screen: Screen) = stack.add(screen)
+
+    fun pop() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+
+    fun replaceTop(screen: Screen) {
+        stack[stack.lastIndex] = screen
+    }
+
+    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    fun launch(profile: FingerprintProfile) {
+        // launch() 内部对"未安装 / 启动失败"已经给 Toast,这里只报成功路径
+        if (control.launch(profile)) toast("已交给内核启动:${profile.name}")
+    }
+
+    fun launchAll(targets: List<FingerprintProfile>) {
+        if (targets.isEmpty()) return
+        if (!control.isCoreInstalled()) {
+            toast("未安装 Aurora Core,无法启动")
+            return
+        }
+        targets.forEach { control.launch(it) }
+        toast("已请求启动 ${targets.size} 个环境")
+    }
+
+    fun delete(ids: List<String>) {
+        ids.forEach { store.delete(it) }
+        reload()
+        toast("已删除 ${ids.size} 个环境")
+    }
+
+    fun save(saved: FingerprintProfile, isNew: Boolean) {
+        store.save(saved)
+        reload()
+        pop() // 去掉编辑器
+        if (isNew) push(Screen.Detail(saved.envId))
+    }
+
+    fun duplicate(source: FingerprintProfile) {
+        // 复制的样子一样,但 envId 不同 → 内核派生的指纹种子不同(种子锚定 envId,见 docs/02 §3)
+        val copy = source.copy(
+            envId = newEnvId(),
+            name = "${source.name} 副本",
+            revision = 1,
+        )
+        store.save(copy)
+        reload()
+        push(Screen.Detail(copy.envId))
+        toast("已复制为新环境(指纹种子随之不同)")
+    }
+
+    AuroraTheme {
+        when (val screen = stack.last()) {
+            is Screen.List -> ProfileListScreen(
+                profiles = profiles,
+                coreInstalled = coreInstalled,
+                onOpen = { push(Screen.Detail(it)) },
+                onLaunch = { launch(it) },
+                onLaunchAll = { launchAll(it) },
+                onDelete = { delete(it) },
+                onNew = { kind -> push(Screen.Edit(envId = null, template = kind)) },
+                onSettings = { push(Screen.Settings) },
+            )
+
+            is Screen.Detail -> {
+                val profile = profiles.firstOrNull { it.envId == screen.envId }
+                if (profile == null) {
+                    // 环境已被删(或进程重建后数据变了):退回列表,不留空白页
+                    pop()
+                } else {
+                    ProfileDetailScreen(
+                        profile = profile,
+                        coreInstalled = coreInstalled,
+                        issues = emptyList(),
+                        onBack = { pop() },
+                        onEdit = { push(Screen.Edit(envId = profile.envId)) },
+                        onDuplicate = { duplicate(profile) },
+                        onDelete = { delete(listOf(profile.envId)); pop() },
+                        onLaunch = { launch(profile) },
+                    )
+                }
+            }
+
+            is Screen.Edit -> {
+                val start = remember(screen) {
+                    if (screen.envId == null) {
+                        val id = newEnvId()
+                        templateProfile(screen.template, id, "环境-${id.takeLast(4)}")
+                    } else {
+                        profiles.firstOrNull { it.envId == screen.envId }
+                    }
+                }
+                if (start == null) {
+                    pop()
+                } else {
+                    ProfileEditorScreen(
+                        start = start,
+                        isNew = screen.envId == null,
+                        onCancel = { pop() },
+                        onSave = { save(it, isNew = screen.envId == null) },
+                    )
+                }
+            }
+
+            is Screen.Settings -> SettingsScreen(
+                coreInstalled = coreInstalled,
+                profileCount = profiles.size,
+                usageBytes = store.usageBytes(),
+                onBack = { pop() },
+            )
+        }
+    }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 及以下的备份规则(Android 12+ 用 data_extraction_rules.xml)。
+  allowBackup="false" 已关闭备份,这里仍显式排除环境目录,双保险 + 让 Lint 不再告警。
+-->
+<full-backup-content>
+    <exclude domain="file" path="profiles" />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

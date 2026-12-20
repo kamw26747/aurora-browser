@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  allowBackup="false" 已关闭云备份;这里显式排除环境配置,防止设备间迁移把指纹与代理信息带走
+  (代理凭据本身不在 JSON 里,但 host/端口/人格字段同样不该被备份)。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="profiles" />
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="profiles" />
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>
