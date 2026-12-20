@@ -88,6 +88,6 @@ summary "- requested: \`${CHROMIUM_REV}\`"
 summary "- HEAD: \`${REV}\`"
 summary "- src size: $(du -sh "$CHROMIUM_WORK_DIR/src" 2>/dev/null | awk '{print $1}')"
 summary "- work dir size: $(du -sh "$CHROMIUM_WORK_DIR" 2>/dev/null | awk '{print $1}')"
-summary "- disk free: $(df -BG --output=avail / | tail -1 | tr -d ' ')GB"
+summary "- disk free: $(df -BG --output=avail / | tail -1 | awk '{print $1}')"
 
 echo "$REV" > "$CHROMIUM_WORK_DIR/.chromium_head"

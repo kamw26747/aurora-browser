@@ -12,7 +12,7 @@
 #   CHROMIUM_WORK_DIR, OUT_DIR, NINJA_JOBS(默认 4)
 set -uo pipefail
 
-TARGET="${1:?usage: build_with_budget.sh <ninja_target>}"
+AURORA_TARGET="${1:?usage: build_with_budget.sh <ninja_target>}"
 CHROMIUM_WORK_DIR="${CHROMIUM_WORK_DIR:-${GITHUB_WORKSPACE:-$PWD}/chromium}"
 OUT_DIR="${OUT_DIR:-out/aurora-arm64}"
 BUDGET_SECONDS="${BUDGET_SECONDS:-15000}"
@@ -28,15 +28,15 @@ export DEPOT_TOOLS_UPDATE=0
 
 cd "$CHROMIUM_WORK_DIR/src"
 
-say "target=$TARGET out=$OUT_DIR jobs=$NINJA_JOBS budget=${BUDGET_SECONDS}s"
-say "disk free before: $(df -BG --output=avail / | tail -1 | tr -d ' ')GB"
+say "target=$AURORA_TARGET out=$OUT_DIR jobs=$NINJA_JOBS budget=${BUDGET_SECONDS}s"
+say "disk free before: $(df -BG --output=avail / | tail -1 | awk '{print $1}')"
 start_ts=$(date +%s)
 
 set +e
 # 输出同时落盘:失败时由 workflow 截取尾部作为 build-failed.log 上传
 # (Actions 页面的日志在移动端/长日志下不好定位,落盘后可直接下载)
 timeout --signal=INT --kill-after=90s "${BUDGET_SECONDS}" \
-  autoninja -C "$OUT_DIR" -j "$NINJA_JOBS" "$TARGET" 2>&1 | tee "$BUILD_LOG"
+  autoninja -C "$OUT_DIR" -j "$NINJA_JOBS" "$AURORA_TARGET" 2>&1 | tee "$BUILD_LOG"
 rc="${PIPESTATUS[0]}"
 set -e
 
@@ -49,9 +49,9 @@ echo "$ccache_stats" | sed 's/^/    /' || true
 
 summary ""
 summary "### Build stage result"
-summary "- target: \`$TARGET\`"
+summary "- target: \`$AURORA_TARGET\`"
 summary "- ninja rc: \`$rc\`, elapsed: $(( elapsed / 60 )) min"
-summary "- disk free after: $(df -BG --output=avail / | tail -1 | tr -d ' ')GB"
+summary "- disk free after: $(df -BG --output=avail / | tail -1 | awk '{print $1}')"
 summary "- out size: $(du -sh "$OUT_DIR" 2>/dev/null | awk '{print $1}')"
 summary '```'
 echo "$ccache_stats" >> "$SUMMARY" 2>/dev/null || true

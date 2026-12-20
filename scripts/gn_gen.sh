@@ -72,4 +72,4 @@ summary '```'
 cat /tmp/.gn_args_effective >> "$SUMMARY" 2>/dev/null || true
 summary '```'
 summary "- out dir size after gen: $(du -sh "$OUT_DIR" 2>/dev/null | awk '{print $1}')"
-summary "- disk free: $(df -BG --output=avail / | tail -1 | tr -d ' ')GB"
+summary "- disk free: $(df -BG --output=avail / | tail -1 | awk '{print $1}')"

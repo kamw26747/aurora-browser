@@ -6,7 +6,7 @@
 # 退出码: 0 找到并校验通过;3 未找到产物(例如预算用尽,目标未完成)
 set -euo pipefail
 
-TARGET="${1:?usage: package_apk.sh <ninja_target>}"
+AURORA_TARGET="${1:?usage: package_apk.sh <ninja_target>}"
 CHROMIUM_WORK_DIR="${CHROMIUM_WORK_DIR:-${GITHUB_WORKSPACE:-$PWD}/chromium}"
 OUT_DIR="${OUT_DIR:-out/aurora-arm64}"
 DIST_DIR="${DIST_DIR:-$PWD/dist}"
@@ -16,7 +16,7 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 say() { echo "[package] $*"; }
 summary() { echo "$*" >> "$SUMMARY" 2>/dev/null || true; }
 
-case "$TARGET" in
+case "$AURORA_TARGET" in
   content_shell_apk) DEFAULT_APK="ContentShell.apk" ;;
   chrome_public_apk) DEFAULT_APK="ChromePublic.apk" ;;
   *) DEFAULT_APK="" ;;
@@ -32,7 +32,7 @@ else
 fi
 
 if [ -z "$APK" ] || [ ! -f "$APK" ]; then
-  say "no apk produced yet (target=$TARGET)"
+  say "no apk produced yet (target=$AURORA_TARGET)"
   exit 3
 fi
 
