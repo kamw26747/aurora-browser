@@ -1,0 +1,101 @@
+name: kernel-ccache-gc
+
+# 压缩 ccache 接力链:把 base + 所有 delta 合并成新的 base,清理旧资产与过期 Release。
+# 建议每 4~6 个 delta 手动跑一次(或把 schedule 打开),避免 Release 资产数量膨胀。
+
+on:
+  workflow_dispatch:
+    inputs:
+      chromium_rev:
+        description: 'Chromium 分支/版本(对应 ccache-<rev> 与 aurora-<rev>)'
+        required: true
+        default: 'main'
+        type: string
+      keep_days:
+        description: '保留最近多少天的其他修订 Release(ccache-*/aurora-*)'
+        required: true
+        default: '30'
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  CHROMIUM_REV: ${{ inputs.chromium_rev }}
+  CCACHE_RELEASE: ccache-${{ inputs.chromium_rev }}
+  APK_RELEASE: aurora-${{ inputs.chromium_rev }}
+
+jobs:
+  compact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install zstd
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+
+      - name: Compact base + deltas
+        run: |
+          set -euo pipefail
+          REL="$CCACHE_RELEASE"
+          if ! gh release view "$REL" >/dev/null 2>&1; then
+            echo "release $REL not found, nothing to do"
+            exit 0
+          fi
+          DL="$RUNNER_TEMP/assets"; OUT="$RUNNER_TEMP/out"
+          mkdir -p "$DL" "$OUT"
+          gh release download "$REL" --dir "$DL" --clobber
+          python3 tools/ccache_relay.py compact \
+            --dir "$DL" --state "$DL/state.json" --out-dir "$OUT" --compressor zstd | tee "$OUT/compact-result.json"
+
+          # 计算需要保留的资产名:新 state 里的 base 分片 + state.json + 当前 gen 的 manifest
+          python3 - "$OUT" > "$OUT/keep.txt" <<'PY'
+          import json, sys
+          out = sys.argv[1]
+          state = json.load(open(f"{out}/state.json"))
+          keep = {"state.json", f"manifest-{int(state.get('gen', 0)):04d}.json"}
+          base = state.get("base") or {}
+          keep.update(p["name"] for p in base.get("parts", []))
+          print("\n".join(sorted(keep)))
+          PY
+
+          gh release upload "$REL" "$OUT"/*.json "$OUT"/base.tar.zst.part.* --clobber
+
+          # 删除不再需要的旧资产(delta-*、旧 base 分片、旧 manifest)
+          gh release view "$REL" --json assets --jq '.assets[].name' > "$OUT/existing.txt"
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            if ! grep -qxF "$name" "$OUT/keep.txt"; then
+              echo "deleting asset $name"
+              gh release delete-asset "$REL" "$name" --yes
+            fi
+          done < "$OUT/existing.txt"
+
+      - name: Prune stale releases
+        run: |
+          set -euo pipefail
+          gh release list --limit 100 --json tagName,createdAt,isPrerelease > "$RUNNER_TEMP/releases.json"
+          python3 - "$RUNNER_TEMP/releases.json" <<'PY' > "$RUNNER_TEMP/prune.txt"
+          import json, sys, datetime, os
+          keep_days = int(os.environ.get("KEEP_DAYS", "30"))
+          current = {os.environ["CCACHE_RELEASE"], os.environ["APK_RELEASE"]}
+          now = datetime.datetime.now(datetime.timezone.utc)
+          for rel in json.load(open(sys.argv[1])):
+              tag = rel["tagName"]
+              if tag in current:
+                  continue
+              if not (tag.startswith("ccache-") or tag.startswith("aurora-")):
+                  continue
+              created = datetime.datetime.fromisoformat(rel["createdAt"].replace("Z", "+00:00"))
+              if (now - created).days > keep_days:
+                  print(tag)
+          PY
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            echo "deleting stale release $tag"
+            gh release delete "$tag" --yes --cleanup-tag
+          done < "$RUNNER_TEMP/prune.txt"
+        env:
+          KEEP_DAYS: ${{ inputs.keep_days }}

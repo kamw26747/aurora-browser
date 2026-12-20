@@ -1,0 +1,54 @@
+# ---- Chromium 源码与构建产物(体积巨大,绝不可入库) ----
+/src/
+/chromium/
+/out/
+/build/
+/depot_tools/
+/.cipd/
+/.gclient*
+/*.tar
+/*.tar.gz
+/*.tar.xz
+/*.tar.zst
+
+# ---- ccache / relay 分片与临时状态 ----
+/ccache/
+/relay/
+*.ccache
+relay-*.tar*
+parts/
+state.json
+manifest.json
+
+# ---- 密钥与凭据 ----
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+keystore.properties
+local.properties
+.env
+.env.*
+gh_token*
+token*
+
+# ---- 语言与工具链缓存 ----
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/mypy_cache/
+/.gradle/
+console/.gradle/
+console/build/
+console/app/build/
+console/local.properties
+*.iml
+.idea/
+.vscode/
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+*.swp
+*~

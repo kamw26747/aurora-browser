@@ -1,0 +1,64 @@
+name: checks
+
+# 轻量校验:不依赖 Chromium 源码,几十秒内跑完。
+# 覆盖:指纹核心 C++ 单测、ccache relay 协议单测、JSON Schema 校验、工作流 YAML 语法。
+
+on:
+  push:
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # 用 actionlint 校验工作流:表达式上下文(job 级 if 拿不到 matrix、Actions 无算术运算符)都靠它兜住
+      - name: Lint workflows
+        run: |
+          curl -sSfL -o /tmp/al.tgz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          tar -xzf /tmp/al.tgz -C /tmp actionlint
+          /tmp/actionlint -color
+
+      - name: Build & run fingerprint core tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I kernel/aurora/fingerprint \
+            kernel/aurora/fingerprint/aurora_fingerprint.cc \
+            kernel/aurora/fingerprint/aurora_fingerprint_test.cc \
+            -o /tmp/aurora_fp_test
+          /tmp/aurora_fp_test
+
+      - name: Run ccache relay tests
+        run: python3 -m unittest discover -s tools/tests -v
+
+      - name: Validate schemas & sample profiles
+        run: |
+          python3 -m pip install --quiet jsonschema pyyaml \
+            || python3 -m pip install --quiet --break-system-packages jsonschema pyyaml
+          python3 - <<'PY'
+          import glob, json, yaml, sys
+          from jsonschema import Draft202012Validator
+          schema = json.load(open("schema/fingerprint_profile.schema.json"))
+          Draft202012Validator.check_schema(schema)
+          v = Draft202012Validator(schema)
+          profiles = sorted(glob.glob("schema/profiles/*.json"))
+          assert profiles, "no sample profiles found"
+          for p in profiles:
+              errs = sorted(v.iter_errors(json.load(open(p))), key=lambda e: e.path)
+              if errs:
+                  print(f"{p}: {errs[0].message}")
+                  sys.exit(1)
+              print(f"ok {p}")
+          for wf in sorted(glob.glob(".github/workflows/*.yml")):
+              yaml.safe_load(open(wf))
+              print(f"ok {wf}")
+          PY

@@ -1,0 +1,55 @@
+package com.aurora.console.control
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.widget.Toast
+import com.aurora.console.model.FingerprintProfile
+
+/**
+ * 与 Aurora Core(Chromium fork APK)的契约骨架。
+ *
+ * 阶段 0(当前):通过显式 Intent 启动 Core 的浏览器 Activity,把 envId 与配置 JSON 传给 Core;
+ * 阶段 1:替换为同签名 AIDL 绑定(launch / stop / listActive / version),并校验调用方签名。
+ *
+ * Core 侧约定(见 docs/02 §4.1、§5.2):
+ *   - action  : com.aurora.core.action.LAUNCH_ENV
+ *   - extras  : aurora.env_id (String), aurora.profile_json (String), aurora.config_version (Int)
+ *   - 若 Core 未安装或 schema_version 高于其支持版本,这里只提示,不静默降级。
+ */
+class ControlClient(private val context: Context) {
+
+    companion object {
+        const val CORE_PACKAGE = "com.aurora.core"
+        const val ACTION_LAUNCH_ENV = "com.aurora.core.action.LAUNCH_ENV"
+        const val EXTRA_ENV_ID = "aurora.env_id"
+        const val EXTRA_PROFILE_JSON = "aurora.profile_json"
+        const val EXTRA_CONFIG_VERSION = "aurora.config_version"
+    }
+
+    fun isCoreInstalled(): Boolean = runCatching {
+        context.packageManager.getPackageInfo(CORE_PACKAGE, 0)
+        true
+    }.getOrDefault(false)
+
+    fun launch(profile: FingerprintProfile): Boolean {
+        if (!isCoreInstalled()) {
+            Toast.makeText(context, "未安装 Aurora Core(内核 APK)", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val intent = Intent(ACTION_LAUNCH_ENV).apply {
+            setPackage(CORE_PACKAGE)
+            putExtra(EXTRA_ENV_ID, profile.envId)
+            putExtra(EXTRA_PROFILE_JSON, profile.toJson().toString())
+            putExtra(EXTRA_CONFIG_VERSION, profile.schemaVersion)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrElse {
+            Toast.makeText(context, "无法启动内核:${it.message}", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+}

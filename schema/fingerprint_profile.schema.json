@@ -1,0 +1,251 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aurora.example/schema/fingerprint_profile.schema.json",
+  "title": "Aurora Fingerprint Profile",
+  "description": "一个环境(Profile)的完整指纹配置。结构约束由本 Schema 保证;参数之间的自洽性(R1~R6)由内核 aurora::fp::ValidateCoherence 在保存与启动时双重校验。种子本身不落盘,只保存 vault 引用(seed_ref)。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "env_id", "name", "persona", "noise", "network", "seed_ref", "revision"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "env_id": {
+      "type": "string",
+      "pattern": "^env_[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "ULID(Crockford Base32, 26 字符),Console 生成"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "notes": { "type": "string", "maxLength": 1024 },
+    "group": { "type": "string", "maxLength": 32 },
+    "tags": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 24 }
+    },
+    "persona": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class", "os", "browser", "device", "gpu", "screen", "fonts", "timezone", "languages", "accept_language", "locale"],
+      "properties": {
+        "class": {
+          "type": "string",
+          "enum": ["android_phone", "android_tablet", "desktop_emulated"],
+          "description": "决定 R1/R6 规则集:Android 人格具有触摸与移动 UA-CH;桌面仿真人格 maxTouchPoints=0"
+        },
+        "os": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string", "enum": ["Android", "Windows", "macOS", "Linux"] },
+            "version": { "type": "string", "minLength": 1, "maxLength": 16 },
+            "build_fingerprint": { "type": "string", "maxLength": 128 }
+          }
+        },
+        "browser": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["channel", "major", "full_version"],
+          "properties": {
+            "channel": { "type": "string", "enum": ["stable", "beta", "dev"] },
+            "major": { "type": "integer", "minimum": 80, "maximum": 300 },
+            "full_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$" }
+          }
+        },
+        "device": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu_cores", "memory_gb", "arch"],
+          "properties": {
+            "brand": { "type": "string", "maxLength": 32 },
+            "model": { "type": "string", "maxLength": 48 },
+            "manufacturer": { "type": "string", "maxLength": 32 },
+            "cpu_cores": { "type": "integer", "minimum": 2, "maximum": 32 },
+            "memory_gb": { "type": "number", "minimum": 1, "maximum": 32 },
+            "arch": { "type": "string", "enum": ["arm64", "arm", "x64", "x86"] }
+          }
+        },
+        "gpu": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["vendor", "renderer", "tier"],
+          "properties": {
+            "vendor": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "renderer": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "tier": { "type": "string", "enum": ["flagship", "high", "mid", "low"] }
+          }
+        },
+        "screen": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height", "dpr", "color_depth", "orientation"],
+          "properties": {
+            "width": { "type": "integer", "minimum": 320, "maximum": 4000 },
+            "height": { "type": "integer", "minimum": 320, "maximum": 4500 },
+            "dpr": { "type": "number", "minimum": 1.0, "maximum": 5.0 },
+            "color_depth": { "const": 24 },
+            "orientation": {
+              "type": "string",
+              "enum": ["portrait-primary", "portrait-secondary", "landscape-primary", "landscape-secondary"]
+            }
+          }
+        },
+        "fonts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["profile", "allow_local_font_access"],
+          "properties": {
+            "profile": { "type": "string", "pattern": "^[a-z0-9_]+$", "maxLength": 48 },
+            "allow_local_font_access": { "type": "boolean" }
+          }
+        },
+        "timezone": {
+          "type": "string",
+          "pattern": "^([A-Za-z_]+(/[A-Za-z0-9_+\\-]+)+|UTC)$",
+          "description": "IANA 时区名;geo_align=true 时由出口 IP 自动对齐"
+        },
+        "languages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z]{2}(-[A-Za-z]{2,4})?$" }
+        },
+        "accept_language": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "locale": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["default", "calendar", "numbering_system", "hour_cycle"],
+          "properties": {
+            "default": { "type": "string", "pattern": "^[a-z]{2}(-[A-Za-z]{2,4})?$" },
+            "calendar": { "type": "string", "enum": ["gregory", "buddhist", "japanese", "roc", "islamic"] },
+            "numbering_system": { "type": "string", "enum": ["latn", "arab", "deva"] },
+            "hour_cycle": { "type": "string", "enum": ["h12", "h23"] }
+          }
+        }
+      }
+    },
+    "noise": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canvas2d", "webgl", "webgpu", "audio", "sensors", "text_metrics"],
+      "properties": {
+        "canvas2d": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "amplitude"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "amplitude": { "type": "integer", "minimum": 0, "maximum": 8, "description": "±N/255;0 表示关闭" }
+          }
+        },
+        "webgl": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "amplitude", "spoof_params"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "amplitude": { "type": "integer", "minimum": 0, "maximum": 4 },
+            "spoof_params": { "type": "boolean" }
+          }
+        },
+        "webgpu": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "spoof_adapter"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "spoof_adapter": { "type": "boolean" }
+          }
+        },
+        "audio": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "amplitude_ppm"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "amplitude_ppm": { "type": "number", "minimum": 0, "maximum": 1000 }
+          }
+        },
+        "sensors": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "jitter"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "jitter": { "type": "number", "minimum": 0, "maximum": 0.5 }
+          }
+        },
+        "text_metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "width_scale_ppm"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "width_scale_ppm": { "type": "number", "minimum": 0, "maximum": 2000 }
+          }
+        }
+      }
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["camera", "microphone", "device_count"],
+      "properties": {
+        "camera": { "type": "string", "enum": ["none", "virtual:file", "virtual:pattern"] },
+        "microphone": { "type": "string", "enum": ["none", "virtual:silence", "virtual:file"] },
+        "device_count": { "type": "integer", "minimum": 0, "maximum": 8 }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["proxy", "quic", "webrtc_policy", "geo_align"],
+      "properties": {
+        "proxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "host", "port"],
+          "properties": {
+            "type": { "type": "string", "enum": ["http", "https", "socks5"] },
+            "host": { "type": "string", "minLength": 1, "maxLength": 253 },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "auth_ref": { "type": "string", "pattern": "^vault://proxy/[A-Za-z0-9_\\-]+$" }
+          }
+        },
+        "doh": { "type": "string", "format": "uri", "pattern": "^https://" },
+        "quic": { "type": "boolean", "default": false },
+        "webrtc_policy": {
+          "type": "string",
+          "enum": ["disable_non_proxied_udp", "default_public_interface_only", "default"]
+        },
+        "geo_align": { "type": "boolean" }
+      }
+    },
+    "seed_ref": {
+      "type": "string",
+      "pattern": "^vault://env/env_[0-9A-HJKMNP-TV-Z]{26}/seed$",
+      "description": "只存引用;32 字节种子保存在 Android Keystore 包裹的 Vault 中,永不下发到 renderer"
+    },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "revision": { "type": "integer", "minimum": 1, "description": "每次修改 +1;用于检测配置漂移与版本闸门" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "persona": { "properties": { "class": { "const": "desktop_emulated" } } } }
+      },
+      "then": {
+        "properties": {
+          "persona": {
+            "properties": {
+              "os": { "properties": { "name": { "enum": ["Windows", "macOS", "Linux"] } } },
+              "screen": { "properties": { "orientation": { "enum": ["landscape-primary", "landscape-secondary"] } } }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
