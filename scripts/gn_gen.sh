@@ -33,11 +33,26 @@ if [ "${SKIP_PATCHES:-0}" != "1" ] && [ -d "$PATCH_DIR" ]; then
   shopt -u nullglob
   if [ "${#patches[@]}" -gt 0 ]; then
     say "applying ${#patches[@]} patch(es)"
-    # 幂等:已经应用过的补丁(在 git log 中能找到 Subject)跳过
+    # 幂等两道:① 反向能应用 = 改动已在树里(最可靠);② commit 主题命中。
+    # 之所以不用 grep 补丁文件里的 "Subject:" 行:中文/长主题会被 format-patch
+    # 做 RFC2047 编码或折行,提取结果与 git log 的主题不一致,会误判成"未应用"。
     for p in "${patches[@]}"; do
-      subject="$(sed -n 's/^Subject: //p' "$p" | head -1)"
-      if [ -n "$subject" ] && git log --oneline -200 | grep -qF "$subject"; then
-        say "skip already-applied: $(basename "$p")"
+      if git apply --reverse --check "$p" >/dev/null 2>&1; then
+        say "skip already-applied (reverse-check): $(basename "$p")"
+        continue
+      fi
+      subject="$(python3 - "$p" <<'PY'
+import email, email.header, sys
+with open(sys.argv[1], "rb") as fh:
+    raw = email.message_from_binary_file(fh).get("Subject", "")
+s = str(email.header.make_header(email.header.decode_header(raw)))
+if s.startswith("[PATCH"):
+    s = s.split("]", 1)[1].strip()
+print(" ".join(s.split()))
+PY
+)"
+      if [ -n "$subject" ] && git log --format=%s -200 | grep -qxF "$subject"; then
+        say "skip already-applied (subject): $(basename "$p")"
         continue
       fi
       say "git am $p"

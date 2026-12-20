@@ -1,0 +1,181 @@
+From cba1a46210ecc9a0ff3fbeaad11da7356663093f Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 11:27:06 +0800
+Subject: [PATCH] 0001: add components/ungoogled switch component (3 ungoogled
+ + 12 fingerprint)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+来源(均 BSD-3-Clause,见 THIRD_PARTY.md):
+- ungoogled-chromium: add-components-ungoogled.patch
+- fingerprint-chromium 148.0.7778.215: 000-add-fingerprint-switches.patch
+
+保留上游目录名与头文件路径,使 12 条指纹补丁可零改名移植。
+本补丁为纯新增文件,不依赖基线版本,可在任意 revision 上应用。
+---
+ components/ungoogled/BUILD.gn              | 14 +++++
+ components/ungoogled/ungoogled_switches.cc | 56 ++++++++++++++++++
+ components/ungoogled/ungoogled_switches.h  | 66 ++++++++++++++++++++++
+ 3 files changed, 136 insertions(+)
+ create mode 100644 components/ungoogled/BUILD.gn
+ create mode 100644 components/ungoogled/ungoogled_switches.cc
+ create mode 100644 components/ungoogled/ungoogled_switches.h
+
+diff --git a/components/ungoogled/BUILD.gn b/components/ungoogled/BUILD.gn
+new file mode 100644
+index 0000000..d8d23eb
+--- /dev/null
++++ b/components/ungoogled/BUILD.gn
+@@ -0,0 +1,14 @@
++# Copyright (c) 2020 The ungoogled-chromium Authors. All rights reserved.
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++component("ungoogled_switches") {
++  sources = [
++    "ungoogled_switches.h",
++    "ungoogled_switches.cc",
++  ]
++
++  defines = [ "IS_UNGOOGLED_IMPL" ]
++
++  deps = [ "//base" ]
++}
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+new file mode 100644
+index 0000000..d55643d
+--- /dev/null
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -0,0 +1,56 @@
++// Copyright (c) 2020 The ungoogled-chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// 来源:见同目录 ungoogled_switches.h 头部说明与仓库根 THIRD_PARTY.md。
++
++#include "components/ungoogled/ungoogled_switches.h"
++
++namespace switches {
++
++// Enable fingerprinting deception for getClientRects and getBoundingClientRect
++const char kFingerprintingClientRectsNoise[] = "fingerprinting-client-rects-noise";
++
++// Enable fingerprinting deception for measureText
++const char kFingerprintingCanvasMeasureTextNoise[] = "fingerprinting-canvas-measuretext-noise";
++
++// Enable fingerprinting deception for Canvas image data
++const char kFingerprintingCanvasImageDataNoise[] = "fingerprinting-canvas-image-data-noise";
++
++// Specify the fingerprint seed
++const char kFingerprint[] = "fingerprint";
++
++// Specify the browser brand
++const char kFingerprintBrand[] = "fingerprint-brand";
++
++// Specify the browser version
++const char kFingerprintBrandVersion[] = "fingerprint-brand-version";
++
++// Disable fingerprint spoofing
++const char kDisableSpoofing[] = "disable-spoofing";
++
++// Specify the screen width
++const char kFingerprintScreenWidth[] = "fingerprint-screen-width";
++
++// Specify the screen height
++const char kFingerprintScreenHeight[] = "fingerprint-screen-height";
++
++// Specify the device scale factor
++const char kFingerprintDeviceScaleFactor[] = "fingerprint-device-scale-factor";
++
++// Specify the number of CPU cores
++const char kFingerprintHardwareConcurrency[] = "fingerprint-hardware-concurrency";
++
++// Specify the operating system type
++const char kFingerprintPlatform[] = "fingerprint-platform";
++
++// Specify the operating system version
++const char kFingerprintPlatformVersion[] = "fingerprint-platform-version";
++
++// Specify the location
++const char kFingerprintLocation[] = "fingerprint-location";
++
++// Specify the timezone
++const char kFingerprintTimezone[] = "timezone";
++
++}  // namespace switches
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+new file mode 100644
+index 0000000..ff67aa7
+--- /dev/null
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -0,0 +1,66 @@
++// Copyright (c) 2020 The ungoogled-chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// 合并自两份上游(均 BSD-3-Clause,见仓库根 THIRD_PARTY.md):
++//   components/ungoogled/{BUILD.gn,ungoogled_switches.h,ungoogled_switches.cc}
++//     <- ungoogled-chromium: patches/extra/ungoogled-chromium/add-components-ungoogled.patch
++//   下列 kFingerprint* / kDisableSpoofing 共 12 个开关
++//     <- fingerprint-chromium 148.0.7778.215: patches/extra/fingerprint/000-add-fingerprint-switches.patch
++// 本仓库整体以 GPL-3.0-or-later 发布(见 LICENSE);BSD-3 与 GPL-3 兼容,本文件仍按 BSD-3。
++//
++// 保留上游的目录名与头文件路径是刻意的:12 条指纹补丁都
++// `#include "components/ungoogled/ungoogled_switches.h"`,不改名即可零改动移植。
++
++// Defines all the fingerprinting command-line switches.
++
++#ifndef THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
++#define THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
++
++#include "base/component_export.h"
++
++namespace switches {
++
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintingClientRectsNoise[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintingCanvasMeasureTextNoise[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintingCanvasImageDataNoise[];
++
++// Specify the fingerprint seed
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprint[];
++
++// Specify the browser brand
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBrand[];
++
++// Specify the browser version
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBrandVersion[];
++
++// Disable fingerprint spoofing
++COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
++
++// Specify the screen width
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenWidth[];
++
++// Specify the screen height
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenHeight[];
++
++// Specify the device scale factor
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceScaleFactor[];
++
++// Specify the number of CPU cores
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintHardwareConcurrency[];
++
++// Specify the operating system type
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintPlatform[];
++
++// Specify the operating system version
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintPlatformVersion[];
++
++// Specify the location
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocation[];
++
++// Specify the timezone
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTimezone[];
++
++}  // namespace switches
++
++#endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+-- 
+2.43.0
+

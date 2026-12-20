@@ -48,8 +48,10 @@
 
 - [x] 补丁框架:`scripts/gn_gen.sh`(顺序应用、幂等跳过、失败即停)
 - [x] 配置与派生核心:`kernel/aurora/fingerprint/`
-- [x] 移植评估:docs/04(逐条映射、许可证红线、版本漂移分析)
-- [ ] 移植 0001(开关定义 + per-env 注入)← 当前第一步
-- [ ] 移植 0002(UA/UA-CH)、时区、Canvas×3、WebGL×3、Audio、字体、硬件×2、几何
-- [ ] 自研:屏幕/DPR、WebRTC、per-env 网络、媒体设备
+- [x] 移植评估:docs/04(逐条映射、版本漂移分析、GPL-3.0 后的可取用清单)
+- [x] `0001` 开关组件:`components/ungoogled/`(3 个 ungoogled + 12 个 fingerprint 开关,纯新增文件)
+- [ ] `0002` per-env 注入:15 个开关按 env 写入渲染进程命令行 ← 当前这一步
+- [ ] 移植 UA/UA-CH、时区、Canvas×3、WebGL×3、Audio、字体、硬件×2、几何
+- [ ] 取 Cromite:`webRTC` 本地 IP、`DoH-improvements`、`Multiple-fingerprinting-mitigations`、Android 字体
+- [ ] 自研:屏幕/DPR、per-env 代理与网络上下文、媒体设备、传感器
 - [ ] 选摘 ungoogled core 补丁(关遥测 / 字段试验 / 崩溃上报)

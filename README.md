@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**构建流水线已在 GitHub 免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁尚未合入,路线改为以移植 fingerprint-chromium(BSD-3)为主,见 docs/04**。
+> 当前状态:**流水线已在免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁开始落地 —— `0001`(开关组件)已合入,`0002`(per-env 注入)进行中。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
 
 ## 文档
 
@@ -11,7 +11,7 @@
 | [docs/01-调研报告.md](docs/01-调研报告.md) | 100+ 项能力基线(四层 + 完整性面)、三条技术路线对比、Android 平台约束、开源资产、免费 runner 构建可行性测算(磁盘/内存/时间账本)、合规边界、决策摘要 |
 | [docs/02-架构设计.md](docs/02-架构设计.md) | Console + Core 双 APK 架构、9 条 ADR、进程与隔离模型、配置模型与种子派生、补丁注入点清单、反检测纪律、安全、性能预算、里程碑 M0~M4 |
 | [docs/03-内核构建流水线.md](docs/03-内核构建流水线.md) | 6 小时 job 内 4.2 小时预算、ccache direct mode 配置、Release 资产 delta 协议、早停/续跑/失败恢复手册、GN 参数取舍、Phase 0 七项实验与通过标准、替代路径 |
-| [docs/04-开源补丁移植评估.md](docs/04-开源补丁移植评估.md) | 开源复用评估:fingerprint-chromium(BSD-3)18 条补丁的能力映射、进程级开关→每环境注入的对接方案、148→162 版本漂移与移植流水线、GPL 红线 |
+| [docs/04-开源补丁移植评估.md](docs/04-开源补丁移植评估.md) | 开源复用评估:fingerprint-chromium(BSD-3)18 条补丁的能力映射、`components/ungoogled` 前置依赖、进程级开关→每环境注入、148→162 漂移与移植流水线、**GPL-3.0 后的可取用清单** |
 
 ## 仓库结构
 
@@ -92,7 +92,8 @@ Actions → **kernel-relay** → Run workflow:
 | `scripts/*.sh` 语法与预检只读运行 | ✅ `bash -n` 通过;预检脚本在沙箱内 dry-run 正常给出预算 |
 | `kernel-build.yml` 真实跑通(含 E1~E7 数据) | ❌ 需在 GitHub 公开仓库实跑;本沙箱无 87GB 可用磁盘/Chromium 源码 |
 | GN 参数在目标 Chromium 版本上的有效性 | ❌ 未实跑;`gn_gen.sh` 已内置 `gn args --list` 校验步骤,上游改名会立刻暴露 |
-| 18 个内核补丁、Console Gradle 构建、真机安装 | ❌ 尚未开始(按 M0→M4 推进) |
+| 内核补丁 | 🚧 `0001`(开关组件,3 文件 136 行)`git am` 验证通过;`0002`~ 未开始 |
+| Console Gradle 构建、真机安装 | ❌ 本机无 Android SDK 35;按 M0→M4 推进 |
 
 ## 三个必须知道的风险
 
@@ -102,6 +103,15 @@ Actions → **kernel-relay** → Run workflow:
 
 ## 下一步(按顺序)
 
-1. 把仓库推到公开 GitHub,跑 Phase 0 的 `content_shell_apk` 接力,记录 E1~E7 实测值回填 docs/03。
-2. Phase 0 通过后写补丁 `0001-fingerprint-config` 与 `0002-env-profile-boot`,先在 `content_shell` 上验证"配置进 WebPreferences、两环境互不可见"。
-3. 同步补 Console 的 KeystoreVault 与 AIDL 契约;M2 切 `chrome_public_apk`。
+1. ~~推到公开 GitHub 跑 Phase 0~~ ✅ 已推送;接力实测值持续回填 docs/03 的 E1~E7。
+2. 写 `0002-renderer-switch-propagation`(把 15 个开关按 env 注入渲染进程),随后移植 `002`(UA/UA-CH)与 `018`(时区),在真机上验"渲染进程/Worker/请求头三处一致"。
+3. 批量移植 Canvas / 几何 / WebGL / Audio / 字体 / 硬件,再取 Cromite 补 WebRTC 与 DoH。
+4. 补 Console 的 KeystoreVault 与 AIDL 契约;M2 切 `chrome_public_apk`。
+
+## 许可证
+
+**GPL-3.0-or-later** —— 全文见 [LICENSE](LICENSE)。选择 GPL-3.0 是为了能合法复用 GPL 来源的 Android 指纹补丁(Cromite、ungoogled-chromium-android),同时保留 BSD-3 来源(ungoogled-chromium、fingerprint-chromium)的原声明。
+
+- 移植与取用明细、许可证边界(禁止 GPL-2.0-only / AGPL / 无许可证代码)见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+- 分发 APK 时须同时提供对应源码(GPL-3.0 §6);本仓库即源码。Chromium 自身仍为 BSD-3,保留其版权声明。
+- 如未来需要闭源商业发行,需要换掉全部 GPL 来源 —— 当前路线已不可逆地绑定 GPL。
