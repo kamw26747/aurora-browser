@@ -40,6 +40,7 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-device-scale-factor=3" in lines)
         assertTrue("--fingerprint-hardware-concurrency=9" in lines)
         assertTrue("--timezone=Asia/Singapore" in lines)
+        assertTrue("--fingerprint-webrtc-policy=disable_non_proxied_udp" in lines)
         assertTrue("--fingerprinting-canvas-image-data-noise" in lines)
         assertTrue("--fingerprinting-canvas-measuretext-noise" in lines)
         // 默认全开:不写 disable-spoofing
@@ -124,6 +125,19 @@ class EnvSwitchesTest {
         assertEquals("macos", EnvSwitches.platformOf("macOS"))
         assertEquals("linux", EnvSwitches.platformOf("Linux"))
         assertThrows(IllegalArgumentException::class.java) { EnvSwitches.platformOf("iOS") }
+    }
+
+    @Test
+    fun webrtcPolicyMapping() {
+        assertEquals("default", EnvSwitches.webrtcPolicyOf("default"))
+        assertEquals("default", EnvSwitches.webrtcPolicyOf(""))
+        assertEquals("relay", EnvSwitches.webrtcPolicyOf("relay"))
+        assertEquals("default_public_interface_only", EnvSwitches.webrtcPolicyOf("default_public_interface_only"))
+        assertEquals("disable_non_proxied_udp", EnvSwitches.webrtcPolicyOf("disable_non_proxied_udp"))
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.webrtcPolicyOf("bogus") }
+
+        val p = phone().copy(network = phone().network.copy(webrtcPolicy = "relay"))
+        assertTrue("--fingerprint-webrtc-policy=relay" in switchLines(EnvSwitches.render(p, seed)))
     }
 
     @Test

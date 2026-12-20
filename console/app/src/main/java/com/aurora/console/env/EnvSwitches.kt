@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
  * 把一个 [FingerprintProfile] 渲染成内核读的 `aurora-env.switches`(逐行开关清单)。
  *
  * 契约(与内核补丁一一对应,改这里前先看 kernel/patches/README.md):
- *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 17 个开关 +
+ *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 18 个开关 +
  *    `--disable-spoofing`;清单里出现白名单外的名字会被内核直接丢弃(不报错)。
  *  - 格式:一行一个 `--name=value` 或无值的 `--flag`,UTF-8 无 BOM,`#` 开头为注释;
  *    值里不能有 `\r`/`\t`/换行(内核会跳过该行),这里先清洗掉。
@@ -63,6 +63,8 @@ object EnvSwitches {
         clean(p.timezone).takeIf { it.isNotEmpty() }?.let {
             lines += "--timezone=$it"
         }
+        // WebRTC 出口策略(0019):与 schema network.webrtc_policy 对齐,另支持 relay。
+        lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
 
         // 噪声总开关:三个上游 `--fingerprinting-*-noise` 名字仍写(白名单内、与上游语义一致),
         // 但 0011~0016 的实际启停是 `--fingerprint` + `--disable-spoofing=<面>` 控制的,
@@ -111,6 +113,21 @@ object EnvSwitches {
         "android_tablet" -> "tablet"
         "desktop_emulated" -> "desktop"
         else -> throw IllegalArgumentException("不支持的人格形态: $personaClass")
+    }
+
+    /**
+     * `network.webrtc_policy` → 内核 `--fingerprint-webrtc-policy`(0019):
+     * schema 的三个取值原样透传(default / default_public_interface_only /
+     * disable_non_proxied_udp),另接受 relay(仅中继候选,页面未配 TURN 则失败);
+     * 空串按 default(不覆盖原生偏好)处理。
+     */
+    fun webrtcPolicyOf(raw: String): String {
+        val v = clean(raw).lowercase(Locale.ROOT)
+        return when (v) {
+            "" -> "default"
+            "default", "default_public_interface_only", "disable_non_proxied_udp", "relay" -> v
+            else -> throw IllegalArgumentException("不支持的 WebRTC 策略: $raw")
+        }
     }
 
     /** 人格 OS 名 → 内核 `--fingerprint-platform` 取值(0004 只认这四个)。 */

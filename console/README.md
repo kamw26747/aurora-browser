@@ -21,7 +21,7 @@ app/src/main/java/com/aurora/console/
 ├── data/ProfileStore.kt        # 每环境一个 JSON 文件,0700;保存/删除时联动写清单(正式版替换 Room + SQLCipher)
 ├── env/
 │   ├── AuroraEnvPaths.kt       # <filesDir>/AuroraEnvs/<envId>/aurora-env.switches 路径契约 + envId 校验
-│   ├── EnvSwitches.kt          # Profile -> 逐行开关清单(纯函数,对齐内核白名单 17+1;含 form-factors)
+│   ├── EnvSwitches.kt          # Profile -> 逐行开关清单(纯函数,对齐内核白名单 18+1;含 form-factors/webrtc-policy)
 │   └── EnvWriter.kt            # 派生环境种子 -> 渲染 -> 原子写(temp+rename,0700/0600)
 ├── seed/EnvSeed.kt             # HMAC-SHA256(master, "aurora:v1:env|"+envId) -> 64 hex(纯函数)
 ├── vault/MasterSeedVault.kt    # 32B 主种子,Android Keystore AES-256-GCM 包裹后落盘(备选:重新生成)
@@ -43,6 +43,8 @@ app/src/main/java/com/aurora/console/
   UA-CH 的 UniversalApiContract 版本 `19.0.0`。
 - **形态位**:`android_phone` → `--fingerprint-form-factors=mobile`、`android_tablet` → `tablet`、
   `desktop_emulated` → `desktop`(内核 0018b:同时决定 `Sec-CH-UA-Form-Factors` 与 `Sec-CH-UA-Mobile`)。
+- **WebRTC 策略**:`network.webrtc_policy` 原样写出 `--fingerprint-webrtc-policy=...`(内核 0019;schema 三个取值
+  加 `relay`;空串按 `default`)。
 - **噪声启停**:0011~0016 以 `--fingerprint` + `--disable-spoofing=<面>` 为准,Console 把关掉的
   面写成逗号列表(如 `--disable-spoofing=canvas,gpu,audio,sensors`),同时仍写上游三个
   `--fingerprinting-*-noise` flag 保持一致;值里的换行/制表符会被清洗,防止注入额外开关行。
@@ -55,7 +57,7 @@ app/src/main/java/com/aurora/console/
 cd console
 ./gradlew :app:assembleDebug        # → app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:lintDebug
-./gradlew :app:testDebugUnitTest    # JVM 单测(清单渲染 9 项 + 种子派生 5 项)
+./gradlew :app:testDebugUnitTest    # JVM 单测(清单渲染 10 项 + 种子派生 5 项)
 ```
 
 实测(2026-12-20,JDK 20 + Android SDK 35 + Gradle 8.11.1 + AGP 8.7.2):
@@ -66,7 +68,7 @@ cd console
 | APK 清单 | `package=com.aurora.console`,versionName 0.2.0,minSdk 29 / target 35 |
 | 环境坑 | 沙箱里 `/root/.gradle/init.gradle` 本身是坏脚本(`url https://…` 无引号),用 `gradle -g <空目录>` 绕开;工程侧只需补 `gradle.properties` 的 `android.useAndroidX=true`(骨架期没用 AndroidX,所以之前缺这个文件) |
 | 未验证 | **未在真机/模拟器运行过**(沙箱无 emulator),交互与视觉需人工过一遍;CI 也不构建 Android |
-| `:app:testDebugUnitTest` | **BUILD SUCCESSFUL**(2026-12-20,`gradle -g /tmp/gh`):`EnvSwitchesTest` 9 项 + `EnvSeedTest` 5 项全绿;`:app:assembleDebug` + `:app:lintDebug` 同步通过,APK 24.6MB |
+| `:app:testDebugUnitTest` | **BUILD SUCCESSFUL**(2026-12-20,`gradle -g /tmp/gh`):`EnvSwitchesTest` 10 项 + `EnvSeedTest` 5 项全绿;`:app:assembleDebug` + `:app:lintDebug` 同步通过,APK 24.6MB |
 
 ## 未完成 / 下一步
 
@@ -75,7 +77,7 @@ cd console
 - [ ] Core 回传的 `issues` 接到详情页的"校验阻断"态(现在固定传 `emptyList()`)
 - [ ] 代理池页面与出口探测、`geo_align` 写回
 - [ ] 编辑器的媒体(摄像头/麦克风)与噪声幅度细项
-- [x] 写 `aurora-env.switches`:字段映射 + `--disable-spoofing` 面列表 + 原子写(单测 8 项);`AuroraEnvs/<envId>/` 目录契约
+- [x] 写 `aurora-env.switches`:字段映射 + `--disable-spoofing` 面列表 + `--fingerprint-webrtc-policy` + 原子写(单测 10 项);`AuroraEnvs/<envId>/` 目录契约
 - [x] 种子派生 `HMAC-SHA256(master, env|envId)` + Keystore AES-GCM Vault(主种子不落明文;单测含 RFC 4231 向量)
 - [ ] 真机验证 Keystore 路径(AES-GCM 包裹/解密失败重建)与内核读清单联动(沙箱无设备)
 - [ ] KeystoreVault 代理凭据部分、环境导入导出加密包

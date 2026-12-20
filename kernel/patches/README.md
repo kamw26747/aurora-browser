@@ -1,4 +1,4 @@
-# 内核补丁队列(v2:已落地 21 条,后续按能力编号)
+# 内核补丁队列(v2:已落地 22 条,后续按能力编号)
 
 > 路线(见 docs/04):以移植 [fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium) 的
 > 18 条(BSD-3)为主,缺口取 Cromite(GPL-3,本项目整体已 GPL-3.0),剩余自研。
@@ -37,7 +37,8 @@
 | 0016 | `0016-audio.patch` | 上游 `003` 重写:`AudioBuffer::AddFingerprintNoise()` 在 OfflineAudioContext 结果 resolve 前给非零样本叠加 ±1e-6 确定性扰动(低于 16bit 量化步长,改 float32 位模式);上游只改采样率 ±0.01Hz(≈无效)且有死代码 | `patches_check` 通过 |
 | 0017 | `0017-fonts.patch` | 上游 `006` 重写:`platform=android` 时 `FontCache::GetFontPlatformData()` 只放行 AOSP 字体前缀(roboto/noto/droid/cutive/coming soon + CSS 通用族名),OEM 字体返回 nullptr 走 fallback;不做跨平台字体替换 | `patches_check` 通过 |
 | 0018 | `0018-screen-and-viewport.patch` | 自研:`Screen::GetRect` 覆盖 width/height/avail*(`--fingerprint-screen-width/-height`,CSS px,availLeft/Top=0);`LocalDOMWindow::devicePixelRatio()` 覆盖(`--fingerprint-device-scale-factor`) | `patches_check` 通过 |
-| 0018b | `0018b-form-factors.patch` | 自研(0004 缺口):新增 `--fingerprint-form-factors=mobile|tablet|desktop`(`components/ungoogled` 开关表 + 0002 透传名单 + 0003/0004b 白名单共 17 个);`user_agent_metadata.cc` 的 `UpdateUserAgentMetadataFingerprint` 末尾映射:`mobile`→`{"Mobile"}`+mobile=true、`tablet`→`{"Tablet"}`+mobile=false、`desktop`→`{"Desktop"}`+mobile=false,非法/空值不覆盖保留原生;渲染进程(UA-CH JS 高熵)与浏览器进程(导航请求头)共用同一计算 | `patches_check` 21 条顺序重放通过;Console 侧输出与映射单测通过 |
+| 0018b | `0018b-form-factors.patch` | 自研(0004 缺口):新增 `--fingerprint-form-factors=mobile|tablet|desktop`(`components/ungoogled` 开关表 + 0002 透传名单 + 0003/0004b 白名单共 17 个);`user_agent_metadata.cc` 的 `UpdateUserAgentMetadataFingerprint` 末尾映射:`mobile`→`{"Mobile"}`+mobile=true、`tablet`→`{"Tablet"}`+mobile=false、`desktop`→`{"Desktop"}`+mobile=false,非法/空值不覆盖保留原生;渲染进程(UA-CH JS 高熵)与浏览器进程(导航请求头)共用同一计算 | `patches_check` 22 条顺序重放通过;Console 侧输出与映射单测通过 |
+| 0019 | `0019-webrtc-leak-guard.patch` | 自研(参考 Cromite `webRTC-do-not-expose-local-IP-addresses` 语义,未拷贝代码):新增 `--fingerprint-webrtc-policy=default|default_public_interface_only|disable_non_proxied_udp|relay`(开关表 + 0002 透传 + 0003/0004b 白名单共 18 个),与 schema `network.webrtc_policy` 对齐并支持 `relay`;`ungoogled::GetFingerprintWebrtcPolicy()` 统一解析(未知值/`--disable-spoofing` 含 `webrtc` 视为未设置);`peer_connection_dependency_factory.cc` 的 `CreatePortAllocator()` 覆盖 `port_config`(多路由/直连 UDP/默认本地候选);`rtc_peer_connection.cc` 的 `ParseConfiguration()` 在 relay 模式强制 `iceTransportPolicy=kRelay`(host/srflx 不进候选/SDP/getStats,无 TURN 则 fail-closed) | `patches_check` 22 条顺序重放通过;策略解析桩测试(各取值/未知值/面关闭/作用域覆盖与嵌套还原)通过;Console 输出与映射单测通过 |
 | 0025 | `0025-aurora-fingerprint-gn.patch` | M1 接线(自研):`components/ungoogled/aurora_fingerprint_bridge.{h,cc}`(读当前作用域 `--fingerprint` → `aurora::fp::Seed::FromPassphrase` → `DeriveSubkey(label)` → 64 hex;走 0004b 覆盖表,浏览器进程 per-env 生效);`components/ungoogled/BUILD.gn` 加桥的两个 source 与 `//aurora/fingerprint` 依赖;`kernel/aurora/fingerprint/{BUILD.gn,DEPS}` 随源码由 `scripts/gn_gen.sh` 复制进 `src/aurora/fingerprint` | 桥接桩测试(无语义/有种子/与核心逐字节一致/空 label/域隔离/0004b 作用域覆盖与恢复)通过;`patches_check` 20 条顺序重放通过 |
 
 ### `aurora-env.switches`(环境开关清单,0003 的输入)
@@ -51,6 +52,7 @@
 --fingerprint-brand-version=162.0.8228.0
 --fingerprint-device-model=Pixel 8 Pro
 --fingerprint-form-factors=mobile
+--fingerprint-webrtc-policy=disable_non_proxied_udp
 --fingerprint-screen-width=412
 --fingerprint-screen-height=915
 --fingerprint-device-scale-factor=2.625
@@ -69,7 +71,7 @@
 
 ## 下一步队列
 
-**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018 与 0004b 已全部落地(明细见上表),表中保留原评估备注备查;剩余 0018c(视口联动)/ 0017b / 0011b 与 0019~0024 待做。**0025**(M1 GN 接线,编号取在不占 0019~0024 预留位之后)已落地,见上表。重排的原因是把 14 条
+**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018 与 0004b 已全部落地(明细见上表),表中保留原评估备注备查;剩余 0018c(视口联动)/ 0017b / 0011b 与 0020~0024 待做。**0025**(M1 GN 接线,编号取在不占 0019~0024 预留位之后)已落地,见上表。重排的原因是把 14 条
 上游补丁先整批试打了一遍(见下"批量试打结果"),按"能自动落的先落、有依赖的排在
 依赖之后、要人工修的往后放"排。
 
@@ -87,7 +89,7 @@
 | 0016 | `audio` | 003 | `offline_audio_context.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 2 个 hunk 冲突 |
 | 0017 | `fonts` | 006(或 Cromite Android 字体补丁) | `font_cache.cc` / `font_cache_android.cc` | fonts | ✅ **已合入**(见上表;原评估备注保留) 1 个 hunk 冲突 |
 | 0018 | `screen-and-viewport` | 自研(上游只定义开关无消费点) | `core/frame/screen.cc`、`window.cc`、`visual_viewport.cc` | 分辨率/DPR/orientation | ✅ **已合入**(见上表;原评估备注保留) 待做 |
-| 0019 | `webrtc-leak-guard` | Cromite `webRTC-do-not-expose-local-IP-addresses` | `content/browser/media/webrtc/*`、`peerconnection/*` | 策略/代理 | 待做 |
+| 0019 | `webrtc-leak-guard` | Cromite `webRTC-do-not-expose-local-IP-addresses` | `modules/peerconnection/*`、`ungoogled_switches.*` | 策略/代理 | ✅ **已合入**(见上表):环境清单 `--fingerprint-webrtc-policy` → port allocator 配置与 relay 强制 |
 | 0020 | `per-profile-network` | 自研 + Cromite `DoH-improvements` | `network_context_impl.cc`、`net/proxy_resolution/*` | 代理/DoH/QUIC | 待做 |
 | 0021 | `media-devices` | 自研 | `modules/mediastream/media_devices.cc`、`content/browser/renderer_host/media/*` | media.* | 待做 |
 | 0022 | `sensors` | 自研 | `modules/sensors/*`、`device_orientation/*` | 种子 | 待做 |
@@ -123,6 +125,7 @@
 | 三个上游噪声 flag 未被消费 | `--fingerprinting-canvas-image-data-noise` / `-measuretext-noise` / `-clientrects-noise` 仍在 0001 定义、0002/0003 白名单里,但 0011~0016 的实际启停改成了 `--fingerprint` + `--disable-spoofing=<面>`(面:canvas/gpu/audio/sensors…);也就是说只写 flag 关不掉某一面,Console 已改为同时写 `--disable-spoofing` | 若要与上游语义完全兼容,在 0011b 统一让 flag 参与判定;在此之前以 disable-spoofing 为准 |
 | Android 平板 `mobile` 位 | ✅ 已由 0018b 解决:`--fingerprint-form-factors=tablet` 置 `mobile=false` + `form_factors={"Tablet"}`;不给开关时仍是 0004 的 `mobile=true` | 0018b |
 | `form_factors` | ✅ 已由 0018b 覆盖(`--fingerprint-form-factors`);不给开关时保留原生值 | 0018b |
+| WebRTC 策略覆盖面 | 0019 只作用于渲染进程创建的 `RTCPeerConnection`(port allocator + 配置转换);`relay` 要求页面自带 TURN,否则 fail-closed 连接失败;`getConfiguration().iceTransportPolicy` 仍回显页面请求值;应用内置的 WebRTC/WebTransport 等非 Blink 路径不在覆盖内 | 0019 覆盖常规路径,其余按需扩展 |
 | 只改时区不改时钟 | `--timezone` 只换 ICU 默认时区;`Date.now()` / `performance.now()` 仍是真实 UTC 时间,不改时钟偏移与时间加速 | 不做(指纹面只要求时区一致) |
 | Android GPU 池是典型值 | 0008 新增的 5 款 Android 配置(Adreno 740/730、Mali-G715/G610、Xclipse 920)参数取公开 WebGL report 的移动 GLES 典型值(纹理 16384、varying 60 分量、片元 uniform 224 向量、MSAA 4x),不是逐机型真机采样;真机换数据只改 `webgl_config_data.h` 数组 | 后续真机采样校准;linux 平台仍不伪装(无池) |
 | 屏幕与视口未联动 | 0018 只覆盖 `screen.*` 与 `devicePixelRatio`;0018b 只补了形态位(UA-CH form-factors/mobile)。`window.innerWidth/innerHeight`、`outerWidth/outerHeight`、`documentElement.clientWidth/clientHeight`、`matchMedia('(resolution: Xdppx)')` 及 `@media (width)` 仍随真实窗口/合成器缩放 —— 移动端仿真(448×997/DPR 3)下与 `screen` 对不上。**必须在 Blink 布局视口层一起改(单独改 inner 会产生新的不一致),没有真实编译/真机回归前不动**,故从 0018b 拆出 | 0018c(排在实编/真机回归之后) |
@@ -151,5 +154,6 @@
 - [x] 0011~0014 canvas 家族(自研噪声底座 + getImageData/EncodeImage + toDataURL + measureText)
 - [x] 0015~0018 client rects、audio、fonts(Android 白名单)、screen/DPR
 - [x] 0018b UA-CH 形态位(`--fingerprint-form-factors=mobile|tablet|desktop` → form_factors + mobile)
+- [x] 0019 WebRTC 出口策略(`--fingerprint-webrtc-policy`:port allocator 配置 + relay 强制 `kRelay`,含 `--disable-spoofing=webrtc`)
 - [x] 0025 GN 接线(`//aurora/fingerprint` + `components/ungoogled` 桥接)
 - [ ] 0023 摘 ungoogled core(去遥测)

@@ -1,0 +1,241 @@
+From 6656434e0ca55396b6b2fbfbfcb389cb0e14c0a3 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:55:00 +0800
+Subject: [PATCH] =?UTF-8?q?0019:=20webrtc-leak-guard=20(--fingerprint-webr?=
+ =?UTF-8?q?tc-policy,=20=E7=8E=AF=E5=A2=83=E7=BA=A7=20WebRTC=20=E5=87=BA?=
+ =?UTF-8?q?=E5=8F=A3=E7=AD=96=E7=95=A5)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+参考 Cromite webRTC-do-not-expose-local-IP-addresses 的语义(GPL-3,未拷贝代码),
+按 162 基线重写。目标:每环境可独立约束 WebRTC 本地/公网 IP 外泄。
+
+- 新开关 --fingerprint-webrtc-policy(加入开关表、0002 kSwitchNames 透传、
+  0003/0004b 环境清单白名单,共 18 个):取值与 schema network.webrtc_policy
+  对齐,另加 relay:
+    default                       -> 不改,沿用 Chromium 原生偏好
+    default_public_interface_only -> 只用默认路由网卡,不采集其它网卡地址
+    disable_non_proxied_udp       -> 禁止直连 UDP(host/srflx 候选不外泄)
+    relay                         -> 同上,且强制 iceTransportPolicy=relay
+  未知值视为未设置;--disable-spoofing 含 "webrtc" 时整个策略不生效。
+- ungoogled::GetFingerprintWebrtcPolicy(): 统一解析(渲染进程读命令行/0003
+  注入的清单,浏览器进程作用域内读 0004b 覆盖表),空串表示不改。
+- peer_connection_dependency_factory.cc CreatePortAllocator(): 在按站点偏好
+  算出的 port_config 之后覆盖 enable_multiple_routes / enable_nonproxied_udp /
+  enable_default_local_candidate,并清空 media_permission。
+- rtc_peer_connection.cc ParseConfiguration(): relay 模式强制
+  web_configuration.type=kRelay(host/srflx 不进候选/SDP/getStats;无 TURN 时
+  fail-closed 连接失败)。
+- modules/peerconnection/BUILD.gn 加 //components/ungoogled:ungoogled_switches
+  依赖,DEPS 放行 +components/ungoogled。
+- 桩测试:解析各取值/未知值/disable-spoofing 面/作用域覆盖与嵌套还原通过。
+---
+ components/ungoogled/ungoogled_switches.cc    | 22 +++++++++++++++++
+ components/ungoogled/ungoogled_switches.h     | 11 +++++++++
+ .../renderer_host/aurora_env_switches.cc      |  3 ++-
+ .../renderer_host/render_process_host_impl.cc |  1 +
+ .../renderer/modules/peerconnection/BUILD.gn  |  1 +
+ .../renderer/modules/peerconnection/DEPS      |  1 +
+ .../peer_connection_dependency_factory.cc     | 24 +++++++++++++++++++
+ .../peerconnection/rtc_peer_connection.cc     |  9 +++++++
+ 8 files changed, 71 insertions(+), 1 deletion(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 735c782..ad3f52e 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -44,6 +44,25 @@ std::string GetFingerprintSwitchValue(std::string_view name) {
+       std::string(name));
+ }
+ 
++std::string GetFingerprintWebrtcPolicy() {
++  if (!HasFingerprintSwitch(switches::kFingerprintWebrtcPolicy)) {
++    return std::string();
++  }
++  // --disable-spoofing 含 "webrtc" 时不生效(与 0011~0016 的面关闭约定一致)。
++  if (HasFingerprintSwitch(switches::kDisableSpoofing) &&
++      GetFingerprintSwitchValue(switches::kDisableSpoofing)
++              .find("webrtc") != std::string::npos) {
++    return std::string();
++  }
++  const std::string value =
++      GetFingerprintSwitchValue(switches::kFingerprintWebrtcPolicy);
++  if (value == "default" || value == "default_public_interface_only" ||
++      value == "disable_non_proxied_udp" || value == "relay") {
++    return value;
++  }
++  return std::string();  // 未知值:不改变原生行为,也不把未知串传给底层
++}
++
+ ScopedFingerprintSwitchOverrides::ScopedFingerprintSwitchOverrides(
+     std::vector<std::pair<std::string, std::string>> switches)
+     : switches_(std::move(switches)), previous_(g_override) {
+@@ -83,6 +102,9 @@ const char kFingerprintDeviceModel[] = "fingerprint-device-model";
+ // Sec-CH-UA-Form-Factors and the Sec-CH-UA-Mobile flag.
+ const char kFingerprintFormFactors[] = "fingerprint-form-factors";
+ 
++// Specify the WebRTC IP handling policy override
++const char kFingerprintWebrtcPolicy[] = "fingerprint-webrtc-policy";
++
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 47a3915..399d6f0 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -46,6 +46,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceModel[];
+ // high-entropy "formFactors"): mobile | tablet | desktop. Omitted = keep native.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFormFactors[];
+ 
++// Specify the WebRTC IP handling policy override (aligned with
++// schema network.webrtc_policy plus "relay"):
++//   default | default_public_interface_only | disable_non_proxied_udp | relay
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebrtcPolicy[];
++
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+ 
+@@ -88,6 +93,12 @@ namespace ungoogled {
+ bool HasFingerprintSwitch(std::string_view name);
+ std::string GetFingerprintSwitchValue(std::string_view name);
+ 
++// Aurora(0019): 当前作用域下生效的 WebRTC IP 策略覆盖值:
++// "default_public_interface_only" / "disable_non_proxied_udp" / "relay"(以及
++// "default" 原样返回);未设置、未知值或 --disable-spoofing 含 "webrtc" 时返回空串。
++// 渲染进程读命令行(0003 注入的环境清单),浏览器进程作用域内读覆盖表(0004b)。
++std::string GetFingerprintWebrtcPolicy();
++
+ class COMPONENT_EXPORT(UNGOOGLED) ScopedFingerprintSwitchOverrides {
+  public:
+   // switches 是 (开关名, 值) 对;无值开关的 value 为空串。
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index e860ed6..e80b838 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -22,7 +22,7 @@
+ namespace content::aurora {
+ namespace {
+ 
+-// 与 0002 推进 kSwitchNames 的 17 个名字一致;唯一可被环境清单写入的集合。
++// 与 0002 推进 kSwitchNames 的 18 个名字一致;唯一可被环境清单写入的集合。
+ bool IsAllowedName(std::string_view name) {
+   static const std::string_view kAllowed[] = {
+       switches::kFingerprint,
+@@ -38,6 +38,7 @@ bool IsAllowedName(std::string_view name) {
+       switches::kFingerprintScreenHeight,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
++      switches::kFingerprintWebrtcPolicy,
+       switches::kFingerprintingCanvasImageDataNoise,
+       switches::kFingerprintingCanvasMeasureTextNoise,
+       switches::kFingerprintingClientRectsNoise,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 4b7ff72..470478d 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4078,6 +4078,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintScreenHeight,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
++      switches::kFingerprintWebrtcPolicy,
+       switches::kFingerprintingCanvasImageDataNoise,
+       switches::kFingerprintingCanvasMeasureTextNoise,
+       switches::kFingerprintingClientRectsNoise,
+diff --git a/third_party/blink/renderer/modules/peerconnection/BUILD.gn b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+index 4ff2783..0c6465d 100644
+--- a/third_party/blink/renderer/modules/peerconnection/BUILD.gn
++++ b/third_party/blink/renderer/modules/peerconnection/BUILD.gn
+@@ -184,6 +184,7 @@ blink_modules_sources("peerconnection") {
+   public_deps = [ "//third_party/webrtc_overrides:webrtc_component" ]
+   deps = [
+     "//build:chromecast_buildflags",
++    "//components/ungoogled:ungoogled_switches",
+     "//components/webrtc:net_address_utils",
+     "//components/webrtc:thread_wrapper",
+     "//crypto",
+diff --git a/third_party/blink/renderer/modules/peerconnection/DEPS b/third_party/blink/renderer/modules/peerconnection/DEPS
+index 5a8821b..ac0c492 100644
+--- a/third_party/blink/renderer/modules/peerconnection/DEPS
++++ b/third_party/blink/renderer/modules/peerconnection/DEPS
+@@ -22,6 +22,7 @@ include_rules = [
+     "+base/values.h",
+     "+crypto/hash.h",
+     "+crypto/openssl_util.h",
++    "+components/ungoogled",
+     "+components/webrtc/net_address_utils.h",
+     "+components/webrtc/thread_wrapper.h",
+     "+media/base",
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+index 40fae35..0cce4d2 100644
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -37,6 +37,7 @@
+ #include "base/types/pass_key.h"
+ #include "base/unguessable_token.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/webrtc/thread_wrapper.h"
+ #include "media/base/media_permission.h"
+ #include "media/media_buildflags.h"
+@@ -1091,6 +1092,29 @@ PeerConnectionDependencyFactory::CreatePortAllocator(
+     }
+   }
+ 
++  // Aurora(0019): 环境级 WebRTC 出口策略。--fingerprint-webrtc-policy 覆盖
++  // 上面按站点偏好算出的端口配置(渲染进程直接从命令行/环境清单读,0003);
++  // 值语义与 schema 的 network.webrtc_policy 对齐,另支持 "relay":
++  //   default                       -> 不改,沿用原生偏好
++  //   default_public_interface_only -> 只暴露默认路由网卡,不采集其它网卡地址
++  //   disable_non_proxied_udp       -> 禁止直连 UDP(host/srflx 候选不外泄)
++  //   relay                         -> 同上;另在 rtc_peer_connection.cc 强制
++  //                                    iceTransportPolicy=relay(仅中继候选)
++  const std::string aurora_webrtc_policy =
++      ungoogled::GetFingerprintWebrtcPolicy();
++  if (aurora_webrtc_policy == "disable_non_proxied_udp" ||
++      aurora_webrtc_policy == "relay") {
++    port_config.enable_multiple_routes = false;
++    port_config.enable_nonproxied_udp = false;
++    port_config.enable_default_local_candidate = false;
++    media_permission = nullptr;
++  } else if (aurora_webrtc_policy == "default_public_interface_only") {
++    port_config.enable_multiple_routes = false;
++    port_config.enable_nonproxied_udp = true;
++    port_config.enable_default_local_candidate = false;
++    media_permission = nullptr;
++  }
++
+   std::unique_ptr<webrtc::NetworkManager> network_manager;
+   if (port_config.enable_multiple_routes) {
+     network_manager = std::make_unique<FilteringNetworkManager>(
+diff --git a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+index d84b6a4..9b8135a 100644
+--- a/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
++++ b/third_party/blink/renderer/modules/peerconnection/rtc_peer_connection.cc
+@@ -54,6 +54,7 @@
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/network/public/cpp/connection_allowlist.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -540,6 +541,14 @@ webrtc::PeerConnectionInterface::RTCConfiguration ParseConfiguration(
+         configuration->alwaysNegotiateDataChannels();
+   }
+ 
++  // Aurora(0019): --fingerprint-webrtc-policy=relay 强制仅中继候选:host 与
++  // srflx(含本地内网/公网地址)都不进入候选、SDP 与 getStats;页面没配 TURN 时
++  // 连接直接失败(fail-closed)。--disable-spoofing 含 "webrtc" 时不生效。
++  // getConfiguration() 仍返回页面自己写的值(不绕过约束,只是保持 JS 语义)。
++  if (ungoogled::GetFingerprintWebrtcPolicy() == "relay") {
++    web_configuration.type = webrtc::PeerConnectionInterface::kRelay;
++  }
++
+   return web_configuration;
+ }
+ 
+-- 
+2.43.0
+
