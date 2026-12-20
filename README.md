@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**调研 + 架构设计完成,工程骨架已落地并可本地验证;内核构建流水线与内核补丁尚待 Phase 0 实测 / 开发**(见下"已验证 / 未验证")。
+> 当前状态:**构建流水线已在 GitHub 免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁尚未合入,路线改为以移植 fingerprint-chromium(BSD-3)为主,见 docs/04**。
 
 ## 文档
 
@@ -11,6 +11,7 @@
 | [docs/01-调研报告.md](docs/01-调研报告.md) | 100+ 项能力基线(四层 + 完整性面)、三条技术路线对比、Android 平台约束、开源资产、免费 runner 构建可行性测算(磁盘/内存/时间账本)、合规边界、决策摘要 |
 | [docs/02-架构设计.md](docs/02-架构设计.md) | Console + Core 双 APK 架构、9 条 ADR、进程与隔离模型、配置模型与种子派生、补丁注入点清单、反检测纪律、安全、性能预算、里程碑 M0~M4 |
 | [docs/03-内核构建流水线.md](docs/03-内核构建流水线.md) | 6 小时 job 内 4.2 小时预算、ccache direct mode 配置、Release 资产 delta 协议、早停/续跑/失败恢复手册、GN 参数取舍、Phase 0 七项实验与通过标准、替代路径 |
+| [docs/04-开源补丁移植评估.md](docs/04-开源补丁移植评估.md) | 开源复用评估:fingerprint-chromium(BSD-3)18 条补丁的能力映射、进程级开关→每环境注入的对接方案、148→162 版本漂移与移植流水线、GPL 红线 |
 
 ## 仓库结构
 
@@ -20,7 +21,7 @@ aurora-browser/
 ├── kernel/
 │   ├── CHROMIUM_VERSION               # 基线锁定(当前 main)
 │   ├── args/aurora_arm64.gn           # GN 参数(裁剪、ccache、symbol_level=0)
-│   ├── patches/README.md              # 18 个补丁的规划、注入点、验收纪律
+│   ├── patches/README.md              # 18 个补丁的规划、注入点、验收纪律(移植为主,见 docs/04)
 │   └── aurora/fingerprint/            # 内核侧指纹核心(C++17,可独立编译单测)
 ├── schema/
 │   ├── fingerprint_profile.schema.json
