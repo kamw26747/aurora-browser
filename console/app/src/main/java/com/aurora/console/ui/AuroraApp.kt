@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.aurora.console.control.ControlClient
 import com.aurora.console.data.ProfileStore
+import com.aurora.console.validate.ConsistencyValidator
 import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.ui.theme.AuroraTheme
 
@@ -71,19 +72,36 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     }
 
     fun save(saved: FingerprintProfile, isNew: Boolean) {
-        store.save(saved)
+        // 保存时一致性校验(docs/02 §4.5):WARNING 级(R3 容差/R5 geo_align)先自动
+        // 修正;残留 ERROR 直接拒绝保存并提示,不落盘、不写开关清单。
+        val (fixed, fixes) = ConsistencyValidator.sanitize(saved)
+        val errors = ConsistencyValidator.validate(fixed)
+            .filter { it.severity == ConsistencyValidator.Severity.ERROR }
+        if (errors.isNotEmpty()) {
+            toast("保存被拒绝: " + errors.joinToString("; ") { "[${it.rule}] ${it.message}" })
+            return
+        }
+        fixes.firstOrNull()?.let { toast(it) }
+        store.save(fixed)
         reload()
         pop() // 去掉编辑器
-        if (isNew) push(Screen.Detail(saved.envId))
+        if (isNew) push(Screen.Detail(fixed.envId))
     }
 
     fun duplicate(source: FingerprintProfile) {
         // 复制的样子一样,但 envId 不同 → 内核派生的指纹种子不同(种子锚定 envId,见 docs/02 §3)
-        val copy = source.copy(
-            envId = newEnvId(),
-            name = "${source.name} 副本",
-            revision = 1,
-        )
+        val copy = try {
+            ConsistencyValidator.requireConsistent(
+                source.copy(
+                    envId = newEnvId(),
+                    name = "${source.name} 副本",
+                    revision = 1,
+                ),
+            )
+        } catch (e: IllegalArgumentException) {
+            toast(e.message ?: "源配置未通过一致性校验")
+            return
+        }
         store.save(copy)
         reload()
         push(Screen.Detail(copy.envId))

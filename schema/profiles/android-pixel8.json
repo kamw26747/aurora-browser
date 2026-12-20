@@ -4,31 +4,99 @@
   "name": "SG-Shop-01",
   "notes": "Android 旗舰机人格,新加坡出口,英文主语言",
   "group": "SG-团队",
-  "tags": ["android", "sg"],
+  "tags": [
+    "android",
+    "sg"
+  ],
   "persona": {
     "class": "android_phone",
-    "os": { "name": "Android", "version": "15", "build_fingerprint": "google/husky/husky:15/AP3A.241105.008/12345678:user/release-keys" },
-    "browser": { "channel": "stable", "major": 158, "full_version": "158.0.7000.0" },
-    "device": { "brand": "Google", "model": "Pixel 8 Pro", "manufacturer": "Google", "cpu_cores": 9, "memory_gb": 12, "arch": "arm64" },
-    "gpu": { "vendor": "Qualcomm", "renderer": "Adreno (TM) 750", "tier": "flagship" },
-    "screen": { "width": 1344, "height": 2992, "dpr": 3.0, "color_depth": 24, "orientation": "portrait-primary" },
-    "fonts": { "profile": "android_15_aosp", "allow_local_font_access": false },
+    "os": {
+      "name": "Android",
+      "version": "15",
+      "build_fingerprint": "google/husky/husky:15/AP3A.241105.008/12345678:user/release-keys"
+    },
+    "browser": {
+      "channel": "stable",
+      "major": 162,
+      "full_version": "162.0.8228.27"
+    },
+    "device": {
+      "brand": "Google",
+      "model": "Pixel 8 Pro",
+      "manufacturer": "Google",
+      "cpu_cores": 9,
+      "memory_gb": 12,
+      "arch": "arm64"
+    },
+    "gpu": {
+      "vendor": "Qualcomm",
+      "renderer": "Adreno (TM) 750",
+      "tier": "flagship"
+    },
+    "screen": {
+      "width": 1344,
+      "height": 2992,
+      "dpr": 3.0,
+      "color_depth": 24,
+      "orientation": "portrait-primary"
+    },
+    "fonts": {
+      "profile": "android_15_aosp",
+      "allow_local_font_access": false
+    },
     "timezone": "Asia/Singapore",
-    "languages": ["en-SG", "en-US", "zh-CN"],
+    "languages": [
+      "en-SG",
+      "en-US",
+      "zh-CN"
+    ],
     "accept_language": "en-SG,en-US;q=0.9,zh-CN;q=0.8",
-    "locale": { "default": "en-SG", "calendar": "gregory", "numbering_system": "latn", "hour_cycle": "h23" }
+    "locale": {
+      "default": "en-SG",
+      "calendar": "gregory",
+      "numbering_system": "latn",
+      "hour_cycle": "h23"
+    }
   },
   "noise": {
-    "canvas2d": { "enabled": true, "amplitude": 2 },
-    "webgl": { "enabled": true, "amplitude": 1, "spoof_params": true },
-    "webgpu": { "enabled": true, "spoof_adapter": true },
-    "audio": { "enabled": true, "amplitude_ppm": 1.5 },
-    "sensors": { "enabled": true, "jitter": 0.02 },
-    "text_metrics": { "enabled": true, "width_scale_ppm": 150 }
+    "canvas2d": {
+      "enabled": true,
+      "amplitude": 2
+    },
+    "webgl": {
+      "enabled": true,
+      "amplitude": 1,
+      "spoof_params": true
+    },
+    "webgpu": {
+      "enabled": true,
+      "spoof_adapter": true
+    },
+    "audio": {
+      "enabled": true,
+      "amplitude_ppm": 1.5
+    },
+    "sensors": {
+      "enabled": true,
+      "jitter": 0.02
+    },
+    "text_metrics": {
+      "enabled": true,
+      "width_scale_ppm": 150
+    }
   },
-  "media": { "camera": "virtual:file", "microphone": "virtual:silence", "device_count": 2 },
+  "media": {
+    "camera": "virtual:file",
+    "microphone": "virtual:silence",
+    "device_count": 2
+  },
   "network": {
-    "proxy": { "type": "socks5", "host": "proxy-sg-01.example.net", "port": 1080, "auth_ref": "vault://proxy/sg-01" },
+    "proxy": {
+      "type": "socks5",
+      "host": "proxy-sg-01.example.net",
+      "port": 1080,
+      "auth_ref": "vault://proxy/sg-01"
+    },
     "doh": "https://dns.example.net/dns-query",
     "quic": false,
     "webrtc_policy": "disable_non_proxied_udp",

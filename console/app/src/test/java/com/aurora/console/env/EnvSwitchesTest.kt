@@ -35,7 +35,7 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-platform-version=15.0.0" in lines)
         assertTrue("--fingerprint-form-factors=mobile" in lines)
         assertTrue("--fingerprint-brand=chrome" in lines)
-        assertTrue("--fingerprint-brand-version=158.0.7000.0" in lines)
+        assertTrue("--fingerprint-brand-version=162.0.8228.27" in lines)
         assertTrue("--fingerprint-device-model=Pixel 8 Pro" in lines)
         // 模板存物理像素 1344x2992 @3x -> CSS px 448x997
         assertTrue("--fingerprint-screen-width=448" in lines)
@@ -114,11 +114,11 @@ class EnvSwitchesTest {
     @Test
     fun valuesCannotInjectExtraSwitchLines() {
         val p = phone()
-        val evil = p.copy(persona = p.persona.copy(deviceModel = "Pixel 8 Pro\n--no-sandbox=1", browserFullVersion = "158.0.7000.0\r\t"))
+        val evil = p.copy(persona = p.persona.copy(deviceModel = "Pixel 8 Pro\n--no-sandbox=1", browserFullVersion = "162.0.8228.27\r\t"))
         val lines = switchLines(EnvSwitches.render(evil, seed))
         assertTrue("注入的换行不能产生新开关行", lines.none { it == "--no-sandbox=1" })
         assertTrue(lines.any { it.startsWith("--fingerprint-device-model=Pixel 8 Pro --no-sandbox=1") })
-        assertTrue(lines.any { it.startsWith("--fingerprint-brand-version=158.0.7000.0") })
+        assertTrue(lines.any { it.startsWith("--fingerprint-brand-version=162.0.8228.27") })
     }
 
     @Test

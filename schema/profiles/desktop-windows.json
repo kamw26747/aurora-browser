@@ -4,31 +4,94 @@
   "name": "US-Desktop-01",
   "notes": "桌面仿真人格:UA-CH 声明 Windows,屏幕/触摸/GPU 同步为桌面语义",
   "group": "US-团队",
-  "tags": ["desktop", "us"],
+  "tags": [
+    "desktop",
+    "us"
+  ],
   "persona": {
     "class": "desktop_emulated",
-    "os": { "name": "Windows", "version": "11" },
-    "browser": { "channel": "stable", "major": 158, "full_version": "158.0.7000.0" },
-    "device": { "cpu_cores": 16, "memory_gb": 16, "arch": "x64" },
-    "gpu": { "vendor": "Google Inc. (NVIDIA)", "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)", "tier": "high" },
-    "screen": { "width": 1920, "height": 1080, "dpr": 1.0, "color_depth": 24, "orientation": "landscape-primary" },
-    "fonts": { "profile": "windows_11_latin", "allow_local_font_access": false },
+    "os": {
+      "name": "Windows",
+      "version": "11"
+    },
+    "browser": {
+      "channel": "stable",
+      "major": 162,
+      "full_version": "162.0.8228.27"
+    },
+    "device": {
+      "cpu_cores": 16,
+      "memory_gb": 16,
+      "arch": "x64"
+    },
+    "gpu": {
+      "vendor": "Google Inc. (NVIDIA)",
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)",
+      "tier": "high"
+    },
+    "screen": {
+      "width": 1920,
+      "height": 1080,
+      "dpr": 1.0,
+      "color_depth": 24,
+      "orientation": "landscape-primary"
+    },
+    "fonts": {
+      "profile": "windows_11_latin",
+      "allow_local_font_access": false
+    },
     "timezone": "America/Los_Angeles",
-    "languages": ["en-US", "en"],
+    "languages": [
+      "en-US",
+      "en"
+    ],
     "accept_language": "en-US,en;q=0.9",
-    "locale": { "default": "en-US", "calendar": "gregory", "numbering_system": "latn", "hour_cycle": "h12" }
+    "locale": {
+      "default": "en-US",
+      "calendar": "gregory",
+      "numbering_system": "latn",
+      "hour_cycle": "h12"
+    }
   },
   "noise": {
-    "canvas2d": { "enabled": true, "amplitude": 2 },
-    "webgl": { "enabled": true, "amplitude": 1, "spoof_params": true },
-    "webgpu": { "enabled": true, "spoof_adapter": true },
-    "audio": { "enabled": true, "amplitude_ppm": 1.5 },
-    "sensors": { "enabled": false, "jitter": 0.0 },
-    "text_metrics": { "enabled": true, "width_scale_ppm": 120 }
+    "canvas2d": {
+      "enabled": true,
+      "amplitude": 2
+    },
+    "webgl": {
+      "enabled": true,
+      "amplitude": 1,
+      "spoof_params": true
+    },
+    "webgpu": {
+      "enabled": true,
+      "spoof_adapter": true
+    },
+    "audio": {
+      "enabled": true,
+      "amplitude_ppm": 1.5
+    },
+    "sensors": {
+      "enabled": false,
+      "jitter": 0.0
+    },
+    "text_metrics": {
+      "enabled": true,
+      "width_scale_ppm": 120
+    }
   },
-  "media": { "camera": "none", "microphone": "none", "device_count": 0 },
+  "media": {
+    "camera": "none",
+    "microphone": "none",
+    "device_count": 0
+  },
   "network": {
-    "proxy": { "type": "socks5", "host": "proxy-us-01.example.net", "port": 1080, "auth_ref": "vault://proxy/us-01" },
+    "proxy": {
+      "type": "socks5",
+      "host": "proxy-us-01.example.net",
+      "port": 1080,
+      "auth_ref": "vault://proxy/us-01"
+    },
     "doh": "https://dns.example.net/dns-query",
     "quic": false,
     "webrtc_policy": "disable_non_proxied_udp",
