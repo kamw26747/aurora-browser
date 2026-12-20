@@ -53,6 +53,8 @@ class EnvSwitchesTest {
         // 0021 媒体设备枚举伪装:PHONE 模板是 virtual 摄像头+麦克风,count=2 上限
         assertTrue("--fingerprint-media-video-count=2" in lines)
         assertTrue("--fingerprint-media-audio-count=2" in lines)
+        // 0022 传感器读数伪装:默认开启
+        assertTrue("--fingerprint-sensors" in lines)
         // 默认全开:不写 disable-spoofing
         assertTrue(lines.none { it.startsWith("--disable-spoofing") })
     }
@@ -93,6 +95,7 @@ class EnvSwitchesTest {
         )
         val lines = switchLines(EnvSwitches.render(profile, seed))
         assertFalse("--fingerprinting-canvas-image-data-noise" in lines)
+        assertFalse("--fingerprint-sensors" in lines)
         assertEquals(
             "--disable-spoofing=canvas,gpu,audio,sensors",
             lines.single { it.startsWith("--disable-spoofing") },

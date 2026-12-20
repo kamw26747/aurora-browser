@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
  * 把一个 [FingerprintProfile] 渲染成内核读的 `aurora-env.switches`(逐行开关清单)。
  *
  * 契约(与内核补丁一一对应,改这里前先看 kernel/patches/README.md):
- *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 23 个开关 +
+ *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 24 个开关 +
  *    `--disable-spoofing`;清单里出现白名单外的名字会被内核直接丢弃(不报错)。
  *  - 格式:一行一个 `--name=value` 或无值的 `--flag`,UTF-8 无 BOM,`#` 开头为注释;
  *    值里不能有 `\r`/`\t`/换行(内核会跳过该行),这里先清洗掉。
@@ -91,6 +91,11 @@ object EnvSwitches {
         // 但 0011~0016 的实际启停是 `--fingerprint` + `--disable-spoofing=<面>` 控制的,
         // 所以"关掉某一面"必须靠 disable-spoofing,不能只靠不写 flag。
         val n = profile.noise
+        // 0022 传感器读数伪装:面开着就下发开关(真实传感器值不出内核,
+        // 页面拿到种子合成的稳定读数流);关掉时走下面的 disable-spoofing。
+        if (n.sensorsEnabled) {
+            lines += "--fingerprint-sensors"
+        }
         val disabled = ArrayList<String>(4)
         if (n.canvasEnabled && n.canvasAmplitude > 0) {
             lines += "--fingerprinting-canvas-image-data-noise"

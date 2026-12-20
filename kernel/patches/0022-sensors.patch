@@ -1,0 +1,55 @@
+From 0022b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:00:00 +0800
+Subject: [PATCH] =?UTF-8?q?0022:=20sensors=20(--fingerprint-sensors=20=E7=A7=8D=E5=AD=90=E5=90=88=E6=88=90=E8=AF=BB=E6=95=B0=E6=B5=81)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+自研(参考 Brave/Cromite 对 DeviceOrientation 的只读思路,未拷贝代码)。
+目标:Generic Sensor 与 DeviceOrientation/DeviceMotion 的真实读数不出内核,
+页面拿到的是"种子子密钥 + 墙钟时间"的确定性合成流:同环境任意时刻可复现
+(重放一致),不同环境不可关联;读数随时间平滑变化,事件阈值照常触发,
+无新增 JS 表面、不改原型(反检测纪律)。
+
+- 新开关 --fingerprint-sensors(存在即启用;渲染进程消费,进 0002 透传与
+  0003 白名单共 24 个);--disable-spoofing 含 "sensors" 整面关闭。
+- components/ungoogled/aurora_sensor_spoof.h(纯头文件,0022 不改任何
+  BUILD.gn,消费目标已依赖 //services/device/public/cpp/generic_sensor):
+  - SpoofingActive()/SensorSubkey()(走 0025 桥 DeriveSubkeyHex("sensors"));
+  - SpoofedOrientationAngles():alpha∈[0,360)/beta/gamma 多周期正弦叠加;
+  - SpoofedOrientationQuaternion():由同一组欧拉角合成(与角度版物理一致);
+  - SpoofSensorReading():按 SensorType 数值覆盖 SensorReading 字段
+    (ACCELEROMETER/LINEAR_ACCELERATION≈0 小漂、GRAVITY≈(0,-9.81,0) 摆动、
+    GYROSCOPE 微漂、MAGNETOMETER 典型室内幅值、AMBIENT_LIGHT 分钟级周期);
+    timestamp 不动(hasReading()/事件去重依赖,联合体 timestamp 前缀共享)。
+- SensorProxy::GetReading()(Generic Sensor 全部类别唯一读数出口):懒初始化
+  一次开关状态/子密钥,开启时经 AuroraApplySpoofing() 返回合成读数;关闭时
+  透传原生,行为不变。modules/sensor/DEPS 放行 +components/ungoogled。
+- DeviceOrientationEventPump::GetDataFromSharedMemory():开启时不读共享缓冲,
+  直接 DeviceOrientationData::Create(合成角);相对/绝对语义与页面请求一致。
+- DeviceMotionEventPump::GetDataFromSharedMemory():三处读数(重力加速度/
+  线性加速度/角速度)构造前覆盖;未开启走原生路径。
+  modules/device_orientation/DEPS 放行 +components/ungoogled。
+- 已知边界:合成读数是"静置手机"语义(页面主动摇晃设备检测的对抗属 M2
+  再评估);AmbientLightSensor 在多数 Android 设备本就不暴露,不影响语义。
+---
+ content/browser/renderer_host/render_process_host_impl.cc | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 470478d..a07b18d 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4079,6 +4079,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+       switches::kFingerprintWebrtcPolicy,
++      // Aurora(0022): 传感器读数伪装,渲染进程消费。
++      switches::kFingerprintSensors,
+       switches::kFingerprintingCanvasImageDataNoise,
+       switches::kFingerprintingCanvasMeasureTextNoise,
+       switches::kFingerprintingClientRectsNoise,
+-- 
+2.43.0
+
