@@ -9,6 +9,14 @@ name: kernel-relay
 #   * 矩阵 max-parallel: 1 保证 stage 串行;仓库级 concurrency 保证同一基线只有一条链;
 #   * 产出 APK 后,后续 stage 在第一个 step 早停为成功。
 #
+# 并行分片(shards 2~8,冷启动想快时用):
+#   * shard 矩阵 job 并行:按 build.ninja 的对象路径哈希把 obj/ 编译单元切成 K 份,
+#     每个 job 只编自己那份(主机工具链 clang_x64/ 由 ninja 按依赖按需拉取),
+#     各写各的 ccache 车道 Release `ccache-<rev>-s<i>`,主车道作只读种子;
+#   * build 段随后合并所有车道(含主车道)还原到同一 CCACHE_DIR,跑完整目标
+#     (绝大多数对象 ccache 命中回放)+ 链接 + 打包,新条目回落主车道;
+#   * shards=1 时行为与原来完全一致(串行 stage 接力)。
+#
 # 只允许手动触发:公开仓库的 fork PR 不应拿到 contents: write 去写 Release/缓存。
 
 on:
@@ -50,6 +58,11 @@ on:
         options:
           - 'false'
           - 'true'
+      shards:
+        description: '并行分片数(1=串行 stage 接力;2~8=对象级分片并行,由 build 段合并车道后链接)'
+        required: true
+        default: '1'
+        type: string
 
 concurrency:
   group: kernel-relay-${{ inputs.chromium_rev }}
@@ -96,12 +109,278 @@ jobs:
           exit 0
 
   # --------------------------------------------------------------------- #
+  # 并行分片(shards 2~8):每个 job 只编自己那一份 .o,各写各的 ccache 车道
+  #   车道 Release:ccache-<rev>-s<分片号>;主车道 ccache-<rev> 仅作只读种子
+  #   切片来源:tools/shard_targets.py 解析 build.ninja(只切 obj/ 目标工具链对象)
+  # --------------------------------------------------------------------- #
+  shard:
+    needs: preflight
+    if: needs.preflight.outputs.ok == 'true' && inputs.shards != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+
+    steps:
+      - name: Shard gate
+        id: gate
+        run: |
+          set -euo pipefail
+          s='${{ matrix.shard }}'
+          k='${{ inputs.shards }}'
+          case "$s$k" in
+            *[!0-9]*) echo "::error::shards 必须是整数(得到 '$k')"; exit 1 ;;
+          esac
+          if [ "$k" -lt 2 ] || [ "$k" -gt 8 ]; then
+            echo "::error::shards 取值需为 1 或 2~8(得到 $k)"; exit 1
+          fi
+          if [ "$s" -gt "$k" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "shard $s 超出分片数 $k,跳过" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "shard $s/$k 开始($(date -u +%FT%TZ))" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Mark job start
+        if: steps.gate.outputs.run == 'true'
+        run: date +%s > "$RUNNER_TEMP/job_start"
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.run == 'true'
+
+      - name: Probe published APK / failure fence
+        id: probe
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IGNORE_FAILURE: ${{ inputs.ignore_failure }}
+        run: |
+          set -euo pipefail
+          if gh release view "$APK_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
+              | grep -qx 'aurora-core-arm64.apk'; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+            echo "APK already published in $APK_RELEASE, nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "${IGNORE_FAILURE:-false}" != "true" ] \
+            && gh release view "$CCACHE_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
+              | grep -q '^BUILD_FAILED'; then
+            echo "::error::存在 BUILD_FAILED 熔断标记(见 $CCACHE_RELEASE 的 build-failed.log),修复后用 ignore_failure=true 重试。"
+            exit 1
+          fi
+          echo "done=false" >> "$GITHUB_OUTPUT"
+
+      - name: Reclaim disk & configure ccache
+        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        run: |
+          bash scripts/ci_preflight.sh --apply
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ccache zstd
+          ccache --version | head -1
+
+      # 还原两条车道:主车道(只读种子)+ 本分片自己的车道(续跑)
+      - name: Restore ccache lanes
+        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          K='${{ inputs.shards }}'
+          case "$K" in
+            ''|*[!0-9]*) echo "::error::shards 必须是整数(得到 '$K')"; exit 1 ;;
+          esac
+          mkdir -p "$CCACHE_DIR" "$RUNNER_TEMP/manifests"
+          restore_lane() {
+            local release="$1" tag="$2"
+            local dl="$RUNNER_TEMP/dl-$tag"
+            local -a ASSETS=()
+            mkdir -p "$dl"
+            if ! gh release view "$release" >/dev/null 2>&1; then
+              echo "lane $tag: release $release 不存在(空)"
+              return 0
+            fi
+            if ! gh release download "$release" --pattern 'state.json' --dir "$dl" --clobber 2>/dev/null; then
+              echo "lane $tag: release $release 无 state.json(空)"
+              return 0
+            fi
+            [ -f "$dl/state.json" ] || return 0
+            mapfile -t ASSETS < <(python3 tools/ccache_relay.py plan --state "$dl/state.json" \
+              | python3 -c 'import json,sys; [print(a) for a in json.load(sys.stdin).get("assets", [])]')
+            local gen
+            gen=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$dl/state.json")
+            if [ "${#ASSETS[@]}" -eq 0 ]; then
+              echo "lane $tag: gen=$gen 无资产"
+            else
+              echo "lane $tag: restoring ${#ASSETS[@]} asset(s), gen=$gen"
+              for a in "${ASSETS[@]}"; do
+                gh release download "$release" --pattern "$a" --dir "$dl" --clobber
+              done
+              python3 tools/ccache_relay.py extract --src-dir "$dl" --state "$dl/state.json" \
+                --dest "$CCACHE_DIR" --verify
+            fi
+            local mname
+            mname="manifest-$(printf '%04d' "$gen").json"
+            if [ "$gen" -gt 0 ] && gh release download "$release" --pattern "$mname" \
+                --dir "$RUNNER_TEMP/manifests" --clobber 2>/dev/null; then
+              mv "$RUNNER_TEMP/manifests/$mname" "$RUNNER_TEMP/manifests/$tag.json"
+              echo "lane $tag: manifest -> manifests/$tag.json"
+            fi
+            return 0
+          }
+          restore_lane "$CCACHE_RELEASE" main
+          restore_lane "${CCACHE_RELEASE}-s${{ matrix.shard }}" "s${{ matrix.shard }}"
+          ccache -s || true
+
+      - name: Fetch Chromium
+        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        run: bash scripts/fetch_chromium.sh
+
+      - name: Apply patches & gn gen
+        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        run: bash scripts/gn_gen.sh
+
+      - name: Compute shard slice
+        id: slice
+        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        run: |
+          set -euo pipefail
+          TARGETS_FILE="$RUNNER_TEMP/shard-targets.txt"
+          info="$(python3 tools/shard_targets.py \
+            --ninja-dir "$CHROMIUM_WORK_DIR/src/$OUT_DIR" \
+            --index "${{ matrix.shard }}" --count "${{ inputs.shards }}" \
+            --out "$TARGETS_FILE")"
+          echo "$info"
+          echo "TARGETS_FILE=$TARGETS_FILE" >> "$GITHUB_ENV"
+          {
+            echo "### shard ${{ matrix.shard }}/${{ inputs.shards }} 切片"
+            echo '```json'
+            echo "$info"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 预算夹紧逻辑与 build 段一致(留 30 分钟给 ccache 打包上传)
+      - name: Compute build budget
+        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        env:
+          REQUESTED_BUDGET_MIN: ${{ inputs.build_budget_min }}
+        run: |
+          set -euo pipefail
+          case "$REQUESTED_BUDGET_MIN" in
+            ''|*[!0-9]*) echo "::error::build_budget_min 必须是整数(得到 '$REQUESTED_BUDGET_MIN')"; exit 1 ;;
+          esac
+          REQUESTED_BUDGET_SEC=$(( REQUESTED_BUDGET_MIN * 60 ))
+          JOB_LIMIT_SEC=$(( 355 * 60 ))
+          PACK_RESERVE_SEC=$(( 30 * 60 ))
+          START="$(cat "$RUNNER_TEMP/job_start")"
+          ELAPSED=$(( $(date +%s) - START ))
+          LEFT=$(( JOB_LIMIT_SEC - ELAPSED - PACK_RESERVE_SEC ))
+          BUDGET="$REQUESTED_BUDGET_SEC"
+          if [ "$BUDGET" -gt "$LEFT" ]; then
+            echo "预算 $((BUDGET/60))min 超过剩余可用时间,夹紧到 $((LEFT/60))min" >> "$GITHUB_STEP_SUMMARY"
+            BUDGET="$LEFT"
+          fi
+          if [ "$BUDGET" -lt 600 ]; then
+            echo "::warning::留给编译的时间不足 10 分钟(前序步骤耗时 ${ELAPSED}s)"
+          fi
+          echo "BUDGET_SECONDS=$((BUDGET > 0 ? BUDGET : 0))" >> "$GITHUB_ENV"
+          echo "shard build budget: $((BUDGET/60)) min (requested $((REQUESTED_BUDGET_SEC/60)) min, elapsed ${ELAPSED}s)"
+
+      - name: Build shard (ninja)
+        id: ninja
+        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        env:
+          BUILD_LOG: ${{ runner.temp }}/build.log
+          SHARD_LABEL: shard-${{ matrix.shard }}-of-${{ inputs.shards }}
+        run: |
+          set +e
+          bash scripts/build_shard_with_budget.sh "$TARGETS_FILE"
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 75 ]; then
+            echo "shard build failed with rc=$rc" >&2
+            exit "$rc"
+          fi
+          exit 0
+
+      # 打包并上传本分片的 ccache 增量(完成/超时/失败都存,保住已编进度)
+      - name: Pack & upload shard ccache lane
+        if: always() && steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LANE="s${{ matrix.shard }}"
+          LANE_RELEASE="${CCACHE_RELEASE}-${LANE}"
+          DL="$RUNNER_TEMP/dl-${LANE}"
+          OUT="$RUNNER_TEMP/ccache-out-${LANE}"
+          mkdir -p "$DL" "$OUT"
+
+          GEN=1
+          MERGE_IN=()
+          if [ -f "$DL/state.json" ]; then
+            PREV_GEN=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$DL/state.json")
+            GEN=$((PREV_GEN + 1))
+            if [ -f "$RUNNER_TEMP/manifests/${LANE}.json" ]; then
+              MERGE_IN+=("$RUNNER_TEMP/manifests/${LANE}.json")
+            fi
+          fi
+          if [ -f "$RUNNER_TEMP/manifests/main.json" ]; then
+            MERGE_IN+=("$RUNNER_TEMP/manifests/main.json")
+          fi
+          OLD_MANIFEST=""
+          if [ "${#MERGE_IN[@]}" -gt 0 ]; then
+            python3 tools/ccache_relay.py merge-manifests --out "$RUNNER_TEMP/merged-old-${LANE}.json" "${MERGE_IN[@]}"
+            OLD_MANIFEST="$RUNNER_TEMP/merged-old-${LANE}.json"
+          fi
+          echo "lane pack: prev_gen=$((GEN - 1)) -> gen=$GEN old_manifest=${OLD_MANIFEST:-none}"
+
+          python3 tools/ccache_relay.py pack \
+            --ccache-dir "$CCACHE_DIR" --out-dir "$OUT" --gen "$GEN" \
+            --chromium-rev "$CHROMIUM_REV" --compressor zstd \
+            ${OLD_MANIFEST:+--old-manifest "$OLD_MANIFEST"} \
+            --prev-state "$DL/state.json" | tee "$OUT/pack-result.json"
+
+          if ! gh release view "$LANE_RELEASE" >/dev/null 2>&1; then
+            gh release create "$LANE_RELEASE" --prerelease \
+              --title "ccache relay lane ${LANE} for $CHROMIUM_REV" \
+              --notes "并行分片 ${LANE} 的 ccache 车道(自动维护,请勿手工修改)。"
+          fi
+          gh release upload "$LANE_RELEASE" "$OUT"/* --clobber
+          echo "uploaded $(find "$OUT" -maxdepth 1 -type f | wc -l) asset(s) to $LANE_RELEASE"
+
+      # 真实失败:写熔断标记到主 Release(后续所有 job 的 probe 都会看见)+ 日志尾部
+      - name: Propagate build failure
+        if: always() && steps.gate.outputs.run == 'true' && steps.ninja.outputs.rc != '0' && steps.ninja.outputs.rc != '75'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          LOG="$RUNNER_TEMP/build.log"
+          TAIL="$RUNNER_TEMP/build-failed.log"
+          {
+            echo "# shard ${{ matrix.shard }}/${{ inputs.shards }} / target ${AURORA_TARGET} / rev ${CHROMIUM_REV}"
+            echo "# ninja rc=${{ steps.ninja.outputs.rc }} at $(date -u +%FT%TZ)"
+            echo
+            tail -n 400 "$LOG" 2>/dev/null || echo "(no build log captured)"
+          } > "$TAIL"
+          if gh release view "$CCACHE_RELEASE" >/dev/null 2>&1; then
+            gh release upload "$CCACHE_RELEASE" "$TAIL" --clobber || true
+            echo "shard ${{ matrix.shard }} failed rc=${{ steps.ninja.outputs.rc }}" > /tmp/BUILD_FAILED
+            gh release upload "$CCACHE_RELEASE" /tmp/BUILD_FAILED --clobber || true
+          fi
+          exit 1
+
+  # --------------------------------------------------------------------- #
   # 接力 stage:矩阵 1..8,max-parallel=1 串行
   # 注意:job 级 if 在矩阵展开之前求值,拿不到 matrix.*,所以范围过滤放在首个 step。
   # --------------------------------------------------------------------- #
   build:
-    needs: preflight
-    if: needs.preflight.outputs.ok == 'true'
+    needs: [preflight, shard]
+    # always():串行模式(shards=1)下 shard job 被跳过,这里仍要照常跑
+    if: always() && needs.preflight.outputs.ok == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     strategy:
@@ -177,29 +456,60 @@ jobs:
           sudo apt-get install -y -qq ccache zstd
           ccache --version | head -1
 
-      # 还原 ccache:先只拉 state.json,按 plan 拉分片,校验后解压
+      # 还原 ccache:先只拉 state.json,按 plan 拉分片,校验后解压。
+      # 串行模式只还原主车道;分片模式(shards>1)再叠加每个分片车道(车道内容按哈希
+      # 命名,重复解压同一路径是幂等的),这样完整目标编译时能直接命中分片编好的对象。
       - name: Restore ccache from Release assets
         if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          DL="$RUNNER_TEMP/ccache-assets"
-          mkdir -p "$DL" "$CCACHE_DIR"
-          if gh release view "$CCACHE_RELEASE" >/dev/null 2>&1; then
-            gh release download "$CCACHE_RELEASE" --pattern 'state.json' --dir "$DL" --clobber || true
-          fi
-          if [ -f "$DL/state.json" ]; then
-            mapfile -t ASSETS < <(python3 tools/ccache_relay.py plan --state "$DL/state.json" \
+          mkdir -p "$CCACHE_DIR" "$RUNNER_TEMP/manifests"
+          restore_lane() {
+            local release="$1" tag="$2"
+            local dl="$RUNNER_TEMP/dl-$tag"
+            local -a ASSETS=()
+            mkdir -p "$dl"
+            if ! gh release view "$release" >/dev/null 2>&1; then
+              echo "lane $tag: release $release 不存在(空)"
+              return 0
+            fi
+            if ! gh release download "$release" --pattern 'state.json' --dir "$dl" --clobber 2>/dev/null; then
+              echo "lane $tag: release $release 无 state.json(空)"
+              return 0
+            fi
+            [ -f "$dl/state.json" ] || return 0
+            mapfile -t ASSETS < <(python3 tools/ccache_relay.py plan --state "$dl/state.json" \
               | python3 -c 'import json,sys; [print(a) for a in json.load(sys.stdin).get("assets", [])]')
-            echo "restoring ${#ASSETS[@]} ccache asset(s)"
-            for a in "${ASSETS[@]}"; do
-              gh release download "$CCACHE_RELEASE" --pattern "$a" --dir "$DL" --clobber
+            local gen
+            gen=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$dl/state.json")
+            if [ "${#ASSETS[@]}" -eq 0 ]; then
+              echo "lane $tag: gen=$gen 无资产"
+            else
+              echo "lane $tag: restoring ${#ASSETS[@]} asset(s), gen=$gen"
+              for a in "${ASSETS[@]}"; do
+                gh release download "$release" --pattern "$a" --dir "$dl" --clobber
+              done
+              python3 tools/ccache_relay.py extract --src-dir "$dl" --state "$dl/state.json" \
+                --dest "$CCACHE_DIR" --verify
+            fi
+            local mname
+            mname="manifest-$(printf '%04d' "$gen").json"
+            if [ "$gen" -gt 0 ] && gh release download "$release" --pattern "$mname" \
+                --dir "$RUNNER_TEMP/manifests" --clobber 2>/dev/null; then
+              mv "$RUNNER_TEMP/manifests/$mname" "$RUNNER_TEMP/manifests/$tag.json"
+              echo "lane $tag: manifest -> manifests/$tag.json"
+            fi
+            return 0
+          }
+          restore_lane "$CCACHE_RELEASE" main
+          if [ "$K" != "1" ]; then
+            s=1
+            while [ "$s" -le "$K" ]; do
+              restore_lane "${CCACHE_RELEASE}-s$s" "s$s"
+              s=$((s + 1))
             done
-            python3 tools/ccache_relay.py extract --src-dir "$DL" --state "$DL/state.json" \
-              --dest "$CCACHE_DIR" --verify
-          else
-            echo "no ccache state in $CCACHE_RELEASE yet (cold start)"
           fi
           ccache -s || true
 
@@ -302,7 +612,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          DL="$RUNNER_TEMP/ccache-assets"
+          DL="$RUNNER_TEMP/dl-main"
           OUT="$RUNNER_TEMP/ccache-out"
           mkdir -p "$DL" "$OUT"
 
@@ -312,11 +622,26 @@ jobs:
             GEN=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)) + 1)' "$DL/state.json")
             PREV_GEN=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$DL/state.json")
             CAND="manifest-$(printf '%04d' "$PREV_GEN").json"
-            if gh release download "$CCACHE_RELEASE" --pattern "$CAND" --dir "$DL" --clobber 2>/dev/null; then
+            if [ -f "$RUNNER_TEMP/manifests/main.json" ]; then
+              OLD_MANIFEST="$RUNNER_TEMP/manifests/main.json"
+            elif gh release download "$CCACHE_RELEASE" --pattern "$CAND" --dir "$DL" --clobber 2>/dev/null; then
               OLD_MANIFEST="$DL/$CAND"
             fi
           fi
-          echo "ccache pack: prev_gen=$((GEN - 1)) -> gen=$GEN"
+          # 分片模式:把各分片车道的 manifest 一并视为"已覆盖条目",避免把车道里
+          # 已经存在的缓存条目当新条目重复打包进主车道
+          if [ "${{ inputs.shards }}" != "1" ] && [ -n "${{ inputs.shards }}" ]; then
+            MERGE_IN=()
+            [ -n "$OLD_MANIFEST" ] && MERGE_IN+=("$OLD_MANIFEST")
+            shopt -s nullglob
+            for mf in "$RUNNER_TEMP"/manifests/s*.json; do MERGE_IN+=("$mf"); done
+            shopt -u nullglob
+            if [ "${#MERGE_IN[@]}" -gt 0 ]; then
+              python3 tools/ccache_relay.py merge-manifests --out "$RUNNER_TEMP/merged-old.json" "${MERGE_IN[@]}"
+              OLD_MANIFEST="$RUNNER_TEMP/merged-old.json"
+            fi
+          fi
+          echo "ccache pack: prev_gen=$((GEN - 1)) -> gen=$GEN old_manifest=${OLD_MANIFEST:-none}"
 
           python3 tools/ccache_relay.py pack \
             --ccache-dir "$CCACHE_DIR" --out-dir "$OUT" --gen "$GEN" \

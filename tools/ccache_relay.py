@@ -295,6 +295,27 @@ def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     return {"gen": state.get("gen"), "assets": assets, "count": len(assets)}
 
 
+def cmd_merge_manifests(args: argparse.Namespace) -> dict[str, Any]:
+    """合并多份 manifest 的 entries(分片车道用:pack 前求"已覆盖条目"的并集)。"""
+    entries: dict[str, int] = {}
+    used: list[str] = []
+    for raw in args.inputs:
+        path = Path(raw)
+        if not path.exists():
+            continue
+        data = read_json(path)
+        entries.update(data.get("entries", {}))
+        used.append(raw)
+    out = {
+        "version": STATE_VERSION,
+        "gen": args.gen,
+        "entry_count": len(entries),
+        "entries": dict(sorted(entries.items())),
+    }
+    write_json(Path(args.out), out)
+    return {"ok": True, "entry_count": len(entries), "used": used, "out": args.out}
+
+
 def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
     state = read_json(Path(args.state))
     src_dir = Path(args.dir)
@@ -445,6 +466,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("plan")
     s.add_argument("--state", required=True)
     s.set_defaults(func=cmd_plan)
+
+    s = sub.add_parser("merge-manifests")
+    s.add_argument("--out", required=True)
+    s.add_argument("--gen", type=int, default=0)
+    s.add_argument("inputs", nargs="*")
+    s.set_defaults(func=cmd_merge_manifests)
 
     s = sub.add_parser("verify")
     s.add_argument("--dir", required=True)

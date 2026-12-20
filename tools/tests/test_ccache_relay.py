@@ -163,6 +163,22 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(res["added"], 0)
         self.assertIsNone(res["archive"])
 
+    def test_merge_manifests_union_and_missing_input(self) -> None:
+        """分片车道:主车道 + 自己车道的 manifest 求并集,缺文件时跳过而不报错。"""
+        m1 = self.root / "m1.json"
+        m2 = self.root / "m2.json"
+        m1.write_text(json.dumps({"version": 1, "gen": 1, "entry_count": 1, "entries": {"a/baR": 10, "c/dcM": 5}}))
+        m2.write_text(json.dumps({"version": 1, "gen": 2, "entry_count": 2, "entries": {"c/dcM": 5, "e/feR": 7}}))
+        merged = self.root / "merged.json"
+        rc, res = run("merge-manifests", "--out", str(merged), "--gen", "9",
+                      str(m1), str(self.root / "missing.json"), str(m2))
+        self.assertEqual(rc, 0, res)
+        data = json.loads(merged.read_text())
+        self.assertEqual(data["entries"], {"a/baR": 10, "c/dcM": 5, "e/feR": 7})
+        self.assertEqual(data["entry_count"], 3)
+        self.assertEqual(data["gen"], 9)  # 仅记录,不参与 diff
+        self.assertEqual(res["used"], [str(m1), str(m2)])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
