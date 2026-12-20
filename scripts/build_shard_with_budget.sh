@@ -90,7 +90,10 @@ if [ "$rc" -eq 0 ]; then
   say "shard slice complete"
   exit 0
 fi
-if [ "$rc" -eq 124 ] || [ "$rc" -eq 130 ]; then
+# 124(timeout)/130(SIGINT)/137(SIGKILL,kill-after 兜底)/143(SIGTERM) 都算预算用尽。
+# siso 收到 SIGINT 后 90s 内没退干净会被 SIGKILL 成 137,旧代码只认 124/130,
+# 于是把「正常收工」误判成真实编译失败并写 BUILD_FAILED 熔断,整轮白跑。
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 130 ] || [ "$rc" -eq 137 ] || [ "$rc" -eq 143 ]; then
   say "budget exhausted -> graceful stop, hand off to next run"
   exit 75
 fi

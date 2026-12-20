@@ -3,7 +3,7 @@
 #
 # 退出码:
 #   0   目标已完成(或已是最新)
-#   75  预算用尽,已优雅停止(SIGINT),应上传 ccache 并由下一 stage 接力
+#   75  预算用尽,已停止(SIGINT,或被 kill-after 强杀),应上传 ccache 并由下一 stage 接力
 #   其它 真实构建失败
 #
 # 用法: scripts/build_with_budget.sh <ninja_target>
@@ -61,7 +61,11 @@ if [ "$rc" -eq 0 ]; then
   say "target complete"
   exit 0
 fi
-if [ "$rc" -eq 124 ] || [ "$rc" -eq 130 ]; then
+# 124(timeout)/130(SIGINT=128+2)/137(SIGKILL=128+9,siso 90s 内没退干净)/
+# 143(SIGTERM=128+15) 都算「预算用尽」,不是编译失败。
+# 曾因只认 124/130,siso 被 kill-after 强杀后 rc=137 被误判为真实编译失败,
+# 还被写成 BUILD_FAILED 熔断标记,整条流水线白停了一轮。
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 130 ] || [ "$rc" -eq 137 ] || [ "$rc" -eq 143 ]; then
   say "budget exhausted -> graceful stop, hand off to next stage"
   exit 75
 fi
