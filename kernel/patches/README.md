@@ -1,4 +1,4 @@
-# 内核补丁队列(v2:已落地 19 条,后续按能力编号)
+# 内核补丁队列(v2:已落地 20 条,后续按能力编号)
 
 > 路线(见 docs/04):以移植 [fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium) 的
 > 18 条(BSD-3)为主,缺口取 Cromite(GPL-3,本项目整体已 GPL-3.0),剩余自研。
@@ -37,6 +37,7 @@
 | 0016 | `0016-audio.patch` | 上游 `003` 重写:`AudioBuffer::AddFingerprintNoise()` 在 OfflineAudioContext 结果 resolve 前给非零样本叠加 ±1e-6 确定性扰动(低于 16bit 量化步长,改 float32 位模式);上游只改采样率 ±0.01Hz(≈无效)且有死代码 | `patches_check` 通过 |
 | 0017 | `0017-fonts.patch` | 上游 `006` 重写:`platform=android` 时 `FontCache::GetFontPlatformData()` 只放行 AOSP 字体前缀(roboto/noto/droid/cutive/coming soon + CSS 通用族名),OEM 字体返回 nullptr 走 fallback;不做跨平台字体替换 | `patches_check` 通过 |
 | 0018 | `0018-screen-and-viewport.patch` | 自研:`Screen::GetRect` 覆盖 width/height/avail*(`--fingerprint-screen-width/-height`,CSS px,availLeft/Top=0);`LocalDOMWindow::devicePixelRatio()` 覆盖(`--fingerprint-device-scale-factor`) | `patches_check` 通过 |
+| 0025 | `0025-aurora-fingerprint-gn.patch` | M1 接线(自研):`components/ungoogled/aurora_fingerprint_bridge.{h,cc}`(读当前作用域 `--fingerprint` → `aurora::fp::Seed::FromPassphrase` → `DeriveSubkey(label)` → 64 hex;走 0004b 覆盖表,浏览器进程 per-env 生效);`components/ungoogled/BUILD.gn` 加桥的两个 source 与 `//aurora/fingerprint` 依赖;`kernel/aurora/fingerprint/{BUILD.gn,DEPS}` 随源码由 `scripts/gn_gen.sh` 复制进 `src/aurora/fingerprint` | 桥接桩测试(无语义/有种子/与核心逐字节一致/空 label/域隔离/0004b 作用域覆盖与恢复)通过;`patches_check` 20 条顺序重放通过 |
 
 ### `aurora-env.switches`(环境开关清单,0003 的输入)
 
@@ -66,7 +67,7 @@
 
 ## 下一步队列
 
-**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018 与 0004b 已全部落地(明细见上表),表中保留原评估备注备查;剩余 0018b / 0017b / 0011b 与 0019~0024 待做。重排的原因是把 14 条
+**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018 与 0004b 已全部落地(明细见上表),表中保留原评估备注备查;剩余 0018b / 0017b / 0011b 与 0019~0024 待做。**0025**(M1 GN 接线,编号取在不占 0019~0024 预留位之后)已落地,见上表。重排的原因是把 14 条
 上游补丁先整批试打了一遍(见下"批量试打结果"),按"能自动落的先落、有依赖的排在
 依赖之后、要人工修的往后放"排。
 
@@ -137,7 +138,7 @@
 ## 当前状态
 
 - [x] 补丁框架 `scripts/gn_gen.sh` / `tools/patches_check.py`(CI `patches` job)
-- [x] 指纹核心 `kernel/aurora/fingerprint/`(65569 项断言通过,尚未接进 GN)
+- [x] 指纹核心 `kernel/aurora/fingerprint/`(65569 项断言通过;0025 起随 `gn_gen.sh` 进 `//aurora/fingerprint` 并链接,待 `shards=4` 实编验证)
 - [x] 0001 开关组件、0002 透传 + 依赖、0003 按环境追加
 - [x] 0004 UA/UA-CH(渲染进程侧:UA-CH、navigator.platform、UA 串品牌/平台;上游 002 适配 162 基线 + 种子模型 + Android)
 - [x] 0004b 浏览器进程侧按 BrowserContext 注入(导航请求头 UA 与 UA-CH;`ScopedFingerprintSwitchOverrides` + `ReadEnvSwitchesForPartition` 缓存,见上表)
@@ -146,4 +147,5 @@
 - [x] 0008~0010 WebGL 三条(种子改 SeedSelect、修 fuzz 落点、补 Android GPU 池 5 款、readPixels、时序)
 - [x] 0011~0014 canvas 家族(自研噪声底座 + getImageData/EncodeImage + toDataURL + measureText)
 - [x] 0015~0018 client rects、audio、fonts(Android 白名单)、screen/DPR
+- [x] 0025 GN 接线(`//aurora/fingerprint` + `components/ungoogled` 桥接)
 - [ ] 0023 摘 ungoogled core(去遥测)

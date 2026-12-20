@@ -63,6 +63,27 @@ PY
   fi
 fi
 
+# 1b. 落地 //aurora/fingerprint(0025 的 components/ungoogled 依赖它):
+#     源码实体在仓库 kernel/aurora/fingerprint/,这里原样复制进 Chromium 树,
+#     不把核心代码再复制一份进补丁(避免两处真值)。缺文件直接失败,免得
+#     gn gen 报成莫名其妙的 "no BUILD.gn in //aurora/fingerprint"。
+FP_SRC_DIR="$AURORA_REPO_ROOT/kernel/aurora/fingerprint"
+FP_DST_DIR="$SRC_DIR/aurora/fingerprint"
+if [ -d "$FP_SRC_DIR" ]; then
+  say "staging //aurora/fingerprint from kernel/aurora/fingerprint"
+  mkdir -p "$FP_DST_DIR"
+  for f in BUILD.gn DEPS aurora_fingerprint.h aurora_fingerprint.cc; do
+    if [ ! -f "$FP_SRC_DIR/$f" ]; then
+      echo "::error::缺少 kernel/aurora/fingerprint/$f(0025 需要)" >&2
+      exit 1
+    fi
+    install -m 0644 "$FP_SRC_DIR/$f" "$FP_DST_DIR/$f"
+  done
+else
+  echo "::error::缺少 kernel/aurora/fingerprint 目录(0025 需要)" >&2
+  exit 1
+fi
+
 # 2. 写入 args.gn 并生成
 mkdir -p "$OUT_DIR"
 cp "$ARGS_FILE" "$OUT_DIR/args.gn"

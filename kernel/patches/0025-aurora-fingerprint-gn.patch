@@ -1,0 +1,140 @@
+From 9a63288b594988558e93899e0ed0074b557c26e4 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:10:00 +0800
+Subject: [PATCH] 0025: wire //aurora/fingerprint into components/ungoogled (GN
+ + bridge)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+M1 接线第一步:让 kernel/aurora/fingerprint 的 C++17 指纹核心(SHA-256/HMAC、
+Seed/NoiseStream、FingerprintConfig/ValidateCoherence)进入 Chromium GN 构建图。
+
+- 新增 components/ungoogled/aurora_fingerprint_bridge.{h,cc}:读当前作用域
+  --fingerprint(走 0004b 的 ungoogled::HasFingerprintSwitch/GetFingerprintSwitchValue,
+  浏览器进程装了 ScopedFingerprintSwitchOverrides 时拿到环境清单值),
+  Seed::FromPassphrase(seed) -> DeriveSubkey(label) -> 64 位小写 hex。
+  没写种子或 label 为空返回空串,不改变任何已有行为。
+- components/ungoogled/BUILD.gn 增加两个 source 与 //aurora/fingerprint 依赖,
+  使核心目标被真正编译并链接(此前 65569 项断言单测只在本机 g++ 下跑,未进 GN)。
+- 源码实体仍在仓库 kernel/aurora/fingerprint/,由 scripts/gn_gen.sh 在 git am
+  之后复制到 src/aurora/fingerprint/(含 BUILD.gn 与 DEPS),不在补丁里复制一份。
+---
+ components/ungoogled/BUILD.gn                 |  7 +++-
+ .../ungoogled/aurora_fingerprint_bridge.cc    | 40 +++++++++++++++++++
+ .../ungoogled/aurora_fingerprint_bridge.h     | 33 +++++++++++++++
+ 3 files changed, 79 insertions(+), 1 deletion(-)
+ create mode 100644 components/ungoogled/aurora_fingerprint_bridge.cc
+ create mode 100644 components/ungoogled/aurora_fingerprint_bridge.h
+
+diff --git a/components/ungoogled/BUILD.gn b/components/ungoogled/BUILD.gn
+index fddde30..e7906c0 100644
+--- a/components/ungoogled/BUILD.gn
++++ b/components/ungoogled/BUILD.gn
+@@ -4,6 +4,8 @@
+ 
+ component("ungoogled_switches") {
+   sources = [
++    "aurora_fingerprint_bridge.cc",
++    "aurora_fingerprint_bridge.h",
+     "fingerprint_data.h",
+     "fingerprint_seed.cc",
+     "fingerprint_seed.h",
+@@ -14,5 +16,8 @@ component("ungoogled_switches") {
+ 
+   defines = [ "IS_UNGOOGLED_IMPL" ]
+ 
+-  deps = [ "//base" ]
++  deps = [
++    "//aurora/fingerprint",
++    "//base",
++  ]
+ }
+diff --git a/components/ungoogled/aurora_fingerprint_bridge.cc b/components/ungoogled/aurora_fingerprint_bridge.cc
+new file mode 100644
+index 0000000..09b4ec2
+--- /dev/null
++++ b/components/ungoogled/aurora_fingerprint_bridge.cc
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Aurora Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/ungoogled/aurora_fingerprint_bridge.h"
++
++#include <cstdint>
++
++#include "aurora/fingerprint/aurora_fingerprint.h"
++#include "components/ungoogled/ungoogled_switches.h"
++
++namespace aurora::bridge {
++
++std::string GetSeedString() {
++  if (!ungoogled::HasFingerprintSwitch(switches::kFingerprint))
++    return std::string();
++  return ungoogled::GetFingerprintSwitchValue(switches::kFingerprint);
++}
++
++std::string DeriveSubkeyHex(std::string_view label) {
++  if (label.empty())
++    return std::string();
++  const std::string seed = GetSeedString();
++  if (seed.empty())
++    return std::string();
++
++  const aurora::fp::Seed master = aurora::fp::Seed::FromPassphrase(seed);
++  const aurora::fp::Seed subkey = master.DeriveSubkey(label);
++
++  static constexpr char kHex[] = "0123456789abcdef";
++  std::string out;
++  out.reserve(64);
++  for (uint8_t byte : subkey.bytes) {
++    out.push_back(kHex[byte >> 4]);
++    out.push_back(kHex[byte & 0x0f]);
++  }
++  return out;
++}
++
++}  // namespace aurora::bridge
+diff --git a/components/ungoogled/aurora_fingerprint_bridge.h b/components/ungoogled/aurora_fingerprint_bridge.h
+new file mode 100644
+index 0000000..3d37364
+--- /dev/null
++++ b/components/ungoogled/aurora_fingerprint_bridge.h
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Aurora Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// Aurora(0025):把 components/ungoogled 的 --fingerprint 种子接到 //aurora/fingerprint
++// (kernel/aurora/fingerprint 的 C++17 核心,由 scripts/gn_gen.sh 在打补丁后落进
++// src/aurora/fingerprint)。桥接存在的意义有两个:
++//   1. 让 //aurora/fingerprint 真正进入 GN 构建图并被链接(GN 依赖 + 符号引用);
++//   2. 给后续补丁(0021 媒体设备、0022 传感器、WebGPU 等)一个统一的"按标签取子密钥"
++//      入口,种子派生规则只有 kernel/aurora/fingerprint 一份实现。
++// 本文件不引入新的开关,也不改变任何已有行为;没写 --fingerprint 时全部返回空串。
++
++#ifndef COMPONENTS_UNGOOGLED_AURORA_FINGERPRINT_BRIDGE_H_
++#define COMPONENTS_UNGOOGLED_AURORA_FINGERPRINT_BRIDGE_H_
++
++#include <string>
++#include <string_view>
++
++namespace aurora::bridge {
++
++// 当前作用域下 --fingerprint 的原始派生种子串(空串表示未启用)。
++// 走 0004b 的 ungoogled::HasFingerprintSwitch/GetFingerprintSwitchValue:
++// 浏览器进程装了 ScopedFingerprintSwitchOverrides 时读到的是该环境的清单值。
++std::string GetSeedString();
++
++// 由当前种子派生 label 的面子密钥,返回 64 字符小写 hex(HMAC-SHA256,
++// 与 kernel/aurora/fingerprint 的 Seed::FromPassphrase + Seed::DeriveSubkey 同源)。
++// 未启用或 label 为空时返回空串。纯函数:同 (种子, label) 在任意进程结果一致。
++std::string DeriveSubkeyHex(std::string_view label);
++
++}  // namespace aurora::bridge
++
++#endif  // COMPONENTS_UNGOOGLED_AURORA_FINGERPRINT_BRIDGE_H_
+-- 
+2.43.0
+

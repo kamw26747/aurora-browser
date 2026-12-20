@@ -1,0 +1,23 @@
+# Copyright 2026 The Aurora Browser Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+# Aurora 指纹运行时核心(SHA-256/HMAC-SHA256、Seed、NoiseStream、
+# FingerprintConfig、ValidateCoherence)。
+#
+# 源码实体在仓库 kernel/aurora/fingerprint/,由 scripts/gn_gen.sh 在 git am
+# 之后复制到 Chromium 的 src/aurora/fingerprint/(连同本文件与 DEPS)。
+# 刻意不依赖 //base:c++17 标准库即可编译,脱离 Chromium 可用 g++ 直接跑单测
+# (见同目录 README.md,checks=65569 failures=0)。
+# 单测 aurora_fingerprint_test.cc 不进构建图(只在 g++ 命令里编)。
+
+static_library("fingerprint") {
+  sources = [
+    "aurora_fingerprint.cc",
+    "aurora_fingerprint.h",
+  ]
+
+  # 核心用 STL 的 std::string/std::vector;开启 Chromium 的常规警告策略,
+  # 让上游/内核升级时的问题在编译期暴露。
+  configs += [ "//build/config/compiler:wexit_time_destructors" ]
+}

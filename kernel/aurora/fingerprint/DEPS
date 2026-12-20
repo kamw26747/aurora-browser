@@ -1,0 +1,2 @@
+# Aurora 指纹运行时核心写死"零 Chromium 依赖",这里显式声明允许的 include。
+include_rules = []
