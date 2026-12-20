@@ -62,3 +62,13 @@ jobs:
               yaml.safe_load(open(wf))
               print(f"ok {wf}")
           PY
+
+  # 内核补丁可应用性:只拉补丁触及的文件(当前 2 个),几秒钟判"能不能打上",
+  # 不用等 kernel-build 拉完 Chromium(约 9 分钟)+ gn + 4 小时编译才发现冲突。
+  patches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check patches apply on pinned Chromium revision
+        run: python3 tools/patches_check.py

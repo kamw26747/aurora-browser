@@ -1,1 +1,5 @@
-main
+# 内核基线锁定。
+# 补丁上下文与 tools/patches_check.py 的检出基准都以第一个非注释 token 为准。
+# 升级基线时:改这里 -> 重放补丁(git am --3way)-> patches_check 通过 -> 再发构建。
+# 当前:Chromium main @ b31e66e,版本 162.0.8228.0(与 docs/04 §4 一致)
+b31e66e88d4469faff21e27111387f2879f31d89

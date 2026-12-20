@@ -1,0 +1,78 @@
+From ff21a18fa602edd44f3afc9d90897a45233fdb9f Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 11:29:46 +0800
+Subject: [PATCH] 0002: propagate fingerprint switches to renderer + link
+ components/ungoogled
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+在 RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer 的
+kSwitchNames 里加入 15 个开关(3 个 ungoogled fingerprinting-* + 12 个
+fingerprint-*),并给 content/browser 加 //components/ungoogled 依赖。
+
+为什么必须加依赖:component("ungoogled_switches") 没有任何 target 依赖时,
+它的 cc 根本不会被编译,链接会缺 15 个符号;上游 000 补丁没写这一步,是因为
+ungoogled-chromium 的补丁栈在别处加过。
+
+位置校验:插入点在 #if BUILDFLAG(ENABLE_VRP_FLAGS) 等条件块之外(基线 b31e66e),
+Android 上同样生效。
+
+本提交仍是'进程级'透传:值来自浏览器进程命令行。真正按 env 注入在 0003
+(届时这些 name 从全局数组移除,改由 partition 配置追加),此处先让链路可编译、
+可验证(开关确实到达渲染进程)。
+---
+ content/browser/BUILD.gn                        |  1 +
+ .../renderer_host/render_process_host_impl.cc   | 17 +++++++++++++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 6937e95..8ce76a0 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -202,6 +202,7 @@ source_set("browser") {
+     "//components/tracing:tracing_config",
+     "//components/ukm",
+     "//components/ukm/debug:util",
++    "//components/ungoogled:ungoogled_switches",
+     "//components/url_formatter",
+     "//components/url_matcher",
+     "//components/url_pattern",
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index ba6206a..caaab15 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -95,6 +95,7 @@
+ #include "components/services/storage/public/cpp/quota_error_or.h"
+ #include "components/services/storage/public/mojom/cache_storage_control.mojom.h"
+ #include "components/tracing/common/tracing_switches.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/common/switches.h"
+ #include "components/viz/host/gpu_client.h"
+@@ -4055,6 +4056,22 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kEnableWebGLDraftExtensions,
+       switches::kEnableWebGPUDeveloperFeatures,
+       switches::kFileUrlPathAlias,
++      // Aurora: 指纹开关(值由 0003 按 env 注入;此处让名字可以被透传)
++      switches::kFingerprint,
++      switches::kFingerprintBrand,
++      switches::kFingerprintBrandVersion,
++      switches::kFingerprintDeviceScaleFactor,
++      switches::kFingerprintHardwareConcurrency,
++      switches::kFingerprintLocation,
++      switches::kFingerprintPlatform,
++      switches::kFingerprintPlatformVersion,
++      switches::kFingerprintScreenHeight,
++      switches::kFingerprintScreenWidth,
++      switches::kFingerprintTimezone,
++      switches::kFingerprintingCanvasImageDataNoise,
++      switches::kFingerprintingCanvasMeasureTextNoise,
++      switches::kFingerprintingClientRectsNoise,
++      switches::kDisableSpoofing,
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,
+-- 
+2.43.0
+
