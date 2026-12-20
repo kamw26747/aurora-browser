@@ -503,8 +503,12 @@ jobs:
             fi
             return 0
           }
+          K='${{ inputs.shards }}'
+          case "$K" in
+            ''|*[!0-9]*) echo "::warning::shards 非整数($K),按 1 处理"; K=1 ;;
+          esac
           restore_lane "$CCACHE_RELEASE" main
-          if [ "$K" != "1" ]; then
+          if [ "$K" -gt 1 ]; then
             s=1
             while [ "$s" -le "$K" ]; do
               restore_lane "${CCACHE_RELEASE}-s$s" "s$s"

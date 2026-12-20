@@ -73,7 +73,7 @@ done
 elapsed=$(( $(date +%s) - start_ts ))
 say "ninja rc=$rc elapsed=${elapsed}s batches=$batches requested=$total finished_batches_targets=$finished"
 
-ccache_stats="$(ccache -s 2>/dev/null || true)"
+ccache_stats="$(ccache -s -v 2>/dev/null || ccache -s 2>/dev/null || true)"
 echo "$ccache_stats" | sed 's/^/    /' || true
 
 summary ""
