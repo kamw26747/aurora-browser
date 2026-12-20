@@ -1,0 +1,139 @@
+From b5d30662b3b158f6c1f3e5f2799fed66999d9c2a Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:36:59 +0800
+Subject: [PATCH] 0007: hardware-and-memory (hardwareConcurrency +
+ deviceMemory, seed-adapted)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+        third_party/blink/renderer/core/frame/navigator_device_memory.cc
+开关:   --fingerprint-hardware-concurrency(显式值优先)、--fingerprint(种子)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    005-hardware-concurrency-fingerprint.patch、021-device-memory-cap.patch
+合并成一条(上游两条改同一片代码:005 先给 deviceMemory 加了 8/16/32/64 四档,
+021 又砍成 8/16/32 三档;分开落等于同一函数改两遍)。两条在 162 基线上
+git apply 均无冲突。
+
+必须改的一处(种子模型,和 0004 同因):
+  上游两处都是 `uint32_t fp = std::stoull(--fingerprint); ... fp % N`。
+  我们的 --fingerprint 是 Console 用 HMAC 派生的 32 位十六进制串:
+  std::stoull("9f3a...") 抛 std::invalid_argument,而这里没有人接异常 ——
+  只要环境设了种子,渲染进程这条路径直接崩;就算不崩(上游 011 用
+  StringToUint64)也是解析失败得 0、永远选池里第 0 项,随机化失效。
+  统一改成 components/ungoogled/fingerprint_seed.h 的 SeedSelect(label, N):
+    * hardwareConcurrency: 池 {4,6,8,10,12,16,24},标签 "hw:concurrency";
+    * deviceMemory:        池 {8,16,32},        标签 "hw:device-memory"。
+  显式 --fingerprint-hardware-concurrency 仍然优先(Console 写进环境清单的
+  真实值),解析用 base::StringToUint,非法值按未设置处理(上游 std::stoul
+  同样会抛)。
+
+构建卫生: core/DEPS 放行 +base/strings/string_number_conversions.h;
+//components/ungoogled 的依赖与 +components/ungoogled 放行 0004 已加。
+
+验证: patches_check 顺序重放;SeedSelect 的 mock 单测见 0004(同一组函数)。
+---
+ third_party/blink/renderer/core/DEPS          |  2 ++
+ .../frame/navigator_concurrent_hardware.cc    | 30 +++++++++++++++++++
+ .../core/frame/navigator_device_memory.cc     | 16 ++++++++++
+ 3 files changed, 48 insertions(+)
+
+diff --git a/third_party/blink/renderer/core/DEPS b/third_party/blink/renderer/core/DEPS
+index 29128cf..305fb99 100644
+--- a/third_party/blink/renderer/core/DEPS
++++ b/third_party/blink/renderer/core/DEPS
+@@ -14,6 +14,8 @@ include_rules = [
+     "+base/apple/foundation_util.h",
+     "+base/memory/scoped_refptr.h",
+     "+base/profiler/sample_metadata.h",
++    # Aurora: 0007 解析 --fingerprint-hardware-concurrency(非法值按未设置)。
++    "+base/strings/string_number_conversions.h",
+     "+base/strings/pattern.h",
+     "+base/strings/string_split.h",
+     "+base/strings/stringprintf.h",
+diff --git a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+index f5c0db2..40f5061 100644
+--- a/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
++++ b/third_party/blink/renderer/core/frame/navigator_concurrent_hardware.cc
+@@ -4,11 +4,41 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
+ 
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/system/sys_info.h"
++#include "components/ungoogled/fingerprint_seed.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ 
+ namespace blink {
+ 
+ unsigned NavigatorConcurrentHardware::hardwareConcurrency() const {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  // Aurora(0007): 环境清单里的显式值优先(Console 按 profile 写进
++  // aurora-env.switches);解析失败按未设置处理,不抛异常。
++  if (command_line->HasSwitch(switches::kFingerprintHardwareConcurrency)) {
++    unsigned custom_concurrency = 0;
++    if (base::StringToUint(
++            command_line->GetSwitchValueASCII(
++                switches::kFingerprintHardwareConcurrency),
++            &custom_concurrency) &&
++        custom_concurrency > 0) {
++      return custom_concurrency;
++    }
++  }
++
++  // 只给了种子(--fingerprint)时,从常见核数池里按 "hw:concurrency" 这个面
++  // 标签确定性地取一项。上游 005 这里是 std::stoull(种子) % 13 再换算:我们的
++  // --fingerprint 是 32 位十六进制派生串,stoull 会抛 std::invalid_argument 把
++  // 渲染进程带崩,故改用 SeedSelect(见 components/ungoogled/fingerprint_seed.h)。
++  if (command_line->HasSwitch(switches::kFingerprint)) {
++    static constexpr unsigned kPool[] = {4, 6, 8, 10, 12, 16, 24};
++    return kPool[ungoogled::fingerprint::SeedSelect(
++        "hw:concurrency", sizeof(kPool) / sizeof(kPool[0]))];
++  }
++
+   return static_cast<unsigned>(base::SysInfo::NumberOfProcessors());
+ }
+ 
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index 05fa33e..c21bd23 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
++#include "base/command_line.h"
++#include "components/ungoogled/fingerprint_seed.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/common/device_memory/approximated_device_memory.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -12,6 +15,19 @@
+ namespace blink {
+ 
+ float NavigatorDeviceMemory::deviceMemory() const {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++
++  // Aurora(0007): 上游 005/021 用 --fingerprint 的十进制值取模,从 {8,16,32}
++  // 里选一档(把 32GB 以上的机器压到 32,低内存机也落到档位上,避免真值泄露)。
++  // 我们的种子是十六进制派生串,改成 SeedSelect("hw:device-memory", 3)。
++  if (command_line->HasSwitch(switches::kFingerprint)) {
++    static constexpr float kDeviceMemoryValues[] = {8, 16, 32};
++    return kDeviceMemoryValues[ungoogled::fingerprint::SeedSelect(
++        "hw:device-memory",
++        sizeof(kDeviceMemoryValues) / sizeof(kDeviceMemoryValues[0]))];
++  }
++
+   return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
+ }
+ 
+-- 
+2.43.0
+

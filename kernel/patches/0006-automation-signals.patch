@@ -1,0 +1,63 @@
+From d1a2ec88472f6d4e7f93b5431cb798aeb4ac522d Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:36:41 +0800
+Subject: [PATCH] 0006: automation signals (webdriver + headless product name)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/core/frame/navigator.cc
+        headless/lib/browser/headless_browser_impl.cc
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/
+    009-webdriver.patch、010-headless.patch
+两条在 162.0.8228.0 上均 `git apply` 无冲突原样落上,零改写。
+
+内容:
+  * Navigator::webdriver(): 去掉 RuntimeEnabledFeatures::
+    AutomationControlledEnabled() 的短路(自动化启动时 navigator.webdriver 不再
+    恒为 true),只保留 probe::ApplyAutomationOverride(GetExecutionContext(), ...)
+    的结果 —— 正常环境读 false,被 CDP 接管时仍是 true;
+  * headless: kHeadlessProductName 从 "HeadlessChrome" 改为 "Chrome",
+    UA 串不再自报 Headless。
+
+上游还有一条 007-shadow-root(给 Element 加非标准 fakeShadowRoot 属性),
+本仓库暂不合入:它在 DOM 上新增一个可被特征检测的非常规 JS 属性(枚举
+Element.prototype 就能看出),对抗"闭影子根探测"的收益不抵暴露风险。
+若以后要做,应另找不增表面(如只对 closed root 改 shadowRoot 返回)的路子。
+---
+ headless/lib/browser/headless_browser_impl.cc      | 2 +-
+ third_party/blink/renderer/core/frame/navigator.cc | 3 ---
+ 2 files changed, 1 insertion(+), 4 deletions(-)
+
+diff --git a/headless/lib/browser/headless_browser_impl.cc b/headless/lib/browser/headless_browser_impl.cc
+index 31e4327..f4ca322 100644
+--- a/headless/lib/browser/headless_browser_impl.cc
++++ b/headless/lib/browser/headless_browser_impl.cc
+@@ -64,7 +64,7 @@ namespace headless {
+ namespace {
+ 
+ // Product name for building the default user agent string.
+-const char kHeadlessProductName[] = "HeadlessChrome";
++const char kHeadlessProductName[] = "Chrome";
+ 
+ #if defined(HEADLESS_USE_PREFS)
+ const base::FilePath::CharType kLocalStateFilename[] =
+diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
+index b464991..08a61f5 100644
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -99,9 +99,6 @@ bool Navigator::cookieEnabled() const {
+ }
+ 
+ bool Navigator::webdriver() const {
+-  if (RuntimeEnabledFeatures::AutomationControlledEnabled())
+-    return true;
+-
+   bool automation_enabled = false;
+   probe::ApplyAutomationOverride(GetExecutionContext(), automation_enabled);
+   return automation_enabled;
+-- 
+2.43.0
+
