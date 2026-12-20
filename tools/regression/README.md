@@ -28,12 +28,18 @@ Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定�
   - `webrtc` 排除 SDP/ufrag/mDNS 主机名(每次会话随机),只看是否暴露真实内网 IP、是否全 mDNS;
   - `fonts` 的字体存在性与宽度、`audio` 的采样位模式、`canvas` 的像素/编码哈希都是确定性的。
 - `overall_hash` 只由 `hashes` 这 12 个值串联哈希;原始字段里的会话易变值(如 `collected_at`、
-  `connection.downlink`、SDP)不进哈希,但保留在完整 JSON 里供排查。
+  `connection.downlink`、SDP、`viewport.outerWidth/outerHeight`)不进哈希,但保留在完整 JSON
+  里供排查。`outer*` 在 WebView/无头容器里冷启动时可能尚未布局(实测 Android WebView 两次
+  冷启动 360/495 → 0/0),不属于设备指纹,因此不进稳定性哈希。
 - 判定:**同环境两次冷启动 `overall_hash` 应相同;不同环境应不同**;某一段异常(如真机 WebGL
   不可用)记为 `{"error": ...}` 并在 `hashes` 里记 `error`,不影响其余段。
 
-已在本地无头 Chrome(156,无 GPU / 无音频设备的 Linux 容器)验证:CDP 实时模式连续两次采集
-11 段正常、`webgl` 段为 `webgl unavailable`,`overall_hash` 两次一致(`b3a90e0e`)。
+已在本地无头 Chrome(156,无 GPU / 无音频设备的 Linux 容器)与 Android 14 ReDroid 的
+System WebView(125,SwiftShader 软件渲染)上验证:
+- 无头 Chrome:CDP 实时模式连续两次采集 11 段正常、`webgl` 段为 `webgl unavailable`,
+  `overall_hash` 两次一致(2026-12-20 实测 `49ab10c6`);
+- ReDroid WebView:12 段全部正常、两次冷启动 `overall_hash` 均为 `fcd7b2e1`
+  (含 WebGL/OfflineAudioContext/字体/WebRTC 段)。
 
 ## 在 M1 的 `content_shell_apk` 上手动验证(无需 Core 壳)
 

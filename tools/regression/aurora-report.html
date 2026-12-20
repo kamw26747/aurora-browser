@@ -543,7 +543,14 @@ function collectHygiene() {
 const SECTION_HASHERS = {
   env: (v) => hashString(JSON.stringify({
     ua: v.userAgent, platform: v.platform, screen: v.screen, dpr: v.devicePixelRatio,
-    viewport: v.viewport, media: v.media, tz: v.timezone, locale: v.locale,
+    // outerWidth/outerHeight 在 WebView/无头容器里冷启动时可能尚未布局(实测 Android WebView
+    // 两次冷启动 360/495 → 0/0),不属于设备指纹:仅保留在原始 JSON 中,不进稳定性哈希。
+    viewport: {
+      innerWidth: v.viewport.innerWidth, innerHeight: v.viewport.innerHeight,
+      clientWidth: v.viewport.clientWidth, clientHeight: v.viewport.clientHeight,
+      screenX: v.viewport.screenX, screenY: v.viewport.screenY,
+    },
+    media: v.media, tz: v.timezone, locale: v.locale,
     langs: v.languages, uaData: v.uaData,
   })),
   // connection.downlink/rtt 是网络实时估计(每次不同),不进稳定性哈希,只保留在 JSON 里
