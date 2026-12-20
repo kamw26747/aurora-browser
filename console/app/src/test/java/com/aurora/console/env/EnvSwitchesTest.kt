@@ -1,6 +1,7 @@
 package com.aurora.console.env
 
 import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.model.MediaSettings
 import com.aurora.console.model.NetworkSettings
 import com.aurora.console.model.NoiseSettings
 import com.aurora.console.ui.TemplateKind
@@ -49,6 +50,9 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-disable-quic" in lines)
         assertTrue("--fingerprinting-canvas-image-data-noise" in lines)
         assertTrue("--fingerprinting-canvas-measuretext-noise" in lines)
+        // 0021 媒体设备枚举伪装:PHONE 模板是 virtual 摄像头+麦克风,count=2 上限
+        assertTrue("--fingerprint-media-video-count=2" in lines)
+        assertTrue("--fingerprint-media-audio-count=2" in lines)
         // 默认全开:不写 disable-spoofing
         assertTrue(lines.none { it.startsWith("--disable-spoofing") })
     }
@@ -206,6 +210,51 @@ class EnvSwitchesTest {
         // quic=true 时不写禁用开关
         val quicOn = phone().copy(network = phone().network.copy(quic = true))
         assertTrue(switchLines(EnvSwitches.render(quicOn, seed)).none { it == "--fingerprint-disable-quic" })
+    }
+
+    @Test
+    fun perProfileMediaSwitches() {
+        // 0021:none → 0;virtual:* → deviceCount 上限
+        assertEquals(
+            0 to 0,
+            EnvSwitches.mediaCountsOf(MediaSettings("none", "none", 0)),
+        )
+        assertEquals(
+            2 to 2,
+            EnvSwitches.mediaCountsOf(MediaSettings("virtual:file", "virtual:silence", 2)),
+        )
+        assertEquals(
+            0 to 3,
+            EnvSwitches.mediaCountsOf(MediaSettings("none", "virtual:file", 3)),
+        )
+        assertEquals(
+            4 to 0,
+            EnvSwitches.mediaCountsOf(MediaSettings("virtual:pattern", "none", 4)),
+        )
+        // 边界:device_count 允许 0..8
+        assertEquals(8 to 8, EnvSwitches.mediaCountsOf(MediaSettings("virtual:file", "virtual:file", 8)))
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.mediaCountsOf(MediaSettings("virtual:file", "none", 9))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.mediaCountsOf(MediaSettings("virtual:file", "none", -1))
+        }
+        // 枚举值与 schema 对齐:camera 不接受 virtual:silence,反之亦然
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.mediaCountsOf(MediaSettings("virtual:silence", "none", 0))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.mediaCountsOf(MediaSettings("none", "virtual:pattern", 0))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.mediaCountsOf(MediaSettings("webcam", "none", 0))
+        }
+
+        // 渲染:配置虚拟摄像头人格时输出对应上限开关
+        val withCam = phone().copy(media = MediaSettings("virtual:file", "none", 1))
+        val camLines = switchLines(EnvSwitches.render(withCam, seed))
+        assertTrue("--fingerprint-media-video-count=1" in camLines)
+        assertTrue("--fingerprint-media-audio-count=0" in camLines)
     }
 
     @Test

@@ -1,0 +1,470 @@
+From 0021a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 05:06:00 +0800
+Subject: [PATCH] =?UTF-8?q?0021:=20media-devices=20(--fingerprint-media-*=20=E5=AA=92=E4=BD=93=E8=AE=BE=E5=A4=87=E6=9E=9A=E4=B8=BE=E4=BC=AA=E8=A3=85)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+参考 Brave 的 media devices farbling(MPL-2.0,仅参考语义未拷贝代码):Brave
+只在渲染层打乱设备顺序,不动 ID/标签;Aurora 选择更强的浏览器进程方案 ——
+复用 Chromium 原生的设备 ID 盐管线(HMAC(salt+origin)),让盐随环境种子派生,
+deviceId/groupId 跨环境不可关联,而 getUserMedia 反向查找走同一盐,天然自洽。
+
+- 新开关(浏览器进程专用,不进 0002 kSwitchNames 渲染透传,进 0003 白名单
+  共 23 个):--fingerprint-media-video-count=<0..8> 与
+  --fingerprint-media-audio-count=<0..8>。未设置/非法值 = 沿用原生数量;
+  --disable-spoofing 含 "media" 时整个面关闭。
+- content_browser_client.cc 默认 GetMediaDeviceIDSalt 覆盖:环境清单配置了
+  上述任一开关时返回 "aurora:<HMAC-SHA256(seed)>[:v<n>][:a<n>]" 并声明
+  persistent(原生默认返回 (false, BrowserContext::UniqueId()),连同环境
+  重启一致都不满足);GotSalt() 解析该盐,数量上限与标签伪装标志随
+  MediaDeviceSaltAndOrigin 传给 IO 线程,无需再查 BrowserContext。
+- media_devices_util.cc:ParseAuroraSalt() 解析盐段;TranslateMediaDeviceInfo
+  新增带 MediaDeviceType 的重载(原三参版本委托默认值,兼容既有调用/测试),
+  授权可见的真实标签替换为按已 HMAC 设备 ID 确定性合成的 Android 风格通用
+  标签(麦克风/扬声器/摄像头三池);无权限路径保持原生空标签语义。
+- media_devices_manager.cc OnDevicesEnumeratedAndRanked:枚举→Blink 唯一
+  咽喉点,按上限截断 translation[i](只截断不填充,保 getUserMedia 自洽);
+  两处 TranslateMediaDeviceInfo 调用点补传设备类型。
+- 已知缺口(登记 patches README):设备数量只截断不填充;audiooutput 数量
+  未收敛;getUserMedia/track.label 不在枚举层覆盖内;schema 的
+  camera/microphone virtual:* 虚拟源属 M2;M2 切 chrome_public_apk 时
+  ChromeContentBrowserClient 需重做同样的覆盖。
+---
+ components/ungoogled/ungoogled_switches.cc    |   4 +
+ components/ungoogled/ungoogled_switches.h     |  10 ++
+ content/browser/media/media_devices_util.cc   | 118 +++++++++++++++++-
+ content/browser/media/media_devices_util.h    |  30 +++++
+ .../renderer_host/aurora_env_switches.cc      |   3 +
+ .../media/media_devices_manager.cc            |  21 +++-
+ .../public/browser/content_browser_client.cc  |  83 ++++++++++++
+ 7 files changed, 266 insertions(+), 3 deletions(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index f5c9e61..a5f04c5 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -110,6 +110,10 @@ const char kFingerprintProxy[] = "fingerprint-proxy";
+ const char kFingerprintDohTemplate[] = "fingerprint-doh-template";
+ const char kFingerprintDisableQuic[] = "fingerprint-disable-quic";
+ 
++// Aurora(0021): media device enumeration spoofing (browser-process only).
++const char kFingerprintMediaVideoCount[] = "fingerprint-media-video-count";
++const char kFingerprintMediaAudioCount[] = "fingerprint-media-audio-count";
++
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 0f94c55..40af44b 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -66,6 +66,16 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDohTemplate[];
+ // Disable QUIC/HTTP3 for this environment.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDisableQuic[];
+ 
++// Aurora(0021): media device enumeration spoofing (browser-process only;
++// consumed by the default ContentBrowserClient::GetMediaDeviceIDSalt and
++// MediaDevicesManager, never forwarded to renderer processes). Values are
++// "0".."8": the maximum number of devices of that kind exposed by
++// navigator.mediaDevices.enumerateDevices() for this environment. Unset or
++// out-of-range = keep the native device count. Either switch active also
++// makes device IDs/labels deterministic per environment seed.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaVideoCount[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaAudioCount[];
++
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+ 
+diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
+index 8576650..063b081 100644
+--- a/content/browser/media/media_devices_util.cc
++++ b/content/browser/media/media_devices_util.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "content/browser/media/media_devices_util.h"
+ 
++#include <array>
++#include <iterator>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+@@ -14,6 +17,7 @@
+ #include "base/strings/string_split.h"
+ #include "base/strings/string_tokenizer.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/string_util.h"
+ #include "content/browser/browser_main_loop.h"
+ #include "content/browser/renderer_host/frame_tree.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
+@@ -41,6 +45,84 @@ using ::blink::mojom::MediaStreamType;
+ 
+ namespace {
+ 
++// Aurora(0021): 把 GetMediaDeviceIDSalt 返回的环境盐
++// "aurora:<hex>[:v<n>][:a<n>]" 解析成 (盐本体, 视频设备上限, 麦克风上限)。
++// 无效段按"未设置"处理;解析失败时返回空盐(退回原生行为)。
++struct AuroraSaltConfig {
++  std::string salt;
++  int video_cap = -1;
++  int audio_cap = -1;
++};
++
++AuroraSaltConfig ParseAuroraSalt(const std::string& raw) {
++  AuroraSaltConfig config;
++  if (!base::StartsWith(raw, "aurora:", base::CompareCase::SENSITIVE)) {
++    return config;
++  }
++  std::vector<std::string> parts = base::SplitString(
++      raw.substr(7), ":", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
++  if (parts.empty() || parts[0].empty()) {
++    return config;
++  }
++  config.salt = parts[0];
++  for (size_t i = 1; i < parts.size(); ++i) {
++    const std::string& part = parts[i];
++    int cap = -1;
++    if (part.size() < 2 ||
++        (part[0] != 'v' && part[0] != 'a') ||
++        !base::StringToInt(part.substr(1), &cap) || cap < 0 || cap > 8) {
++      continue;  // 未知/非法段忽略,不影响盐本体
++    }
++    if (part[0] == 'v') {
++      config.video_cap = cap;
++    } else {
++      config.audio_cap = cap;
++    }
++  }
++  return config;
++}
++
++// Aurora(0021): 确定性合成通用设备标签。索引取自已 HMAC 的设备 ID,所以
++// 同环境(同盐)内同一设备标签稳定,不同环境之间不可关联。
++std::string_view AuroraSpoofedDeviceLabel(const std::string& exposed_device_id,
++                                          MediaDeviceType type) {
++  static constexpr std::string_view kAudioInput[] = {
++      "Built-in microphone", "Headset microphone", "External microphone",
++      "Bluetooth microphone"};
++  static constexpr std::string_view kAudioOutput[] = {
++      "Built-in speaker", "Wired headphones", "External speaker"};
++  static constexpr std::string_view kVideoInput[] = {
++      "camera1 0, facing front, orientation 270",
++      "camera1 0, facing back, orientation 180",
++      "camera2 1, facing back, orientation 90",
++      "External camera 0"};
++  const std::string_view* pool = nullptr;
++  size_t pool_size = 0;
++  switch (type) {
++    case MediaDeviceType::kMediaAudioInput:
++      pool = kAudioInput;
++      pool_size = std::size(kAudioInput);
++      break;
++    case MediaDeviceType::kMediaAudioOutput:
++      pool = kAudioOutput;
++      pool_size = std::size(kAudioOutput);
++      break;
++    case MediaDeviceType::kMediaVideoInput:
++      pool = kVideoInput;
++      pool_size = std::size(kVideoInput);
++      break;
++    default:
++      pool = kAudioInput;
++      pool_size = std::size(kAudioInput);
++      break;
++  }
++  uint32_t index = 0;
++  if (exposed_device_id.size() >= 8) {
++    base::HexStringToUInt(exposed_device_id.substr(0, 8), &index);
++  }
++  return pool[index % pool_size];
++}
++
+ void GotSalt(const std::string& frame_salt,
+              const url::Origin& origin,
+              bool has_focus,
+@@ -51,6 +133,21 @@ void GotSalt(const std::string& frame_salt,
+              const std::string& salt) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+   std::string device_id_salt = salt;
++  // Aurora(0021): 环境盐形如 "aurora:<hex>[:v<n>][:a<n>]"。解析后:
++  // - 盐本体替换为种子派生的 hex(声明 persistent,不追加 frame_salt);
++  // - v/a 数量上限与标签伪装标志随盐放进 MediaDeviceSaltAndOrigin,
++  //   供 IO 线程的 MediaDevicesManager 消费,无需再查 BrowserContext。
++  int aurora_video_cap = -1;
++  int aurora_audio_cap = -1;
++  bool aurora_spoof_labels = false;
++  AuroraSaltConfig aurora_config = ParseAuroraSalt(device_id_salt);
++  if (!aurora_config.salt.empty()) {
++    device_id_salt = aurora_config.salt;
++    aurora_video_cap = aurora_config.video_cap;
++    aurora_audio_cap = aurora_config.audio_cap;
++    aurora_spoof_labels = true;
++    are_persistent_device_ids_allowed = true;
++  }
+   if (!are_persistent_device_ids_allowed) {
+     device_id_salt += frame_salt;
+   }
+@@ -63,6 +160,9 @@ void GotSalt(const std::string& frame_salt,
+   MediaDeviceSaltAndOrigin salt_and_origin(std::move(device_id_salt), origin,
+                                            std::move(group_id_salt), has_focus,
+                                            is_background, std::move(source_id));
++  salt_and_origin.set_aurora_video_device_cap(aurora_video_cap);
++  salt_and_origin.set_aurora_audio_input_cap(aurora_audio_cap);
++  salt_and_origin.set_aurora_spoof_labels(aurora_spoof_labels);
+   std::move(callback).Run(salt_and_origin);
+ }
+ 
+@@ -170,8 +270,17 @@ blink::WebMediaDeviceInfo TranslateMediaDeviceInfo(
+     bool has_permission,
+     const MediaDeviceSaltAndOrigin& salt_and_origin,
+     const blink::WebMediaDeviceInfo& device_info) {
++  return TranslateMediaDeviceInfo(has_permission, salt_and_origin, device_info,
++                                  MediaDeviceType::kMediaAudioInput);
++}
++
++blink::WebMediaDeviceInfo TranslateMediaDeviceInfo(
++    bool has_permission,
++    const MediaDeviceSaltAndOrigin& salt_and_origin,
++    const blink::WebMediaDeviceInfo& device_info,
++    MediaDeviceType type) {
+   if (has_permission) {
+-    return blink::WebMediaDeviceInfo(
++    blink::WebMediaDeviceInfo result(
+         GetHMACForRawMediaDeviceID(salt_and_origin, device_info.device_id),
+         device_info.label,
+         device_info.group_id.empty()
+@@ -180,6 +289,13 @@ blink::WebMediaDeviceInfo TranslateMediaDeviceInfo(
+                                          /*use_group_salt=*/true),
+         device_info.video_control_support, device_info.video_facing,
+         device_info.availability);
++    // Aurora(0021): 环境开启媒体枚举伪装时,授权可见的真实标签替换为
++    // 由盐+设备确定性合成的通用标签(同环境稳定,跨环境不可关联)。
++    if (salt_and_origin.aurora_spoof_labels()) {
++      result.label = std::string(
++          AuroraSpoofedDeviceLabel(result.device_id, type));
++    }
++    return result;
+   }
+   return blink::WebMediaDeviceInfo(std::string(), std::string(), std::string(),
+                                    media::VideoCaptureControlSupport(),
+diff --git a/content/browser/media/media_devices_util.h b/content/browser/media/media_devices_util.h
+index 0262684..9ae1fed 100644
+--- a/content/browser/media/media_devices_util.h
++++ b/content/browser/media/media_devices_util.h
+@@ -55,6 +55,20 @@ class CONTENT_EXPORT MediaDeviceSaltAndOrigin {
+   bool has_focus() const { return has_focus_; }
+   bool is_background() const { return is_background_; }
+ 
++  // Aurora(0021) media device enumeration spoofing state, carried alongside
++  // the salt so IO-thread consumers (MediaDevicesManager) need no extra
++  // BrowserContext lookups. Defaults keep the native behavior:
++  //   aurora_video_device_cap_/aurora_audio_input_cap_: -1 = native count,
++  //     0..8 = truncate the translated list to at most that many devices.
++  //   aurora_spoof_labels_: replace real device labels with deterministic
++  //     generic ones (labels are only ever exposed with permission).
++  int aurora_video_device_cap() const { return aurora_video_device_cap_; }
++  int aurora_audio_input_cap() const { return aurora_audio_input_cap_; }
++  bool aurora_spoof_labels() const { return aurora_spoof_labels_; }
++  void set_aurora_video_device_cap(int cap) { aurora_video_device_cap_ = cap; }
++  void set_aurora_audio_input_cap(int cap) { aurora_audio_input_cap_ = cap; }
++  void set_aurora_spoof_labels(bool spoof) { aurora_spoof_labels_ = spoof; }
++
+   void set_device_id_salt(std::string salt) {
+     device_id_salt_ = std::move(salt);
+   }
+@@ -83,6 +97,10 @@ class CONTENT_EXPORT MediaDeviceSaltAndOrigin {
+   std::optional<blink::DocumentToken> document_token_;
+   bool has_focus_;
+   bool is_background_;
++  // Aurora(0021): see the accessors above.
++  int aurora_video_device_cap_ = -1;
++  int aurora_audio_input_cap_ = -1;
++  bool aurora_spoof_labels_ = false;
+ };
+ 
+ // Returns the current media device ID salt and security origin for the given
+@@ -114,6 +132,18 @@ CONTENT_EXPORT blink::WebMediaDeviceInfo TranslateMediaDeviceInfo(
+     const MediaDeviceSaltAndOrigin& salt_and_origin,
+     const blink::WebMediaDeviceInfo& device_info);
+ 
++// Aurora(0021) overload: additionally spoofs the device label (when the
++// carrying MediaDeviceSaltAndOrigin says label spoofing is active and
++// `has_permission` is true) with a deterministic generic label picked by
++// `type` so the synthesized name matches the device kind. The base overload
++// above delegates to this one with kMediaAudioInput and keeps its signature
++// so existing callers/tests remain valid.
++CONTENT_EXPORT blink::WebMediaDeviceInfo TranslateMediaDeviceInfo(
++    bool has_permission,
++    const MediaDeviceSaltAndOrigin& salt_and_origin,
++    const blink::WebMediaDeviceInfo& device_info,
++    MediaDeviceType type);
++
+ // Returns a translated (HMAC) version of raw `device_infos`, with each element
+ // translated using TranslateMediaDeviceInfo(). If `has_permission` is false,
+ // the output will contain at most one element per device type with empty values
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index b38c332..5927f41 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -48,6 +48,9 @@ bool IsAllowedName(std::string_view name) {
+       switches::kFingerprintProxy,
+       switches::kFingerprintDohTemplate,
+       switches::kFingerprintDisableQuic,
++      // Aurora(0021): 媒体设备枚举伪装,只被浏览器进程消费。
++      switches::kFingerprintMediaVideoCount,
++      switches::kFingerprintMediaAudioCount,
+   };
+   for (const std::string_view allowed : kAllowed) {
+     if (name == allowed) {
+diff --git a/content/browser/renderer_host/media/media_devices_manager.cc b/content/browser/renderer_host/media/media_devices_manager.cc
+index a8b4096..837c54f 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.cc
++++ b/content/browser/renderer_host/media/media_devices_manager.cc
+@@ -1291,7 +1291,23 @@ void MediaDevicesManager::OnDevicesEnumeratedAndRanked(
+ 
+       translation[i].push_back(
+           TranslateMediaDeviceInfo(permission_states[i].has_browser_permission,
+-                                   salt_and_origin, device_info));
++                                   salt_and_origin, device_info,
++                                   static_cast<MediaDeviceType>(i)));
++    }
++
++    // Aurora(0021): 设备数量收敛(仅 video-input / audio-input)。
++    // 上限来自环境清单(--fingerprint-media-video-count/audio-count,经盐
++    // 随 salt_and_origin 传入);-1 表示沿用原生数量。只截断不填充,被截断
++    // 的设备不再出现在枚举结果里;有权限时真实设备仍可按 ID 打开,保证
++    // getUserMedia 自洽。
++    const int aurora_cap =
++        (i == static_cast<size_t>(MediaDeviceType::kMediaVideoInput))
++            ? salt_and_origin.aurora_video_device_cap()
++        : (i == static_cast<size_t>(MediaDeviceType::kMediaAudioInput))
++            ? salt_and_origin.aurora_audio_input_cap()
++            : -1;
++    if (aurora_cap >= 0 && aurora_cap < static_cast<int>(translation[i].size())) {
++      translation[i].resize(static_cast<size_t>(aurora_cap));
+     }
+   }
+ 
+@@ -1312,7 +1328,8 @@ void MediaDevicesManager::OnDevicesEnumeratedAndRanked(
+         if (authorized_devices->second.contains(enum_device)) {
+           translation[static_cast<size_t>(MediaDeviceType::kMediaAudioOutput)]
+               .push_back(TranslateMediaDeviceInfo(
+-                  /*has_permission=*/true, salt_and_origin, enum_device));
++                  /*has_permission=*/true, salt_and_origin, enum_device,
++                  MediaDeviceType::kMediaAudioOutput));
+         }
+       }
+     }
+diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
+index 2e388b9..2e44010 100644
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
+@@ -30,6 +30,17 @@
+ #include "components/language_detection/content/browser/content_language_detection_driver.h"
+ #include "components/language_detection/content/common/language_detection.mojom.h"
+ #include "components/language_detection/core/browser/language_detection_model_provider.h"
++// Aurora(0021): 媒体设备枚举伪装 —— 默认盐实现改由环境种子派生。
++#include <array>
++#include <vector>
++
++#include "base/containers/flat_map.h"
++#include "base/containers/span.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "components/ungoogled/ungoogled_switches.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
++#include "crypto/hmac.h"
+ #include "content/browser/ai/echo_ai_manager_impl.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/webauth/default_authenticator_request_client_delegate.h"
+@@ -1562,6 +1573,16 @@ void ContentBrowserClient::GetMediaDeviceIDSalt(
+     const net::SiteForCookies& site_for_cookies,
+     const blink::StorageKey& storage_key,
+     base::OnceCallback<void(bool, const std::string&)> callback) {
++  // Aurora(0021): 环境配置了媒体设备枚举伪装时,设备 ID 盐改由环境种子
++  // 派生并声明 persistent(原生默认值随 BrowserContext::UniqueId/会话变化,
++  // 不满足同环境重启一致)。否则保持原生行为。
++  const std::string aurora_salt =
++      AuroraMediaDeviceIDSaltForContext(rfh->GetBrowserContext());
++  if (!aurora_salt.empty()) {
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/true,
++                            aurora_salt);
++    return;
++  }
+   std::move(callback).Run(false, rfh->GetBrowserContext()->UniqueId());
+ }
+ 
+@@ -2035,6 +2056,68 @@ GetContentLanguageDetectionDriver() {
+       driver(CreateLanguageDetectionModelProvider());
+   return *driver.get();
+ }
++
++// Aurora(0021): 媒体设备枚举伪装。当环境清单里设置了
++// --fingerprint-media-video-count / --fingerprint-media-audio-count(且
++// --disable-spoofing 不含 "media")时,返回按环境种子派生的设备 ID 盐:
++//   "aurora:<HMAC-SHA256(seed,"aurora:v1:media-device-id-salt")>"
++//   [:v<video_cap>][:a<audio_cap>]
++// 该盐由 media_devices_util 的 GotSalt() 解析,deviceId/groupId 的 HMAC 与
++// getUserMedia 反向查找走同一条原生管线(天然自洽),数量上限随盐带给
++// IO 线程的 MediaDevicesManager。未配置/被 disable-spoofing 关闭时返回空串,
++// 走原生默认行为。必须在 UI 线程调用(ReadEnvSwitchesForPartition 自带缓存)。
++std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context) {
++  const base::FilePath path = context ? context->GetPath() : base::FilePath();
++  if (path.empty()) {
++    return std::string();
++  }
++  const std::vector<std::pair<std::string, std::string>> env_switches =
++      content::aurora::ReadEnvSwitchesForPartition(path);
++
++  std::string disable_spoofing;
++  std::string seed;
++  int video_cap = -1;
++  int audio_cap = -1;
++  bool has_media_switch = false;
++  for (const auto& [name, value] : env_switches) {
++    if (name == switches::kDisableSpoofing) {
++      disable_spoofing = value;
++    } else if (name == switches::kFingerprint) {
++      seed = value;
++    } else if (name == switches::kFingerprintMediaVideoCount) {
++      if (base::StringToInt(value, &video_cap) && video_cap >= 0 &&
++          video_cap <= 8) {
++        has_media_switch = true;
++      }
++    } else if (name == switches::kFingerprintMediaAudioCount) {
++      if (base::StringToInt(value, &audio_cap) && audio_cap >= 0 &&
++          audio_cap <= 8) {
++        has_media_switch = true;
++      }
++    }
++  }
++  if (!has_media_switch ||
++      disable_spoofing.find("media") != std::string::npos) {
++    return std::string();
++  }
++
++  // 种子缺失时用 Profile 路径代替(仍能保证同环境稳定)。
++  const std::string key = seed.empty() ? path.value() : seed;
++  crypto::hmac::HmacSigner signer(crypto::hash::kSha256,
++                                  base::as_byte_span(key));
++  signer.Update(base::as_byte_span(std::string_view(
++      "aurora:v1:media-device-id-salt")));
++  std::array<uint8_t, crypto::hash::kSha256Size> digest;
++  signer.Finish(digest);
++  std::string salt = "aurora:" + base::HexEncodeLower(digest);
++  if (video_cap >= 0) {
++    salt += ":v" + base::NumberToString(video_cap);
++  }
++  if (audio_cap >= 0) {
++    salt += ":a" + base::NumberToString(audio_cap);
++  }
++  return salt;
++}
+ }  // namespace
+ 
+ void ContentBrowserClient::BindLanguageDetectionDriver(
+-- 
+2.43.0
+

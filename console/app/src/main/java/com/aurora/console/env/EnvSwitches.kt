@@ -1,6 +1,7 @@
 package com.aurora.console.env
 
 import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.model.MediaSettings
 import com.aurora.console.model.NetworkSettings
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -9,7 +10,7 @@ import kotlin.math.roundToInt
  * 把一个 [FingerprintProfile] 渲染成内核读的 `aurora-env.switches`(逐行开关清单)。
  *
  * 契约(与内核补丁一一对应,改这里前先看 kernel/patches/README.md):
- *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 21 个开关 +
+ *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 23 个开关 +
  *    `--disable-spoofing`;清单里出现白名单外的名字会被内核直接丢弃(不报错)。
  *  - 格式:一行一个 `--name=value` 或无值的 `--flag`,UTF-8 无 BOM,`#` 开头为注释;
  *    值里不能有 `\r`/`\t`/换行(内核会跳过该行),这里先清洗掉。
@@ -76,6 +77,16 @@ object EnvSwitches {
             lines += "--fingerprint-disable-quic"
         }
 
+        // 媒体设备枚举伪装(0021):只被浏览器进程消费(设备 ID 盐随环境种子派生,
+        // deviceId/groupId 跨环境不可关联且 getUserMedia 自洽;授权标签确定性合成)。
+        // camera/microphone=none → 0(完全不暴露该类设备);virtual:*(M2 虚拟源)
+        // 在 M1 枚举层同样收敛到 deviceCount 上限。deviceCount 是"上限"语义:内核
+        // 只截断不填充,真实设备数少于上限时按真实数呈现。
+        val m = profile.media
+        val (videoCap, audioCap) = mediaCountsOf(m)
+        lines += "--fingerprint-media-video-count=$videoCap"
+        lines += "--fingerprint-media-audio-count=$audioCap"
+
         // 噪声总开关:三个上游 `--fingerprinting-*-noise` 名字仍写(白名单内、与上游语义一致),
         // 但 0011~0016 的实际启停是 `--fingerprint` + `--disable-spoofing=<面>` 控制的,
         // 所以"关掉某一面"必须靠 disable-spoofing,不能只靠不写 flag。
@@ -111,6 +122,28 @@ object EnvSwitches {
     const val FACE_GPU = "gpu"
     const val FACE_AUDIO = "audio"
     const val FACE_SENSORS = "sensors"
+    const val FACE_MEDIA = "media"
+
+    /** schema `media.camera` / `media.microphone` 各自允许的取值(0021)。 */
+    private val CAMERA_SOURCE_VALUES = setOf("none", "virtual:file", "virtual:pattern")
+    private val MICROPHONE_SOURCE_VALUES = setOf("none", "virtual:silence", "virtual:file")
+
+    /**
+     * `media` → 内核 `--fingerprint-media-video-count` / `--fingerprint-media-audio-count`
+     * (0021):camera/microphone 为 "none" 时对应类目收敛到 0;配置了虚拟源
+     * (virtual:*,M2 才真正实现采集注入)时枚举层收敛到 [MediaSettings.deviceCount]。
+     * deviceCount 同时是两类设备的上限(0..8)。返回 (videoCap, audioCap)。
+     */
+    fun mediaCountsOf(media: MediaSettings): Pair<Int, Int> {
+        require(media.deviceCount in 0..8) { "device_count 超出范围 0..8: ${media.deviceCount}" }
+        val camera = clean(media.camera).lowercase(Locale.ROOT)
+        val microphone = clean(media.microphone).lowercase(Locale.ROOT)
+        require(camera in CAMERA_SOURCE_VALUES) { "不支持的 camera 取值: ${media.camera}" }
+        require(microphone in MICROPHONE_SOURCE_VALUES) { "不支持的 microphone 取值: ${media.microphone}" }
+        val videoCap = if (camera == "none") 0 else media.deviceCount
+        val audioCap = if (microphone == "none") 0 else media.deviceCount
+        return videoCap to audioCap
+    }
 
     /**
      * 人格 class → 内核 `--fingerprint-form-factors` 取值(0018b):
