@@ -9,7 +9,7 @@ name: kernel-relay
 #   * 矩阵 max-parallel: 1 保证 stage 串行;仓库级 concurrency 保证同一基线只有一条链;
 #   * 产出 APK 后,后续 stage 在第一个 step 早停为成功。
 #
-# 并行分片(shards 2~8,冷启动想快时用):
+# 并行分片(shards 2~16,冷启动想快时用):
 #   * shard 矩阵 job 并行:按 build.ninja 的对象路径哈希把 obj/ 编译单元切成 K 份,
 #     每个 job 只编自己那份(主机工具链 clang_x64/ 由 ninja 按依赖按需拉取),
 #     各写各的 ccache 车道 Release `ccache-<rev>-s<i>`,主车道作只读种子;
@@ -59,7 +59,7 @@ on:
           - 'false'
           - 'true'
       shards:
-        description: '并行分片数(1=串行 stage 接力;2~8=对象级分片并行,由 build 段合并车道后链接)'
+        description: '并行分片数(1=串行 stage 接力;2~16=对象级分片并行,由 build 段合并车道后链接)'
         required: true
         default: '1'
         type: string
@@ -109,9 +109,11 @@ jobs:
           exit 0
 
   # --------------------------------------------------------------------- #
-  # 并行分片(shards 2~8):每个 job 只编自己那一份 .o,各写各的 ccache 车道
+  # 并行分片(shards 2~16):每个 job 只编自己那一份 .o,各写各的 ccache 车道
   #   车道 Release:ccache-<rev>-s<分片号>;主车道 ccache-<rev> 仅作只读种子
   #   切片来源:tools/shard_targets.py 解析 build.ninja(只切 obj/ 目标工具链对象)
+  #   并发上限:公开仓库 Free 计划标准 runner 20 并发(preflight 已先结束),16 片
+  #   留 4 个余量;每片重复的主机工具链成本见 docs/03 §4.7
   # --------------------------------------------------------------------- #
   shard:
     needs: preflight
@@ -121,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 
     steps:
       - name: Shard gate
@@ -133,8 +135,8 @@ jobs:
           case "$s$k" in
             *[!0-9]*) echo "::error::shards 必须是整数(得到 '$k')"; exit 1 ;;
           esac
-          if [ "$k" -lt 2 ] || [ "$k" -gt 8 ]; then
-            echo "::error::shards 取值需为 1 或 2~8(得到 $k)"; exit 1
+          if [ "$k" -lt 2 ] || [ "$k" -gt 16 ]; then
+            echo "::error::shards 取值需为 1 或 2~16(得到 $k)"; exit 1
           fi
           if [ "$s" -gt "$k" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
