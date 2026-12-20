@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 21 Dec 2026 03:40:00 +0800
+Subject: [PATCH] 0020: per-profile-network (每环境代理/DoH/QUIC 网络出口)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+目标:每个环境(StoragePartition)独立代理/DoH/QUIC 出口;出口 IP、DNS
+走向、QUIC 指纹按环境隔离,互不影响。
+
+- 新增三个浏览器进程专用开关(不进 0002 的 kSwitchNames 渲染透传):
+  --fingerprint-proxy=<scheme://host:port>(http/https/socks4/socks5/quic;
+  嵌入凭据不受 net::ProxyConfig 支持,代理认证记为缺口)
+  --fingerprint-doh-template=<https://...>(空格分隔可多条)
+  --fingerprint-disable-quic
+  三个名字加入 aurora_env_switches.cc 的环境清单白名单。
+- services/network/public/mojom/network_context.mojom 给
+  NetworkContextParams 新增 aurora_disable_quic 与
+  aurora_dns_config_overrides(DnsConfigOverrides 复用既有 typemap)。
+- content/browser/storage_partition_impl.cc InitNetworkContext():
+  在 CreateNetworkContextInNetworkService 之前读该 Profile 向上找到的
+  aurora-env.switches(复用 0003/0004b 的 ReadEnvSwitchesForPartition 与
+  mtime 缓存),ApplyAuroraNetworkSwitches 把三个开关写进 context_params;
+  代理走 net::ProxyConfigWithAnnotation(带 aurora_env_proxy 流量注释)。
+- services/network/network_context.cc MakeURLRequestContext():
+  ① aurora_dns_config_overrides 非空时安装独立 standalone resolver
+  (enable_caching/enable_stale=true,secure mode + DoH 模板;不再挂
+  network service 级 manager/factory,绕开 builder 的互斥 DCHECK),
+  DNS 不回落宿主明文;② aurora_disable_quic 置
+  session_params.enable_quic=false(在命令行解析之后,环境覆盖优先)。
+- 设置代理时 Chromium 原生即禁用 QUIC;--fingerprint-disable-quic 用于
+  不走代理也要关 HTTP3 指纹的场景。
+- DoH 探测沿用 NetworkContext 原生 ActivateDohProbes,不新增可探测域。
+
+验收:两环境并行访问 IP 检测页出口不同;DNS 查询走配置的 DoH;两环境
+重启后各自行为一致(本补丁不涉及渲染进程,回归页不受影响)。
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index ad3f52e..f5c9e61 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -105,6 +105,11 @@ const char kFingerprintFormFactors[] = "fingerprint-form-factors";
+ // Specify the WebRTC IP handling policy override
+ const char kFingerprintWebrtcPolicy[] = "fingerprint-webrtc-policy";
+ 
++// Aurora(0020): per-profile network egress (browser-process only).
++const char kFingerprintProxy[] = "fingerprint-proxy";
++const char kFingerprintDohTemplate[] = "fingerprint-doh-template";
++const char kFingerprintDisableQuic[] = "fingerprint-disable-quic";
++
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 399d6f0..0f94c55 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -51,6 +51,21 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFormFactors[];
+ //   default | default_public_interface_only | disable_non_proxied_udp | relay
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebrtcPolicy[];
+ 
++// Aurora(0020): per-profile network egress. These three switches are only
++// consumed by the browser process (StoragePartitionImpl::InitNetworkContext);
++// they are not forwarded to renderer processes.
++// Proxy for this environment: "scheme://host:port" (scheme http|https|socks4|
++// socks5|quic; embedded credentials are not supported by net::ProxyConfig).
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintProxy[];
++
++// DNS-over-HTTPS URI template for this environment, e.g.
++// "https://dns.example/dns-query{?dns}". Setting it switches this
++// environment's resolver to secure-DNS mode (no plaintext fallback).
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDohTemplate[];
++
++// Disable QUIC/HTTP3 for this environment.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDisableQuic[];
++
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index e80b838..b38c332 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -22,7 +22,8 @@
+ namespace content::aurora {
+ namespace {
+ 
+-// 与 0002 推进 kSwitchNames 的 18 个名字一致;唯一可被环境清单写入的集合。
++// 唯一可被环境清单写入的集合(0001~0019 的 18 个与 0002 推进 kSwitchNames 的
++// 集合一致;0020 新增的三个网络开关只给浏览器进程用,不进 kSwitchNames)。
+ bool IsAllowedName(std::string_view name) {
+   static const std::string_view kAllowed[] = {
+       switches::kFingerprint,
+@@ -43,6 +44,10 @@ bool IsAllowedName(std::string_view name) {
+       switches::kFingerprintingCanvasMeasureTextNoise,
+       switches::kFingerprintingClientRectsNoise,
+       switches::kDisableSpoofing,
++      // Aurora(0020): 每环境网络出口,只被浏览器进程消费。
++      switches::kFingerprintProxy,
++      switches::kFingerprintDohTemplate,
++      switches::kFingerprintDisableQuic,
+   };
+   for (const std::string_view allowed : kAllowed) {
+     if (name == allowed) {
+
+diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
+index 03919c2..ff43375 100644
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -641,6 +641,16 @@ struct NetworkContextParams {
+   // embedder hook, not actually required by Chrome.
+   mojo_base.mojom.TimeDelta? quic_ping_timeout;
+ 
++  // Aurora(0020): per-environment network switches, applied by
++  // StoragePartitionImpl::InitNetworkContext from aurora-env.switches.
++  // Disables QUIC/HTTP3 for this environment.
++  bool aurora_disable_quic = false;
++
++  // Overrides the DNS configuration for this environment (typically a DoH
++  // URI template plus secure mode, so DNS never falls back to the host
++  // resolver). Null = use the network service-wide resolver.
++  DnsConfigOverrides? aurora_dns_config_overrides;
++
+   // If true, the HTTP cache will be encrypted on disk.
+   bool enable_encrypted_http_cache = false;
+ 
+
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 1bed12c..3159c79 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -100,6 +100,7 @@
+ #include "net/dns/context_host_resolver.h"
+ #include "net/dns/host_cache.h"
+ #include "net/dns/mapped_host_resolver.h"
++#include "net/dns/public/dns_config_overrides.h"
+ #include "net/extras/sqlite/cookie_crypto_delegate.h"
+ #include "net/extras/sqlite/sqlite_persistent_cookie_store.h"
+ #include "net/http/http_auth.h"
+@@ -3537,10 +3538,26 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+   if (network_service_) {
+     net_log = network_service_->net_log();
+     builder.set_net_log(net_log);
+-    builder.set_host_resolver_manager(
+-        network_service_->host_resolver_manager());
+-    builder.set_host_resolver_factory(
+-        network_service_->host_resolver_factory());
++    // Aurora(0020): a per-environment DoH override installs its own
++    // standalone resolver, which owns its manager and therefore must not
++    // also be wired to the network service-wide one (the builder DCHECKs
++    // against using both entry points).
++    if (params_->aurora_dns_config_overrides &&
++        *params_->aurora_dns_config_overrides != net::DnsConfigOverrides()) {
++      net::HostResolver::ManagerOptions options;
++      options.insecure_dns_mode = net::InsecureDnsMode::kEnabledBuiltIn;
++      options.dns_config_overrides = *params_->aurora_dns_config_overrides;
++      builder.set_host_resolver(
++          network_service_->host_resolver_factory()->CreateStandaloneResolver(
++              net_log, std::move(options),
++              /*host_mapping_rules=*/"", /*enable_caching=*/true,
++              /*enable_stale=*/true));
++    } else {
++      builder.set_host_resolver_manager(
++          network_service_->host_resolver_manager());
++      builder.set_host_resolver_factory(
++          network_service_->host_resolver_factory());
++    }
+     builder.SetHttpAuthHandlerFactory(
+         network_service_->CreateHttpAuthHandlerFactory(this));
+     builder.set_network_quality_estimator(
+@@ -3805,6 +3822,12 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+       *base::CommandLine::ForCurrentProcess(), is_quic_force_disabled,
+       &session_params, quic_context->params());
+ 
++  // Aurora(0020): per-environment QUIC off switch (applied after the command
++  // line so the environment override wins).
++  if (params_->aurora_disable_quic) {
++    session_params.enable_quic = false;
++  }
++
+   session_params.key_auth_cache_server_entries_by_network_anonymization_key =
+       params_->split_auth_cache_by_network_anonymization_key;
+ 
+
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index 97a37ac..6051b10 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -45,6 +45,7 @@
+ #include "components/services/storage/privileged/cpp/bucket_client_info.h"
+ #include "components/services/storage/privileged/mojom/indexed_db_control.mojom.h"
+ #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/services/storage/public/cpp/constants.h"
+ #include "components/services/storage/public/cpp/filesystem/filesystem_impl.h"
+ #include "components/services/storage/public/mojom/filesystem/directory.mojom.h"
+@@ -54,6 +55,7 @@
+ #include "content/browser/background_fetch/background_fetch_context.h"
+ #include "content/browser/blob_storage/blob_registry_wrapper.h"
+ #include "content/browser/blob_storage/chrome_blob_storage_context.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/browser/bluetooth/bluetooth_allowed_devices_map.h"
+ #include "content/browser/broadcast_channel/broadcast_channel_service.h"
+ #include "content/browser/browsing_data/clear_site_data_handler.h"
+@@ -141,7 +143,11 @@
+ #include "net/cookies/cookie_setting_override.h"
+ #include "net/disk_cache/backend_experiment.h"
+ #include "net/disk_cache/buildflags.h"
++#include "net/dns/public/dns_config_overrides.h"
++#include "net/dns/public/dns_over_https_config.h"
+ #include "net/ssl/client_cert_store.h"
++#include "net/proxy_resolution/proxy_config.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom.h"
+ #include "services/network/public/cpp/constants.h"
+ #include "services/network/public/cpp/cors/origin_access_list.h"
+@@ -1031,6 +1037,63 @@ LocalNetworkAccessResolution ResolveLocalNetworkAccess(
+   return {LocalNetworkAccessDecision::kBlock};
+ }
+ 
++// ---------------------------------------------------------------------------
++// Aurora(0020): 每环境网络出口。
++//
++// Console/Core 写入的 aurora-env.switches 里带三个网络开关(只被浏览器进程
++// 消费,不透传给渲染进程):
++//   --fingerprint-proxy=<scheme://host:port>   本环境的代理出口
++//   --fingerprint-doh-template=<https://...>   本环境的 DoH 模板;设置后本环境
++//                                              的解析器切到 SecureDnsMode::kSecure,
++//                                              不回落宿主明文 DNS
++//   --fingerprint-disable-quic                 关本环境的 QUIC/HTTP3
++// 值非法时保持原生行为不变(不设参数,与未提供开关一致)。
++constexpr net::NetworkTrafficAnnotationTag kAuroraEnvProxyAnnotation =
++    net::DefineNetworkTrafficAnnotation(
++        "aurora_env_proxy",
++        R"(semantics {
++  sender: "Aurora Browser"
++  description: "Requests sent through the proxy configured by the Aurora environment."
++  data: "HTTP requests made by this environment."
++  destination: OTHER
++  destination_other: "The proxy server configured by the Aurora environment."
++})");
++
++void ApplyAuroraNetworkSwitches(
++    const std::vector<std::pair<std::string, std::string>>& env_switches,
++    network::mojom::NetworkContextParams* params) {
++  for (const auto& [name, value] : env_switches) {
++    if (name == switches::kFingerprintProxy) {
++      // 与 --proxy-server 同一条解析路径;不支持嵌入凭据(net::ProxyConfig
++      // 没有凭据字段,代理认证记为缺口,见 kernel/patches/README.md)。
++      net::ProxyConfig config;
++      config.proxy_rules().ParseFromString(value);
++      if (!config.proxy_rules().empty()) {
++        params->initial_proxy_config =
++            net::ProxyConfigWithAnnotation(config, kAuroraEnvProxyAnnotation);
++      }
++      continue;
++    }
++    if (name == switches::kFingerprintDohTemplate) {
++      // FromString 接受空格分隔的多条模板;空串/含非法模板返回 nullopt。
++      auto doh_config = net::DnsOverHttpsConfig::FromString(value);
++      if (!doh_config) {
++        continue;
++      }
++      net::DnsConfigOverrides overrides;
++      overrides.dns_over_https_config = std::move(*doh_config);
++      overrides.secure_dns_mode = net::SecureDnsMode::kSecure;
++      overrides.allow_dns_over_https_upgrade = false;
++      params->aurora_dns_config_overrides = std::move(overrides);
++      continue;
++    }
++    if (name == switches::kFingerprintDisableQuic) {
++      params->aurora_disable_quic = true;
++      continue;
++    }
++  }
++}
++
+ }  // namespace
+ 
+ // Static.
+@@ -3810,6 +3873,14 @@ void StoragePartitionImpl::InitNetworkContext() {
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ #endif  // BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
+ 
++  // Aurora(0020): 每环境网络出口 —— 从该 Profile 向上找到的 aurora-env.switches
++  // 读取代理/DoH/QUIC 开关并应用到本次 NetworkContext 的参数上。
++  const std::vector<std::pair<std::string, std::string>> aurora_env_switches =
++      aurora::ReadEnvSwitchesForPartition(browser_context_->GetPath());
++  if (!aurora_env_switches.empty()) {
++    ApplyAuroraNetworkSwitches(aurora_env_switches, &context_params);
++  }
++
+   network_context_owner_->network_context.reset();
+   CreateNetworkContextInNetworkService(
+       network_context_owner_->network_context.BindNewPipeAndPassReceiver(),

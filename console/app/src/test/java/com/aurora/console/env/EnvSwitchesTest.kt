@@ -1,11 +1,13 @@
 package com.aurora.console.env
 
 import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.model.NetworkSettings
 import com.aurora.console.model.NoiseSettings
 import com.aurora.console.ui.TemplateKind
 import com.aurora.console.ui.templateProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +43,10 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-hardware-concurrency=9" in lines)
         assertTrue("--timezone=Asia/Singapore" in lines)
         assertTrue("--fingerprint-webrtc-policy=disable_non_proxied_udp" in lines)
+        // 0020 网络出口:模板默认 socks5 代理 + DoH + QUIC 关闭
+        assertTrue("--fingerprint-proxy=socks5://proxy-sg-01.example.net:1080" in lines)
+        assertTrue("--fingerprint-doh-template=https://dns.example.net/dns-query" in lines)
+        assertTrue("--fingerprint-disable-quic" in lines)
         assertTrue("--fingerprinting-canvas-image-data-noise" in lines)
         assertTrue("--fingerprinting-canvas-measuretext-noise" in lines)
         // 默认全开:不写 disable-spoofing
@@ -146,6 +152,60 @@ class EnvSwitchesTest {
         assertEquals("tablet", EnvSwitches.formFactorsOf("android_tablet"))
         assertEquals("desktop", EnvSwitches.formFactorsOf("desktop_emulated"))
         assertThrows(IllegalArgumentException::class.java) { EnvSwitches.formFactorsOf("watch") }
+    }
+
+    @Test
+    fun perProfileNetworkSwitches() {
+        // 0020:代理组装成 scheme://host:port
+        assertEquals(
+            "http://proxy.example.net:8080",
+            EnvSwitches.proxyOf(NetworkSettings("http", "proxy.example.net", 8080)),
+        )
+        assertEquals(
+            "socks5://10.0.0.1:1080",
+            EnvSwitches.proxyOf(NetworkSettings("socks5", "10.0.0.1", 1080)),
+        )
+        // IPv6 字面量加方括号
+        assertEquals(
+            "socks5://[2001:db8::1]:1080",
+            EnvSwitches.proxyOf(NetworkSettings("socks5", "2001:db8::1", 1080)),
+        )
+        // 空 type = 直连,不出代理开关
+        assertNull(EnvSwitches.proxyOf(NetworkSettings("", "proxy.example.net", 8080)))
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.proxyOf(NetworkSettings("socks4", "p", 1080))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.proxyOf(NetworkSettings("http", "", 8080))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.proxyOf(NetworkSettings("http", "p", 0))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.proxyOf(NetworkSettings("http", "p", 70000))
+        }
+
+        // 直连的 Profile 不渲染 --fingerprint-proxy
+        val direct = phone().copy(network = phone().network.copy(proxyType = ""))
+        assertTrue(switchLines(EnvSwitches.render(direct, seed)).none { it.startsWith("--fingerprint-proxy") })
+
+        // DoH 模板:https:// 开头、无空白;null/空串不出开关
+        assertEquals("https://dns.example/dns-query", EnvSwitches.dohTemplateOf("https://dns.example/dns-query"))
+        assertNull(EnvSwitches.dohTemplateOf(null))
+        assertNull(EnvSwitches.dohTemplateOf(""))
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.dohTemplateOf("http://dns.example/dns-query")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.dohTemplateOf("https://a.example/x https://b.example/y")
+        }
+        // 非 https 模板不渲染开关
+        val noDoh = phone().copy(network = phone().network.copy(doh = null))
+        assertTrue(switchLines(EnvSwitches.render(noDoh, seed)).none { it.startsWith("--fingerprint-doh-template") })
+
+        // quic=true 时不写禁用开关
+        val quicOn = phone().copy(network = phone().network.copy(quic = true))
+        assertTrue(switchLines(EnvSwitches.render(quicOn, seed)).none { it == "--fingerprint-disable-quic" })
     }
 
     @Test

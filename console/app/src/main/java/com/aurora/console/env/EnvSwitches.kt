@@ -1,6 +1,7 @@
 package com.aurora.console.env
 
 import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.model.NetworkSettings
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -8,7 +9,7 @@ import kotlin.math.roundToInt
  * 把一个 [FingerprintProfile] 渲染成内核读的 `aurora-env.switches`(逐行开关清单)。
  *
  * 契约(与内核补丁一一对应,改这里前先看 kernel/patches/README.md):
- *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 18 个开关 +
+ *  - 只允许 `content/browser/renderer_host/aurora_env_switches.cc` 白名单里的 21 个开关 +
  *    `--disable-spoofing`;清单里出现白名单外的名字会被内核直接丢弃(不报错)。
  *  - 格式:一行一个 `--name=value` 或无值的 `--flag`,UTF-8 无 BOM,`#` 开头为注释;
  *    值里不能有 `\r`/`\t`/换行(内核会跳过该行),这里先清洗掉。
@@ -65,6 +66,15 @@ object EnvSwitches {
         }
         // WebRTC 出口策略(0019):与 schema network.webrtc_policy 对齐,另支持 relay。
         lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
+
+        // 每环境网络出口(0020):代理 / DoH / QUIC,三个开关只被浏览器进程消费。
+        proxyOf(profile.network)?.let { lines += "--fingerprint-proxy=$it" }
+        dohTemplateOf(profile.network.doh)?.let { lines += "--fingerprint-doh-template=$it" }
+        if (!profile.network.quic) {
+            // schema 默认 quic=false(指纹安全):HTTP3 的 SETTINGS/帧序与 UA 版本绑定,
+            // 不用代理时也要随种子稳定,所以默认下发禁用开关。
+            lines += "--fingerprint-disable-quic"
+        }
 
         // 噪声总开关:三个上游 `--fingerprinting-*-noise` 名字仍写(白名单内、与上游语义一致),
         // 但 0011~0016 的实际启停是 `--fingerprint` + `--disable-spoofing=<面>` 控制的,
@@ -128,6 +138,39 @@ object EnvSwitches {
             "default", "default_public_interface_only", "disable_non_proxied_udp", "relay" -> v
             else -> throw IllegalArgumentException("不支持的 WebRTC 策略: $raw")
         }
+    }
+
+    /**
+     * `network.proxy` → 内核 `--fingerprint-proxy`(0020):把 schema 的
+     * `{type: http|https|socks5, host, port}` 组装成 `scheme://host:port`。
+     * proxyType 空串表示"不出代理"(直连),返回 null;host/port/type 非法抛异常。
+     * 注意:代理认证(auth_ref)在内核 v1 尚未支持,只存储不生效(见 patches README 缺口表)。
+     */
+    fun proxyOf(network: NetworkSettings): String? {
+        val type = clean(network.proxyType).lowercase(Locale.ROOT)
+        if (type.isEmpty()) return null
+        require(type == "http" || type == "https" || type == "socks5") {
+            "不支持的代理类型: ${network.proxyType}"
+        }
+        val host = clean(network.proxyHost)
+        require(host.isNotEmpty()) { "代理 host 不能为空" }
+        require(network.proxyPort in 1..65535) { "代理端口非法: ${network.proxyPort}" }
+        // IPv6 字面量(含 ':')按 net 的 URI 习惯加方括号。
+        val hostPart = if (host.contains(':')) "[$host]" else host
+        return "$type://$hostPart:${network.proxyPort}"
+    }
+
+    /**
+     * `network.doh` → 内核 `--fingerprint-doh-template`(0020):必须是 https:// 开头的
+     * DoH URI 模板(可空格分隔多条);空串/null 返回 null。内核侧
+     * DnsOverHttpsConfig::FromString 会再做严格校验,非法值不生效。
+     */
+    fun dohTemplateOf(raw: String?): String? {
+        val v = clean(raw ?: "")
+        if (v.isEmpty()) return null
+        require(v.startsWith("https://")) { "DoH 模板必须以 https:// 开头: $v" }
+        require(!v.contains(' ')) { "DoH 模板不能含空白: $v" }
+        return v
     }
 
     /** 人格 OS 名 → 内核 `--fingerprint-platform` 取值(0004 只认这四个)。 */
