@@ -1,0 +1,51 @@
+{
+  "_comment": "device-regress.mjs 的场景定义。每个场景是一组传给 content_shell_apk 的 commandLineArgs(顺序即 --esa 的顺序,值里不能有逗号)。开关含义见 kernel/patches/README.md 与 console/app 的 EnvSwitches.kt。target 换成 chrome_public_apk 时改 package/activity 即可。",
+  "package": "org.chromium.content_shell_apk",
+  "activity": "org.chromium.content_shell_apk/.ContentShellActivity",
+  "scenarios": [
+    {
+      "name": "A-pixel8-android15",
+      "note": "环境 A:Pixel 8 Pro / Android 15 / 新加坡时区",
+      "switches": [
+        "--fingerprint=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "--fingerprint-platform=android",
+        "--fingerprint-platform-version=15.0.0",
+        "--fingerprint-brand=chrome",
+        "--fingerprint-brand-version=162.0.8228.0",
+        "--fingerprint-device-model=Pixel 8 Pro",
+        "--fingerprint-form-factors=mobile",
+        "--fingerprint-screen-width=448",
+        "--fingerprint-screen-height=997",
+        "--fingerprint-device-scale-factor=3",
+        "--fingerprint-hardware-concurrency=9",
+        "--fingerprint-webrtc-policy=disable_non_proxied_udp",
+        "--timezone=Asia/Singapore",
+        "--fingerprinting-canvas-image-data-noise",
+        "--fingerprinting-canvas-measuretext-noise",
+        "--fingerprinting-client-rects-noise"
+      ]
+    },
+    {
+      "name": "B-pixel9-android14",
+      "note": "环境 B:Pixel 9 / Android 14 / 东京时区,全部开关与 A 不同",
+      "switches": [
+        "--fingerprint=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "--fingerprint-platform=android",
+        "--fingerprint-platform-version=14.0.0",
+        "--fingerprint-brand=chrome",
+        "--fingerprint-brand-version=162.0.8228.0",
+        "--fingerprint-device-model=Pixel 9",
+        "--fingerprint-form-factors=tablet",
+        "--fingerprint-screen-width=800",
+        "--fingerprint-screen-height=1266",
+        "--fingerprint-device-scale-factor=2",
+        "--fingerprint-hardware-concurrency=8",
+        "--fingerprint-webrtc-policy=relay",
+        "--timezone=Asia/Tokyo",
+        "--fingerprinting-canvas-image-data-noise",
+        "--fingerprinting-canvas-measuretext-noise",
+        "--fingerprinting-client-rects-noise"
+      ]
+    }
+  ]
+}

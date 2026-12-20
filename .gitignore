@@ -48,6 +48,9 @@ console/local.properties
 .idea/
 .vscode/
 
+# ---- 回归产物(设备采集 JSON / 截图,含测试种子) ----
+tools/regression/device-out/
+
 # ---- 系统与编辑器 ----
 .DS_Store
 Thumbs.db

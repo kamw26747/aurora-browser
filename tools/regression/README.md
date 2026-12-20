@@ -75,3 +75,59 @@ adb shell am start -n org.chromium.content_shell_apk/.ContentShellActivity \
 5. 用 `tools/patches_check.py` 之外再看两件事:
    - `hygiene` 段:关键方法 `toString` 仍是 `[native code]`,`fakeShadowRoot` 不存在;
    - `webrtc` 段:`rawLocalIps` 为空(或仅 mDNS),不出现 `192.168.*` / `10.*`。
+
+## 自动回归(一条命令)
+
+`device-regress.mjs` 把上面的手动步骤自动化(无 npm 依赖,Node ≥ 22):
+
+1. 起本地静态服务 + `adb reverse`,让设备访问 `aurora-report.html?auto=1`;
+2. 每个场景 `am force-stop` 后带 `--esa commandLineArgs` 冷启动
+   (`--remote-debugging-port` 由工具自动追加,不需要写进场景);
+3. 经 DevTools 协议等 `#out` 出结果(不依赖手动点/复制),存原始 JSON 与截图;
+4. 同一场景跨冷启动比 `overall_hash`(失败会指出哪些段不稳定),不同场景比 `overall_hash`
+   与段级差异。
+
+```bash
+# 已连好设备后的常规回归(可选 --apk 先安装)
+node tools/regression/device-regress.mjs --serial 127.0.0.1:5555 \
+  --apk dist/aurora-core-arm64.apk --out tools/regression/device-out
+
+# 只跑一个场景 / 只跑一次 / 换目标包(M2 的 chrome_public_apk)
+node tools/regression/device-regress.mjs --only A-pixel8-android15 --repeat 1
+node tools/regression/device-regress.mjs \
+  --package com.android.chrome --activity com.google.android.apps.chrome.Main
+```
+
+- 场景定义在 `scenarios.json`(A:Pixel 8 Pro/Android 15/新加坡;B:Pixel 9/Android 14/东京)。
+  每个开关值里**不能有逗号**(`--esa` 是逗号分隔的 `String[]`);改了机型/种子/屏幕请成对
+  更新两组,否则跨场景对比可能只有 `env` 一段不同。
+- 输出在 `device-out/`:每次的原始 JSON、截图、汇总 `summary.json`(`device-out/` 已被
+  `.gitignore` 忽略,里面含测试种子)。
+- 退出码:0 全部通过;1 判定不通过(不稳定或跨场景 `overall_hash` 相同);2 环境/参数错误。
+- 启动 10s 后连续查不到目标进程会直接抓 logcat 崩溃行报错(如 ABI 不匹配的
+  `UnsatisfiedLinkError`),不用等满 `--timeout`。
+- `device-regress.mjs --help` 查看全部选项。
+
+### 在沙箱里起一台安卓(ReDroid,无需 KVM)
+
+沙箱没有 `/dev/kvm`,官方模拟器起不来;用容器化的 ReDroid(Android 14,x86_64 宿主 +
+`libndk_translation` 转译 arm64,SwiftShader 软件渲染):
+
+```bash
+docker run -d --rm --privileged --name redroid -p 5555:5555 \
+  -v /root/redroid-data:/data redroid/redroid:14.0.0-latest \
+  androidboot.redroid_width=720 androidboot.redroid_height=1280 \
+  androidboot.redroid_dpi=320 androidboot.redroid_fps=30 \
+  androidboot.redroid_gpu_mode=guest androidboot.use_memfd=1
+adb connect 127.0.0.1:5555
+adb install -r dist/aurora-core-arm64.apk
+```
+
+- `14.0.0_64only-latest` 的 `abilist` 是 `x86_64,arm64-v8a`(装不了 32 位 APK);
+  `14.0.0-latest` 带 `armeabi-v7a`。arm64 APK 两个镜像都能跑(走
+  `ndk_translation(aarch64)`;Kiwi 137 arm64 的 Chromium 实测能冷启动)。
+- 图形是 guest 软件渲染(720×1280@320 约 30fps),Chromium 冷启动比真机慢;WebGL 的
+  `UNMASKED_RENDERER` 等读数是 SwiftShader 的值,与真机不可比。**可复现性判定**(同环境
+  两次冷启动一致、不同环境不同)与补丁行为验证有效。
+- 首次启动后建议关掉系统动画(减少软件渲染开销):
+  `adb shell settings put global window_animation_scale 0`(另两个 `*_animation_scale` 同理)。
