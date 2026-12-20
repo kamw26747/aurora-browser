@@ -1,0 +1,162 @@
+From a5c5d6c9f0ccf26b29659293e48cdc720e77a938 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:24:42 +0800
+Subject: [PATCH] 0005: per-env timezone (--timezone, port of
+ fingerprint-chromium 018)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: third_party/blink/renderer/core/timezone/timezone_controller.cc
+开关:   --timezone=<IANA id>(0001 的 kFingerprintTimezone;0002 已加入
+        kSwitchNames;0003 白名单已含,由 aurora-env.switches 注入到该环境
+        专属渲染进程的命令行)
+
+来源(BSD-3-Clause,见 THIRD_PARTY.md):
+  fingerprint-chromium 148.0.7778.215 patches/extra/fingerprint/018-timezone.patch
+162 基线无冲突,但只保留了它的语义,实现改为更保守的三处:
+
+1. GetCurrentTimezoneId(): 开关存在且为合法 IANA id 时返回开关值 —— 这样
+   构造函数里的 host_timezone_id_ 落成环境时区,SetTimeZoneOverride /
+   ClearTimeZoneOverride 的比较与还原都围绕这个值进行(语义原样保留)。
+   ICU 对未知 id 返回 getUnknown() 对象而非 nullptr,这里用探针判合法性;
+   非法值直接当未设置(静默回退到宿主时区 + VLOG),不会把脏值写进
+   host_timezone_id_。
+
+2. Init()(由 CoreInitializer::Initialize() 调用,页面尚未创建)里
+   SetIcuTimeZoneAndNotifyV8(开关值): adoptDefault 换掉 ICU 默认时区,
+   并让 V8 DateCache / Worker 线程跟着刷新。放在 Init 而不是上游的构造函数:
+   ① 此刻调度器已就绪(SetIcuTimeZoneAndNotifyV8 的主线程分支要遍历
+   MainThreadScheduler 的 isolate);② 页面还没跑 JS,不存在拿着旧时区的
+   DateCache。理论上 Scheduler() 仍为空时只 adoptDefault 兜底。
+
+3. OnTimeZoneChange(): 开关存在时直接忽略宿主下发 —— 真机改时区 / 飞行模式
+   切换会让浏览器重新下发系统时区,上游的做法是每次都再覆盖回开关值并通知
+   V8,页面会平白收到 timezonechange 事件;这里整条通知丢弃,时区保持不动。
+
+未沿用上游的一处: 它在 SetIcuTimeZoneAndNotifyV8 内部用开关值替换入参,
+那会把 DevTools 等显式 SetTimeZoneOverride 的时区也改成环境时区,override
+语义被破坏。
+
+覆盖范围: 同一渲染进程内所有 JS 上下文(Date / Intl.DateTimeFormat /
+Worker)共享 ICU 默认时区;环境按 StoragePartition 隔离,渲染进程不跨环境
+共享,所以不会串。navigator.timezone 无此 API,页面读的是
+Intl.DateTimeFormat().resolvedOptions().timeZone 与 Date 的 getTimezoneOffset /
+toString,均走 ICU 默认。
+
+未做(记在 patches/README.md 已知缺口): 时钟偏移/时间加速(只改时区,不改
+UTC 时间);WebRTC 相关时间戳;browser 进程侧时区(不影响页面 JS,只在
+DevTools 协议与部分日志可见)。
+
+验证: 逻辑上走 ICU 的 adoptDefault 路径,无法在无 ICU 环境 mock;靠
+patches_check 顺序重放 + 下一轮真实编译。
+---
+ .../core/timezone/timezone_controller.cc      | 70 +++++++++++++++++++
+ 1 file changed, 70 insertions(+)
+
+diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+index 99c9a68..02f6252 100644
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -7,6 +7,7 @@
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/no_destructor.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -63,7 +64,49 @@ String GetTimezoneId(const icu::TimeZone& timezone) {
+   return String(unicode::ToSpan(unicode_timezone_id));
+ }
+ 
++// ---- Aurora(0005): per-env 时区 -----------------------------------------
++// 开关 --timezone=<IANA id>(名字沿用上游 fingerprint-chromium 018;值由 0003
++// 的 aurora-env.switches 写进该环境专属渲染进程的命令行)。
++//
++// 与上游 018 的差别(为什么没照抄):
++//   * 上游在 GetCurrentTimezoneId / 构造函数 / SetIcuTimeZoneAndNotifyV8 三处
++//     都把开关值硬塞进去,连 DevTools 等显式 SetTimeZoneOverride 的入参也会被
++//     替换掉,override 语义被破坏;
++//   * 上游每次 OnTimeZoneChange(宿主下发真机时区,改系统时区/飞行模式都会触发)
++//     都再覆盖一遍并通知 V8,页面会收到多余的 timezonechange 事件。
++// 这里只做两件事:① Init() 里装一次 ICU 默认时区;② 忽略宿主后续下发的时区。
++// host_timezone_id_ 也取开关值(GetCurrentTimezoneId 返回它),所以
++// SetTimeZoneOverride / ClearTimeZoneOverride 的语义原样保留:显式 override
++// 清掉后回到的“宿主时区”就是这个环境时区。
++String GetFingerprintTimezoneId() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprintTimezone)) {
++    return String();
++  }
++  const std::string value =
++      command_line->GetSwitchValueASCII(switches::kFingerprintTimezone);
++  if (value.empty()) {
++    return String();
++  }
++  // ICU 对未知 id 返回 getUnknown() 对象而不是空指针:造一个探针判合法性,
++  // 非法时当未设置(ICU 默认时区保持宿主值),免得脏值进 host_timezone_id_。
++  std::unique_ptr<icu::TimeZone> probe(icu::TimeZone::createTimeZone(
++      icu::UnicodeString(value.data(), -1, US_INV)));
++  if (!probe || *probe == icu::TimeZone::getUnknown()) {
++    VLOG(1) << "Aurora: ignoring invalid --timezone=" << value;
++    return String();
++  }
++  return String::FromUtf8(value);
++}
++
+ String GetCurrentTimezoneId() {
++  // Aurora: 环境指定了时区时,把它当作这个渲染进程的“宿主时区”(构造时
++  // host_timezone_id_ 就落成它,说明见 GetFingerprintTimezoneId 上方注释)。
++  const String fingerprint_timezone = GetFingerprintTimezoneId();
++  if (!fingerprint_timezone.empty()) {
++    return fingerprint_timezone;
++  }
+   std::unique_ptr<icu::TimeZone> timezone(icu::TimeZone::createDefault());
+   CHECK(timezone);
+   return GetTimezoneId(*timezone.get());
+@@ -118,6 +161,27 @@ void TimeZoneController::Init() {
+   Platform::Current()->GetBrowserInterfaceBroker()->GetInterface(
+       monitor.BindNewPipeAndPassReceiver());
+   monitor->AddClient(instance().receiver_.BindNewPipeAndPassRemote());
++
++  // Aurora: per-env 时区。放在 Init(页面还没创建)而不是构造函数:一是此时
++  // 调度器已就绪,SetIcuTimeZoneAndNotifyV8 才能安全遍历 isolate / worker;
++  // 二是页面还没跑 JS,不会有谁拿着旧时区的 DateCache。
++  const String fingerprint_timezone = GetFingerprintTimezoneId();
++  if (!fingerprint_timezone.empty()) {
++    if (Thread::MainThread()->Scheduler()) {
++      if (!SetIcuTimeZoneAndNotifyV8(fingerprint_timezone)) {
++        VLOG(1) << "Aurora: failed to apply --timezone="
++                << fingerprint_timezone.Utf8();
++      }
++    } else {
++      // 理论上走不到(Init 时调度器已建),留个兜底:只换 ICU 默认时区,
++      // 此时 V8 isolate 与页面都还没建,不需要通知。
++      std::unique_ptr<icu::TimeZone> timezone(icu::TimeZone::createTimeZone(
++          icu::UnicodeString(fingerprint_timezone.Ascii().data(), -1, US_INV)));
++      if (timezone && *timezone != icu::TimeZone::getUnknown()) {
++        icu::TimeZone::adoptDefault(timezone.release());
++      }
++    }
++  }
+ }
+ 
+ // static
+@@ -254,6 +318,12 @@ void TimeZoneController::OnTimeZoneChange(const String& timezone_id) {
+ 
+   base::AutoLock locker(instance().lock_);
+ 
++  // Aurora: 环境指定了时区时,宿主(真机)时区变化与本渲染进程无关,忽略:
++  // 不改 host_timezone_id_,不 adopt,也不通知 V8/页面。
++  if (!GetFingerprintTimezoneId().empty()) {
++    return;
++  }
++
+   // Remember requested timezone id so we can set it when timezone
+   // override is removed.
+   instance().host_timezone_id_ = timezone_id;
+-- 
+2.43.0
+

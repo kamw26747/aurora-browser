@@ -8,7 +8,7 @@
 | 项目 | 许可证 | 取用版本 | 取用内容 | 落点 | 状态 |
 |---|---|---|---|---|---|
 | [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) | BSD-3-Clause | master(2026-12 抓取) | `patches/extra/ungoogled-chromium/add-components-ungoogled.patch`:`components/ungoogled` 组件骨架(BUILD.gn + 开关 3 个) | `kernel/patches/0001-add-ungoogled-switch-component.patch` | ✅ 已合入 |
-| [adryfish/fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium) | BSD-3-Clause | tag `148.0.7778.215` | `000` 中 12 个 `--fingerprint-*` 开关定义(并入 0001);`002-user-agent-fingerprint.patch`(UA/UA-CH,并入 0004,按 162 基线重放并适配本仓库种子模型);`003/005/006/007/009/010/011/012/013/014/015/016/018/020/021` 共 15 条待移植 | `kernel/patches/` | 🚧 部分(0001/0004 已合入) |
+| [adryfish/fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium) | BSD-3-Clause | tag `148.0.7778.215` | `000` 中 12 个 `--fingerprint-*` 开关定义(并入 0001);`002-user-agent-fingerprint.patch`(UA/UA-CH,并入 0004,按 162 基线重放并适配本仓库种子模型);`018-timezone.patch`(时区,并入 0005,实现按 per-env 重写);`003/005/006/007/009/010/011/012/013/014/015/016/020/021` 共 14 条待移植 | `kernel/patches/` | 🚧 部分(0001/0004/0005 已合入) |
 | [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) | BSD-3-Clause | 跟随上线基线 | `patches/core/ungoogled-chromium/` 中关遥测 / 关字段试验 / 关崩溃上报 / 隐私沙盒 / DoH 的选摘 | `kernel/patches/` | ⏳ 计划 |
 
 ## 待评估取用(GPL-3.0 来源,项目开源后可合法合入)

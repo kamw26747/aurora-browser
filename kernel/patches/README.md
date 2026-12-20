@@ -21,6 +21,7 @@
 | 0002 | `0002-propagate-switches-and-link-component.patch` | `render_process_host_impl.cc` 的 `kSwitchNames` 加 15 个开关(0004 增至 16)(插入点在条件编译块外,Android 生效);`content/browser/BUILD.gn` 加 `//components/ungoogled` 依赖(否则 component 的 `.cc` 没人依赖、不编译、链接缺符号) | `patches_check` 通过;插入点按基线逐行核对 |
 | 0003 | `0003-per-env-renderer-switches.patch` | 新增 `content/browser/renderer_host/aurora_env_switches.{h,cc}`;在 `AppendRendererCommandLine` 里按本 renderer 所属 `StoragePartition::GetPath()` 向上找 `aurora-env.switches`,把其中开关追加到该渲染进程命令行。白名单只收这 15 个名字(0004 补到 16),超过 16KB 拒读 | `patches_check` 通过;待下一轮 stage 编过 |
 | 0004 | `0004-user-agent-client-hints.patch` | 移植上游 `002`:新增 `components/ungoogled/fingerprint_{data,seed}.{h,cc}`(版本池刷新到 162 + Android 平台池 + FNV 种子选池,替代上游十进制 int 种子);`user_agent_metadata.{h,cc}` 里实现 `UpdateUserAgentMetadataFingerprint` / `GetUserAgentFingerprintBrandInfo`;`user_agent_utils.cc` 覆盖 UA 串平台与品牌后缀(含 Android 宿主仿真桌面时去掉 `Mobile`);`navigator.cc`/`navigator_base.cc` 覆盖 `navigator.platform`;`navigator_ua.cc`/`frame_fetch_context.cc`/`client_hints.cc` 三处调用点;新开关 `--fingerprint-device-model`(0001/0002/0003 各一行,共 16 个);blink/embedder_support/content 的 BUILD.gn 依赖与 DEPS 放行 | `patches_check` 4 条顺序重放通过;`SeedSelect` 与元数据覆盖在 mock base 上用 g++ 编译断言通过(android / windows+edge / 无开关) |
+| 0005 | `0005-timezone-per-env.patch` | 移植上游 `018`(162 基线无冲突,但只取语义未照抄实现):`core/timezone/timezone_controller.cc` 里 ① `GetCurrentTimezoneId()` 返回开关值(构造时 `host_timezone_id_` 落成环境时区,`SetTimeZoneOverride`/`ClearTimeZoneOverride` 语义不变);② `Init()` 里 `SetIcuTimeZoneAndNotifyV8(开关值)`(换 ICU 默认时区 + 刷新 V8 DateCache/Worker);③ `OnTimeZoneChange()` 里忽略宿主下发的真机时区。ICU 未知 id 用探针判合法性,非法值按未设置处理 | `patches_check` 5 条顺序重放通过;待真实编译 |
 
 ### `aurora-env.switches`(环境开关清单,0003 的输入)
 
@@ -36,6 +37,7 @@
 --fingerprint-screen-height=915
 --fingerprint-device-scale-factor=2.625
 --fingerprint-hardware-concurrency=8
+--timezone=Asia/Shanghai
 --timezone=Asia/Shanghai
 --fingerprinting-canvas-image-data-noise
 --fingerprinting-canvas-measuretext-noise
@@ -81,6 +83,7 @@
 | 浏览器进程读不到 per-env 开关 | 0003 只把 `aurora-env.switches` 追加到**渲染进程**命令行;浏览器进程里 `client_hints.cc`(导航请求头 `Sec-CH-UA-*`)、`WebContents` 级 UA 串仍读浏览器进程命令行,per-env 下是空转(不产生错误值,但也不伪装)。Android 上 JS 的 `navigator.userAgent` 也来源于浏览器进程下发的 UA 串 | 0004b(与 0019 的 per-profile 网络同机制:按 `BrowserContext::GetPath()` 读清单) |
 | Android 平板 `mobile` 位 | `platform=android` 时 `metadata->mobile` 固定为 `true`;平板人格(默认请求桌面版)应可为 `false`,需要单独的形态位 | 0004b 或 0017(屏幕/视口) |
 | `form_factors` | 未覆盖(UA-CH 的 `Sec-CH-UA-Form-Factors`) | 0017 |
+| 只改时区不改时钟 | `--timezone` 只换 ICU 默认时区;`Date.now()` / `performance.now()` 仍是真实 UTC 时间,不改时钟偏移与时间加速 | 不做(指纹面只要求时区一致) |
 | 版本池是静态表 | `fingerprint_data.h` 里 Chromium/Edge/Android 版本号随基线手动刷新 | 升内核时随 `CHROMIUM_VERSION` 一起改 |
 
 ## 验证方式
@@ -96,7 +99,7 @@
 - [x] 0001 开关组件、0002 透传 + 依赖、0003 按环境追加
 - [x] 0004 UA/UA-CH(渲染进程侧:UA-CH、navigator.platform、UA 串品牌/平台;上游 002 适配 162 基线 + 种子模型 + Android)
 - [ ] 0004b 浏览器进程侧按 BrowserContext 注入(导航请求头与 WebContents 级 UA,见下"已知缺口")
-- [ ] 0005 时区 ← 下一步
+- [x] 0005 时区(per-env,`--timezone`;上游 018 语义,实现改为 `Init()` 装一次 + 忽略宿主变更,不破坏 DevTools override)
 - [ ] 0006~0016 移植指纹面主干
 - [ ] 0017~0021 自研缺口(屏幕、WebRTC、网络、媒体设备、传感器)
 - [ ] 0022 摘 ungoogled core(去遥测)
