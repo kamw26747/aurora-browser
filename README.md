@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**流水线已在免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁 `0001`~`0018`、`0004b`、`0018b`、`0019`、`0020`~`0023`、`0025`(GN 接线)共 26 条已落地并可在锁定基线 `b31e66e` 上顺序重放(WebGL / canvas / ClientRects / audio / fonts / 屏幕与 DPR / per-env UA 与 UA-CH / form-factors / WebRTC 出口策略 / per-env 网络出口 / 媒体设备枚举 / 传感器合成 / 去遥测)。下一步是并行分片实编、`0018c`(视口)、`0024` 评估与真机验证,完整清单见 [docs/06-待办清单.md](docs/06-待办清单.md)。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
+> 当前状态:**流水线已在免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁 `0001`~`0018`、`0004b`、`0018b`、`0019`、`0020`~`0023`、`0025`(GN 接线)共 26 条已落地并可在锁定基线 `b31e66e` 上顺序重放(WebGL / canvas / ClientRects / audio / fonts / 屏幕与 DPR / per-env UA 与 UA-CH / form-factors / WebRTC 出口策略 / per-env 网络出口 / 媒体设备枚举 / 传感器合成 / 去遥测);`0024` 评估完成(不动网络栈,天然自洽)。下一步是并行分片实编、`0018c`(视口)、`0024` 评估与真机验证,完整清单见 [docs/06-待办清单.md](docs/06-待办清单.md)。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
 
 ## 文档
 

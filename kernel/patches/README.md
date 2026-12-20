@@ -98,7 +98,7 @@
 | 0021 | `media-devices` | 自研 + Brave farbling 参考 | `content/public/browser/content_browser_client.cc`(默认盐)、`content/browser/media/media_devices_util.*`、`content/browser/renderer_host/media/media_devices_manager.cc` | media.* | ✅ **已合入**(见上表):环境盐派生 + 数量截断 + 标签合成;缺口见下表 |
 | 0022 | `sensors` | 自研 | `modules/sensor/sensor_proxy.cc`、`modules/device_orientation/{device_orientation,device_motion}_event_pump.cc` | 种子 | ✅ **已合入**(见上表) |
 | 0023 | `telemetry-off` | ungoogled core 选摘 | `content/shell/common/shell_origin_trial_policy.cc`(唯一远程可控面) | — | ✅ **已合入**(见上表) |
-| 0024 | `tls-http2-coherence` | 自研(高风险) | `net/spdy/*`、`net/http/*` | 版本 | 待做 |
+| 0024 | `tls-http2-coherence` | 自研评估(零代码改动) | `net/http2`、`boringssl`(不动) | 版本 | ✅ **评估完成:不做**(2026-12-21)。TLS/HTTP2 指纹由内核编译期决定且版本池已锁内核同期 162,天然自洽;QUIC 默认禁用(0020)少暴露 HTTP/3 面;仅未来跨大版本伪装才需要动网络栈(评估记录见 docs/06 §1.7) |
 
 ### 批量试打结果(14 条上游补丁 × 162.0.8228.0,在 0001~0005 之上)
 
@@ -165,4 +165,4 @@
 - [x] 0018b UA-CH 形态位(`--fingerprint-form-factors=mobile|tablet|desktop` → form_factors + mobile)
 - [x] 0019 WebRTC 出口策略(`--fingerprint-webrtc-policy`:port allocator 配置 + relay 强制 `kRelay`,含 `--disable-spoofing=webrtc`)
 - [x] 0025 GN 接线(`//aurora/fingerprint` + `components/ungoogled` 桥接)
-- [ ] 0023 摘 ungoogled core(去遥测)
+- [x] 0023 摘 ungoogled core(去遥测,收敛为 Origin Trials 默认禁用)
