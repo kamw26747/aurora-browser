@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**流水线已在免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁开始落地 —— `0001`(开关组件)已合入,`0002`(per-env 注入)进行中。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
+> 当前状态:**流水线已在免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁 `0001`~`0018` 与 `0004b` 共 19 条已落地并可在锁定基线 `b31e66e` 上顺序重放(WebGL / canvas / ClientRects / audio / fonts / 屏幕与 DPR / per-env UA 与 UA-CH)。下一步是 `0018b`、`0019`~`0024` 与真机验证,完整清单见 [docs/06-待办清单.md](docs/06-待办清单.md)。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
 
 ## 文档
 
@@ -13,6 +13,7 @@
 | [docs/03-内核构建流水线.md](docs/03-内核构建流水线.md) | 6 小时 job 内 4.2 小时预算、ccache direct mode 配置、Release 资产 delta 协议、早停/续跑/失败恢复手册、GN 参数取舍、Phase 0 七项实验与通过标准、替代路径 |
 | [docs/04-开源补丁移植评估.md](docs/04-开源补丁移植评估.md) | 开源复用评估:fingerprint-chromium(BSD-3)18 条补丁的能力映射、`components/ungoogled` 前置依赖、进程级开关→每环境注入、148→162 漂移与移植流水线、**GPL-3.0 后的可取用清单** |
 | [docs/05-移动端UI设计.md](docs/05-移动端UI设计.md) | Console 的 Compose 界面:信息架构、4 个屏幕规格、设计 token、适配(600dp/200% 字号/RTL/edge-to-edge)、无障碍、代码对应表 |
+| [docs/06-待办清单.md](docs/06-待办清单.md) | 完整待办:内核补丁队列、Console/Core 应用层、构建流水线、真机验证、工程与合规,按优先级与依赖排序 |
 
 ## 仓库结构
 
@@ -22,7 +23,7 @@ aurora-browser/
 ├── kernel/
 │   ├── CHROMIUM_VERSION               # 基线锁定(当前 main)
 │   ├── args/aurora_arm64.gn           # GN 参数(裁剪、ccache、symbol_level=0)
-│   ├── patches/README.md              # 18 个补丁的规划、注入点、验收纪律(移植为主,见 docs/04)
+│   ├── patches/README.md              # 19 条补丁的规划、注入点、验收纪律(移植为主,见 docs/04)
 │   └── aurora/fingerprint/            # 内核侧指纹核心(C++17,可独立编译单测)
 ├── schema/
 │   ├── fingerprint_profile.schema.json
@@ -93,7 +94,7 @@ Actions → **kernel-relay** → Run workflow:
 | `scripts/*.sh` 语法与预检只读运行 | ✅ `bash -n` 通过;预检脚本在沙箱内 dry-run 正常给出预算 |
 | `kernel-build.yml` 真实跑通 | 🚧 已在公开仓库实跑:拉取 8.7min / gn gen 14s / siso 约 7.5 万 edge / ccache 增量打包与还原已通;E1~E7 数据持续回填 docs/03 |
 | GN 参数在目标 Chromium 版本上的有效性 | ❌ 未实跑;`gn_gen.sh` 已内置 `gn args --list` 校验步骤,上游改名会立刻暴露 |
-| 内核补丁 | 🚧 `0001`(开关组件)与 `0002`(开关透传 + GN 依赖)已落地,`checks` 的 `patches` job 在 runner 上 13s 验证可应用;`0003` 起待做 |
+| 内核补丁 | ✅ `0001`~`0018` + `0004b` 共 19 条已落地,`tools/patches_check.py` 在锁定基线 `b31e66e` 上顺序重放通过;`0018b` / `0019`~`0024` 待做 |
 | Console 构建 | ✅ `assembleDebug` 出 24MB APK,`lintDebug` 0 issue(Compose UI 8 个文件 2115 行) |
 | Console 真机安装与交互 | ❌ 沙箱无模拟器;README/`console/README.md` 已写明运行方式 |
 

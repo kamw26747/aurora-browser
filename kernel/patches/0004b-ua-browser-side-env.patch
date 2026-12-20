@@ -1,0 +1,759 @@
+From bd5ce514d5a211ac3c4ef6d3a1b9dd9bbc70fcee Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:03:42 +0800
+Subject: [PATCH] =?UTF-8?q?0004b:=20ua-browser-side-env=20(=E6=B5=8F?=
+ =?UTF-8?q?=E8=A7=88=E5=99=A8=E8=BF=9B=E7=A8=8B=E6=8C=89=E7=8E=AF=E5=A2=83?=
+ =?UTF-8?q?=E8=AF=BB=E5=BC=80=E5=85=B3:=E5=AF=BC=E8=88=AA=20UA=20=E4=B8=8E?=
+ =?UTF-8?q?=20UA-CH=20=E8=AF=B7=E6=B1=82=E5=A4=B4)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+注入点: content/browser/renderer_host/aurora_env_switches.{h,cc}
+          新增 ReadEnvSwitchesForPartition()(白名单解析 + 按路径/mtime 缓存)
+        components/ungoogled/ungoogled_switches.{h,cc}
+          新增 HasFingerprintSwitch()/GetFingerprintSwitchValue() 与
+          ScopedFingerprintSwitchOverrides(线程局部覆盖,查不到回退命令行)
+        third_party/blink/common/user_agent/user_agent_metadata.cc
+          UpdateUserAgentMetadataFingerprint/GetUserAgentFingerprintBrandInfo
+          等改走助手函数
+        components/embedder_support/user_agent_utils.cc
+          IsDesktopPlatformOverride/GetUserAgentPlatform/GetUnifiedPlatform
+          改走助手函数
+        content/browser/client_hints/client_hints.cc
+          UpdateNavigationRequestClientUaHeadersImpl 里按 frame 所属 Profile
+          读清单 + 装作用域后再做 UA-CH 覆盖
+        content/browser/renderer_host/navigation_request.cc
+          ComputeUserAgentValueForProfile():三处导航 UA 头计算按 Profile 读清单
+开关:   同 0004(--fingerprint / -platform / -platform-version / -brand /
+        -brand-version / -device-model),但值来自本环境的 aurora-env.switches
+依赖:   0003(渲染进程按环境追加开关、白名单)、0004(UA/UA-CH 伪装本体)、
+        0018 之前无其他依赖
+
+补 0004 的缺口:0003 只把 aurora-env.switches 追加到渲染进程命令行,浏览器
+进程一个进程同时服务多个环境,不能改全局命令行。于是 0004 在浏览器进程的
+两处消费点(client_hints.cc 的 UA-CH 请求头、navigation_request.cc 的
+User-Agent 请求头)读的都是浏览器进程命令行的全局默认值 —— per-env 时等于
+没伪装(JS 侧 navigator.userAgent 来自渲染进程,已正确)。本补丁把这两侧接上:
+
+1. 开关来源抽象(components/ungoogled):新增线程局部的
+   ScopedFingerprintSwitchOverrides + HasFingerprintSwitch/GetSwitchValue。
+   有覆盖时先查覆盖表,查不到回退 base::CommandLine —— 与 0003 的"全局默认,
+   环境清单后写覆盖"语义一致;不装作用域时行为与改动前完全相同(渲染进程
+   的 0004/0005/0007/0008/0011/... 不受影响,无需改动)。
+   fingerprint_seed.cc 的 HasFingerprintSeed/GetFingerprintSeedString 也改走
+   它,这样种子选池(UA 版本/平台版本/Edge 版本)在浏览器进程也按环境生效。
+
+2. 浏览器进程读同一份清单(content/browser/aurora_env_switches):
+   ReadEnvSwitchesForPartition(path) 复用 0003 的向上 5 层查找与白名单,
+   新增按 (文件路径, mtime) 的线程安全缓存 —— 导航头与 client hints 每个
+   请求都会调,不缓存就是每请求一次文件 IO。清单改写下一次读就生效。
+
+3. client_hints.cc:UpdateNavigationRequestClientUaHeadersImpl 在调
+   UpdateUserAgentMetadataFingerprint 前,从 ftn 的 WebContents 取
+   BrowserContext->GetPath() 读清单并装作用域。缺 ftn / WebContents /
+   BrowserContext 时按空清单处理(回退命令行全局值,不会崩)。
+
+4. navigation_request.cc:新增 ComputeUserAgentValueForProfile(),三处导航
+   User-Agent 计算(AddAdditionalRequestHeaders、重定向 headers 更新、
+   CommitNavigation 前的 begin_params_headers)在有 profile 且没有显式
+   override(DevTools/WebContents)时装作用域。显式 override 仍优先,原语义不变。
+
+未做/已知缺口:
+  * 浏览器进程其它读 --fingerprint-* 的地方(如 0019 之后的网络/WebRTC 策略)
+    尚未接 per-env;它们各自按需用同样的作用域即可。
+  * WebContents 级 UA override(DevTools 那套 is_overriding_user_agent)仍不
+    作为 per-env 主路径:开了 override 的导航会跳过环境 UA(保持 DevTools
+    调试语义),环境伪装由上面的请求头与渲染进程两侧完成。
+  * Android 平板 mobile 位、Sec-CH-UA-Form-Factors 仍归 0018b,未动。
+
+验证: ungoogled_switches.cc 用桩 base::CommandLine 编译并断言
+  覆盖优先 / 缺名回退命令行 / 嵌套恢复 / 无值开关(全部通过);
+  patches_check 19 条顺序重放通过。
+---
+ .../embedder_support/user_agent_utils.cc      |  16 +-
+ components/ungoogled/fingerprint_seed.cc      |   9 +-
+ components/ungoogled/ungoogled_switches.cc    |  50 +++++++
+ components/ungoogled/ungoogled_switches.h     |  37 +++++
+ content/browser/client_hints/client_hints.cc  |  29 +++-
+ .../renderer_host/aurora_env_switches.cc      | 141 ++++++++++++++----
+ .../renderer_host/aurora_env_switches.h       |   9 ++
+ .../common/user_agent/user_agent_metadata.cc  |  61 ++++----
+ 8 files changed, 272 insertions(+), 80 deletions(-)
+
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 30c3eb3..1efb396 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -120,12 +120,12 @@ const std::string& GetWindowsPlatformVersion() {
+ // 给 product 追加 " Mobile";UA 串才会是桌面形态(与 GetUnifiedPlatform() 的
+ // 覆盖配套,见 0004 补丁说明)。
+ bool IsDesktopPlatformOverride() {
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-  if (!command_line->HasSwitch(switches::kFingerprintPlatform)) {
++  // Aurora(0004b): 经 ungoogled:: 助手读开关,浏览器进程可按环境覆盖。
++  if (!ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
+     return false;
+   }
+   const std::string platform = base::ToLowerASCII(
+-      command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++      ungoogled::GetFingerprintSwitchValue(switches::kFingerprintPlatform));
+   return platform == "windows" || platform == "linux" || platform == "macos";
+ }
+ #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+@@ -236,10 +236,9 @@ blink::UserAgentBrandList ShuffleBrandList(
+ }
+ 
+ std::string GetUserAgentPlatform() {
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
+     const std::string platform_value = base::ToLowerASCII(
+-        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintPlatform));
+     if (platform_value == "windows") {
+       return "";
+     } else if (platform_value == "linux") {
+@@ -270,10 +269,9 @@ std::string GetUserAgentPlatform() {
+ }
+ 
+ std::string GetUnifiedPlatform() {
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
+     const std::string platform_value = base::ToLowerASCII(
+-        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintPlatform));
+     if (platform_value == "windows") {
+       return "Windows NT 10.0; Win64; x64";
+     } else if (platform_value == "linux") {
+diff --git a/components/ungoogled/fingerprint_seed.cc b/components/ungoogled/fingerprint_seed.cc
+index 257f482..6076f96 100644
+--- a/components/ungoogled/fingerprint_seed.cc
++++ b/components/ungoogled/fingerprint_seed.cc
+@@ -4,7 +4,6 @@
+ 
+ #include "components/ungoogled/fingerprint_seed.h"
+ 
+-#include "base/command_line.h"
+ #include "components/ungoogled/ungoogled_switches.h"
+ 
+ namespace ungoogled::fingerprint {
+@@ -24,13 +23,13 @@ uint64_t Fnv1a(uint64_t hash, std::string_view bytes) {
+ }  // namespace
+ 
+ bool HasFingerprintSeed() {
+-  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+-      switches::kFingerprint);
++  // Aurora(0004b): 走 ungoogled::HasFingerprintSwitch,浏览器进程可被
++  // ScopedFingerprintSwitchOverrides 按环境覆盖;渲染进程仍读命令行。
++  return ungoogled::HasFingerprintSwitch(switches::kFingerprint);
+ }
+ 
+ std::string GetFingerprintSeedString() {
+-  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+-      switches::kFingerprint);
++  return ungoogled::GetFingerprintSwitchValue(switches::kFingerprint);
+ }
+ 
+ uint32_t SeedSelect(std::string_view label, size_t pool_size) {
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index d8953d4..57dcbb6 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -6,6 +6,56 @@
+ 
+ #include "components/ungoogled/ungoogled_switches.h"
+ 
++#include <utility>
++
++#include "base/command_line.h"
++
++namespace {
++
++using OverrideList = std::vector<std::pair<std::string, std::string>>;
++
++// 当前线程装的覆盖表(浏览器进程按环境切换时用);空表示直接读命令行。
++thread_local const OverrideList* g_override = nullptr;
++
++}  // namespace
++
++namespace ungoogled {
++
++bool HasFingerprintSwitch(std::string_view name) {
++  if (g_override) {
++    for (const auto& entry : *g_override) {
++      if (entry.first == name) {
++        return true;
++      }
++    }
++  }
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(std::string(name));
++}
++
++std::string GetFingerprintSwitchValue(std::string_view name) {
++  if (g_override) {
++    for (const auto& entry : *g_override) {
++      if (entry.first == name) {
++        return entry.second;
++      }
++    }
++  }
++  return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++      std::string(name));
++}
++
++ScopedFingerprintSwitchOverrides::ScopedFingerprintSwitchOverrides(
++    std::vector<std::pair<std::string, std::string>> switches)
++    : switches_(std::move(switches)), previous_(g_override) {
++  g_override = &switches_;
++}
++
++ScopedFingerprintSwitchOverrides::~ScopedFingerprintSwitchOverrides() {
++  g_override = static_cast<const OverrideList*>(previous_);
++}
++
++}  // namespace ungoogled
++
+ namespace switches {
+ 
+ // Enable fingerprinting deception for getClientRects and getBoundingClientRect
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index ba91683..b46d96e 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -17,6 +17,11 @@
+ #ifndef THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+ #define THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+ 
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
+ #include "base/component_export.h"
+ 
+ namespace switches {
+@@ -66,4 +71,36 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTimezone[];
+ 
+ }  // namespace switches
+ 
++namespace ungoogled {
++
++// Aurora(0004b): 浏览器进程的"按环境覆盖"开关来源。
++//
++// 渲染进程的 per-env 由 0003 把 aurora-env.switches 追加进命令行解决;但浏览器
++// 进程一个进程里同时开多个环境,不能改全局命令行,而导航请求头(User-Agent /
++// Sec-CH-UA-*)与导航 client hints 的计算恰好发生在浏览器进程。故这里提供线程
++// 局部的覆盖:作用域内 HasFingerprintSwitch()/GetFingerprintSwitchValue()
++// 先查覆盖表,查不到再退回 base::CommandLine —— 与 0003 的"全局默认 + 环境
++// 清单后写覆盖"一致;不装作用域时行为与之前逐位相同(渲染进程路径不受影响)。
++bool HasFingerprintSwitch(std::string_view name);
++std::string GetFingerprintSwitchValue(std::string_view name);
++
++class COMPONENT_EXPORT(UNGOOGLED) ScopedFingerprintSwitchOverrides {
++ public:
++  // switches 是 (开关名, 值) 对;无值开关的 value 为空串。
++  explicit ScopedFingerprintSwitchOverrides(
++      std::vector<std::pair<std::string, std::string>> switches);
++  ~ScopedFingerprintSwitchOverrides();
++
++  ScopedFingerprintSwitchOverrides(
++      const ScopedFingerprintSwitchOverrides&) = delete;
++  ScopedFingerprintSwitchOverrides& operator=(
++      const ScopedFingerprintSwitchOverrides&) = delete;
++
++ private:
++  std::vector<std::pair<std::string, std::string>> switches_;
++  const void* previous_ = nullptr;
++};
++
++}  // namespace ungoogled
++
+ #endif  // THIRD_PARTY_UNGOOGLED_FINGERPRINTING_SWITCHES_H_
+diff --git a/content/browser/client_hints/client_hints.cc b/content/browser/client_hints/client_hints.cc
+index 28f4180..cdf3140 100644
+--- a/content/browser/client_hints/client_hints.cc
++++ b/content/browser/client_hints/client_hints.cc
+@@ -7,6 +7,8 @@
+ #include <algorithm>
+ #include <optional>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
+ #include "base/check_is_test.h"
+ #include "base/command_line.h"
+@@ -20,8 +22,10 @@
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "content/browser/devtools/devtools_instrumentation.h"
+ #include "content/browser/preloading/prerender/prerender_host.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/browser/renderer_host/frame_tree.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/navigator.h"
+@@ -711,9 +715,28 @@ void UpdateNavigationRequestClientUaHeadersImpl(
+     if (!ua_metadata.has_value())
+       ua_metadata = delegate->GetUserAgentMetadata();
+ 
+-    // Aurora: 把该环境(渲染进程/浏览器上下文)的 UA-CH 覆盖应用到网络请求头,
+-    // 与 JS 侧 navigator.userAgentData / navigator.platform 同源(见 0004)。
+-    UpdateUserAgentMetadataFingerprint(&ua_metadata.value());
++    // Aurora(0004b): 浏览器进程按环境取开关。导航请求头与 client hints 的计算
++    // 发生在浏览器进程,那里一个进程同时服务多个环境,所以从本 frame 所属
++    // WebContents 的 BrowserContext(Profile 目录)读 aurora-env.switches,
++    // 装在作用域里;这样下面看到的 UA-CH 覆盖是本环境的值,而不是浏览器进程
++    // 命令行的全局默认值(与 JS 侧 navigator.userAgentData 同源,见 0004/0003)。
++    std::vector<std::pair<std::string, std::string>> env_switches;
++    if (ftn_for_web_contents_override &&
++        ftn_for_web_contents_override->current_frame_host()) {
++      if (WebContents* web_contents = WebContents::FromRenderFrameHost(
++              ftn_for_web_contents_override->current_frame_host())) {
++        if (BrowserContext* profile_context =
++                web_contents->GetBrowserContext()) {
++          env_switches = aurora::ReadEnvSwitchesForPartition(
++              profile_context->GetPath());
++        }
++      }
++    }
++    {
++      ungoogled::ScopedFingerprintSwitchOverrides scoped_switches(
++          std::move(env_switches));
++      UpdateUserAgentMetadataFingerprint(&ua_metadata.value());
++    }
+ 
+     // The `Sec-CH-UA` client hint is attached to all outgoing requests. This is
+     // (intentionally) different than other client hints.
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index a5d50b1..37d3fc4 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -4,11 +4,19 @@
+ 
+ #include "content/browser/renderer_host/aurora_env_switches.h"
+ 
++#include <map>
++#include <string>
+ #include <string_view>
++#include <utility>
++#include <vector>
+ 
+ #include "base/command_line.h"
++#include "base/files/file.h"
+ #include "base/files/file_util.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_split.h"
++#include "base/synchronization/lock.h"
++#include "base/time/time.h"
+ #include "components/ungoogled/ungoogled_switches.h"
+ 
+ namespace content::aurora {
+@@ -42,21 +50,15 @@ bool IsAllowedName(std::string_view name) {
+   return false;
+ }
+ 
+-}  // namespace
+-
+-bool IsAllowedEnvSwitch(const std::string& name) {
+-  return IsAllowedName(name);
+-}
++struct ParsedEnvSwitch {
++  std::string name;
++  std::string value;
++  bool has_value = false;
++};
+ 
+-size_t AppendEnvSwitchesFromFile(const base::FilePath& switch_file,
+-                                 base::CommandLine* command_line) {
+-  std::string contents;
+-  if (!base::ReadFileToStringWithMaxSize(switch_file, &contents,
+-                                         kMaxEnvSwitchesFileBytes)) {
+-    return 0;
+-  }
+-
+-  size_t appended = 0;
++// 解析清单内容(空/非法行跳过);只返回白名单内的开关。
++std::vector<ParsedEnvSwitch> ParseEnvSwitches(const std::string& contents) {
++  std::vector<ParsedEnvSwitch> result;
+   for (std::string_view line :
+        base::SplitStringPiece(contents, "\n", base::TRIM_WHITESPACE,
+                               base::SPLIT_WANT_NONEMPTY)) {
+@@ -80,32 +82,29 @@ size_t AppendEnvSwitchesFromFile(const base::FilePath& switch_file,
+     if (value.find_first_of("\r\t") != std::string_view::npos) {
+       continue;  // 值里不允许出现控制字符
+     }
+-    if (sep == std::string_view::npos) {
+-      command_line->AppendSwitch(std::string(name));
+-    } else {
+-      // 同名开关后写覆盖先写(--fingerprint 等由环境清单覆盖命令行默认值)。
+-      command_line->AppendSwitchASCII(std::string(name), std::string(value));
+-    }
+-    ++appended;
++    ParsedEnvSwitch entry;
++    entry.name = std::string(name);
++    entry.has_value = (sep != std::string_view::npos);
++    entry.value = entry.has_value ? std::string(value) : std::string();
++    result.push_back(std::move(entry));
+   }
+-  return appended;
++  return result;
+ }
+ 
+-size_t AppendEnvSwitchesForPartition(
+-    const base::FilePath& storage_partition_path,
+-    base::CommandLine* command_line) {
++// 从 storage_partition_path 向上最多 5 层找第一份清单;没有返回空路径。
++// 典型层级:<user-data>/AuroraEnvs/<envId> 是 Profile,
++// StoragePartition 可能是 <profile> 本身或 <profile>/Storage/ext/<name>。
++base::FilePath FindEnvSwitchesFile(
++    const base::FilePath& storage_partition_path) {
+   if (storage_partition_path.empty()) {
+-    return 0;
++    return base::FilePath();
+   }
+-  // 典型层级:<user-data>/AuroraEnvs/<envId> 是 Profile,
+-  // StoragePartition 可能是 <profile> 本身或 <profile>/Storage/ext/<name>。
+-  // 向上找 5 层足够覆盖,并在文件系统根处停止。
+   constexpr int kMaxDepth = 5;
+   base::FilePath dir = storage_partition_path;
+   for (int depth = 0; depth <= kMaxDepth; ++depth) {
+     const base::FilePath candidate = dir.AppendASCII(kEnvSwitchesFileName);
+     if (base::PathExists(candidate)) {
+-      return AppendEnvSwitchesFromFile(candidate, command_line);
++      return candidate;
+     }
+     const base::FilePath parent = dir.DirName();
+     if (parent == dir) {
+@@ -113,7 +112,87 @@ size_t AppendEnvSwitchesForPartition(
+     }
+     dir = parent;
+   }
+-  return 0;
++  return base::FilePath();
++}
++
++struct EnvCacheEntry {
++  base::Time last_modified;
++  bool has_last_modified = false;
++  std::vector<std::pair<std::string, std::string>> switches;
++};
++
++}  // namespace
++
++bool IsAllowedEnvSwitch(const std::string& name) {
++  return IsAllowedName(name);
++}
++
++size_t AppendEnvSwitchesFromFile(const base::FilePath& switch_file,
++                                 base::CommandLine* command_line) {
++  std::string contents;
++  if (!base::ReadFileToStringWithMaxSize(switch_file, &contents,
++                                         kMaxEnvSwitchesFileBytes)) {
++    return 0;
++  }
++
++  size_t appended = 0;
++  for (const ParsedEnvSwitch& entry : ParseEnvSwitches(contents)) {
++    if (!entry.has_value) {
++      command_line->AppendSwitch(entry.name);
++    } else {
++      // 同名开关后写覆盖先写(--fingerprint 等由环境清单覆盖命令行默认值)。
++      command_line->AppendSwitchASCII(entry.name, entry.value);
++    }
++    ++appended;
++  }
++  return appended;
++}
++
++size_t AppendEnvSwitchesForPartition(
++    const base::FilePath& storage_partition_path,
++    base::CommandLine* command_line) {
++  const base::FilePath file = FindEnvSwitchesFile(storage_partition_path);
++  if (file.empty()) {
++    return 0;
++  }
++  return AppendEnvSwitchesFromFile(file, command_line);
++}
++
++std::vector<std::pair<std::string, std::string>> ReadEnvSwitchesForPartition(
++    const base::FilePath& storage_partition_path) {
++  const base::FilePath file = FindEnvSwitchesFile(storage_partition_path);
++  if (file.empty()) {
++    return {};
++  }
++
++  base::File::Info info;
++  const bool has_info = base::GetFileInfo(file, &info);
++
++  static base::NoDestructor<std::map<std::string, EnvCacheEntry>> cache;
++  static base::NoDestructor<base::Lock> lock;
++  const std::string key = file.value();
++
++  base::AutoLock guard(*lock);
++  auto it = cache->find(key);
++  if (it != cache->end() && has_info && it->second.has_last_modified &&
++      it->second.last_modified == info.last_modified) {
++    return it->second.switches;
++  }
++
++  std::string contents;
++  std::vector<std::pair<std::string, std::string>> switches;
++  if (base::ReadFileToStringWithMaxSize(file, &contents,
++                                        kMaxEnvSwitchesFileBytes)) {
++    for (ParsedEnvSwitch& entry : ParseEnvSwitches(contents)) {
++      switches.emplace_back(std::move(entry.name), std::move(entry.value));
++    }
++  }
++
++  EnvCacheEntry& entry = (*cache)[key];
++  entry.last_modified = has_info ? info.last_modified : base::Time();
++  entry.has_last_modified = has_info;
++  entry.switches = switches;
++  return switches;
+ }
+ 
+ }  // namespace content::aurora
+diff --git a/content/browser/renderer_host/aurora_env_switches.h b/content/browser/renderer_host/aurora_env_switches.h
+index 0b3fe2c..9e4496d 100644
+--- a/content/browser/renderer_host/aurora_env_switches.h
++++ b/content/browser/renderer_host/aurora_env_switches.h
+@@ -18,6 +18,8 @@
+ 
+ #include <cstddef>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
+ #include "base/files/file_path.h"
+ #include "content/common/content_export.h"
+@@ -50,6 +52,13 @@ CONTENT_EXPORT size_t AppendEnvSwitchesFromFile(
+ // 开关名是否允许来自环境清单(白名单;名字不含前导 "--")。
+ CONTENT_EXPORT bool IsAllowedEnvSwitch(const std::string& name);
+ 
++// Aurora(0004b): 浏览器进程按环境读同一份清单。返回该 Profile 的
++// (开关名, 值) 对(已过白名单/控制字符检查;无值开关的 value 为空串)。
++// 找不到清单返回空 vector。带按 (路径, mtime) 的线程安全缓存,导航请求头
++// 与 client hints 计算每次都会调用它,不做缓存就是每个请求一次文件 IO。
++CONTENT_EXPORT std::vector<std::pair<std::string, std::string>>
++ReadEnvSwitchesForPartition(const base::FilePath& storage_partition_path);
++
+ }  // namespace content::aurora
+ 
+ #endif  // CONTENT_BROWSER_RENDERER_HOST_AURORA_ENV_SWITCHES_H_
+diff --git a/third_party/blink/common/user_agent/user_agent_metadata.cc b/third_party/blink/common/user_agent/user_agent_metadata.cc
+index b9287e2..3d14766 100644
+--- a/third_party/blink/common/user_agent/user_agent_metadata.cc
++++ b/third_party/blink/common/user_agent/user_agent_metadata.cc
+@@ -7,7 +7,6 @@
+ #include <algorithm>
+ #include <iterator>
+ 
+-#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/containers/to_vector.h"
+ #include "base/pickle.h"
+@@ -325,14 +324,16 @@ blink::UserAgentBrandList GenerateBrandList(
+ //   4. 否则池首项。
+ std::string GetChromiumVersion() {
+   using namespace ungoogled::fingerprint;
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+ 
+-  if (command_line->HasSwitch(switches::kFingerprintBrand)) {
++  // Aurora(0004b): 开关读取统一走 ungoogled::HasFingerprintSwitch /
++  // GetFingerprintSwitchValue —— 渲染进程读命令行,浏览器进程可被
++  // ScopedFingerprintSwitchOverrides 按环境覆盖(见 0004b)。
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintBrand)) {
+     const std::string brand = base::ToLowerASCII(
+-        command_line->GetSwitchValueASCII(switches::kFingerprintBrand));
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintBrand));
+     if (brand == "chrome" &&
+-        command_line->HasSwitch(switches::kFingerprintBrandVersion)) {
+-      return command_line->GetSwitchValueASCII(
++        ungoogled::HasFingerprintSwitch(switches::kFingerprintBrandVersion)) {
++      return ungoogled::GetFingerprintSwitchValue(
+           switches::kFingerprintBrandVersion);
+     }
+     if (!brand.empty() && brand != "chrome") {
+@@ -361,9 +362,8 @@ std::string GetMajorVersion(const std::string& full_version) {
+ // 平台版本的池化取值;显式 --fingerprint-platform-version 优先。
+ std::string GetFingerprintPlatformVersion(const std::string& platform) {
+   using namespace ungoogled::fingerprint;
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-  if (command_line->HasSwitch(switches::kFingerprintPlatformVersion)) {
+-    return command_line->GetSwitchValueASCII(
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatformVersion)) {
++    return ungoogled::GetFingerprintSwitchValue(
+         switches::kFingerprintPlatformVersion);
+   }
+   if (platform == "windows") {
+@@ -387,13 +387,13 @@ std::string GetFingerprintPlatformVersion(const std::string& platform) {
+ 
+ // 没有任何 UA 相关开关时不碰 metadata:保证未配置环境的页面拿到原生 UA-CH。
+ bool HasAnyFingerprintUASwitch() {
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-  return command_line->HasSwitch(switches::kFingerprint) ||
+-         command_line->HasSwitch(switches::kFingerprintBrand) ||
+-         command_line->HasSwitch(switches::kFingerprintBrandVersion) ||
+-         command_line->HasSwitch(switches::kFingerprintPlatform) ||
+-         command_line->HasSwitch(switches::kFingerprintPlatformVersion) ||
+-         command_line->HasSwitch(switches::kFingerprintDeviceModel);
++  return ungoogled::HasFingerprintSwitch(switches::kFingerprint) ||
++         ungoogled::HasFingerprintSwitch(switches::kFingerprintBrand) ||
++         ungoogled::HasFingerprintSwitch(switches::kFingerprintBrandVersion) ||
++         ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform) ||
++         ungoogled::HasFingerprintSwitch(
++             switches::kFingerprintPlatformVersion) ||
++         ungoogled::HasFingerprintSwitch(switches::kFingerprintDeviceModel);
+ }
+ 
+ }  // namespace
+@@ -410,19 +410,17 @@ void UpdateUserAgentMetadataFingerprint(UserAgentMetadata* metadata) {
+   int brand_seed = 0;
+   base::StringToInt(chromium_major, &brand_seed);
+ 
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-
+   // 默认只有 Chromium(无附加品牌);只有显式 --fingerprint-brand 才加。
+   std::optional<std::string> chrome_brand;
+   std::optional<blink::UserAgentBrandVersion> additional_brand_major;
+   std::optional<blink::UserAgentBrandVersion> additional_brand_full;
+ 
+-  if (command_line->HasSwitch(switches::kFingerprintBrand)) {
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintBrand)) {
+     const std::string brand_name = base::ToLowerASCII(
+-        command_line->GetSwitchValueASCII(switches::kFingerprintBrand));
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintBrand));
+     const std::string custom_version =
+-        command_line->HasSwitch(switches::kFingerprintBrandVersion)
+-            ? command_line->GetSwitchValueASCII(
++        ungoogled::HasFingerprintSwitch(switches::kFingerprintBrandVersion)
++            ? ungoogled::GetFingerprintSwitchValue(
+                   switches::kFingerprintBrandVersion)
+             : std::string();
+ 
+@@ -450,9 +448,9 @@ void UpdateUserAgentMetadataFingerprint(UserAgentMetadata* metadata) {
+                                ? additional_brand_full->version
+                                : chromium_version;
+ 
+-  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
+     const std::string platform_value = base::ToLowerASCII(
+-        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintPlatform));
+     if (platform_value == "windows") {
+       metadata->platform = kWindowsPlatform;
+       metadata->platform_version = GetFingerprintPlatformVersion("windows");
+@@ -491,23 +489,22 @@ void UpdateUserAgentMetadataFingerprint(UserAgentMetadata* metadata) {
+     }
+   }
+ 
+-  if (command_line->HasSwitch(switches::kFingerprintDeviceModel)) {
+-    metadata->model = command_line->GetSwitchValueASCII(
+-        switches::kFingerprintDeviceModel);
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintDeviceModel)) {
++    metadata->model =
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintDeviceModel);
+   }
+ }
+ 
+ std::string GetUserAgentFingerprintBrandInfo() {
+   using namespace ungoogled::fingerprint;
+-  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+-  if (!command_line->HasSwitch(switches::kFingerprintBrand)) {
++  if (!ungoogled::HasFingerprintSwitch(switches::kFingerprintBrand)) {
+     return std::string();
+   }
+   const std::string brand = base::ToLowerASCII(
+-      command_line->GetSwitchValueASCII(switches::kFingerprintBrand));
++      ungoogled::GetFingerprintSwitchValue(switches::kFingerprintBrand));
+   const std::string version =
+-      command_line->HasSwitch(switches::kFingerprintBrandVersion)
+-          ? command_line->GetSwitchValueASCII(
++      ungoogled::HasFingerprintSwitch(switches::kFingerprintBrandVersion)
++          ? ungoogled::GetFingerprintSwitchValue(
+                 switches::kFingerprintBrandVersion)
+           : std::string();
+ 
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 8f8a885..0c40e8a 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -51,6 +51,7 @@
+ #include "base/types/pass_key.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/viz/host/host_frame_sink_manager.h"
+ #include "content/browser/agent_cluster_key.h"
+ #include "content/browser/back_forward_cache/back_forward_cache_impl.h"
+@@ -85,6 +86,7 @@
+ #include "content/browser/preloading/prerender/prerender_metrics.h"
+ #include "content/browser/preloading/prerender/prerender_navigation_utils.h"
+ #include "content/browser/process_lock.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/browser/renderer_host/concurrent_navigations_commit_deferring_condition.h"
+ #include "content/browser/renderer_host/cookie_utils.h"
+ #include "content/browser/renderer_host/debug_urls.h"
+@@ -392,6 +394,21 @@ std::string ComputeUserAgentValue(const std::string& user_agent_override) {
+   return GetContentClient()->browser()->GetUserAgent();
+ }
+ 
++// Aurora(0004b): 导航请求头的 User-Agent 按该请求所属环境(Profile)的
++// aurora-env.switches 计算。显式 override(DevTools / WebContents 设置)优先,
++// 语义不变;没有 override 时才装作用域覆盖。子资源请求的 UA-CH 走渲染进程
++// (0003 已把环境清单追加到渲染进程命令行),这里补的是浏览器进程这一侧。
++std::string ComputeUserAgentValueForProfile(
++    const std::string& user_agent_override,
++    BrowserContext* browser_context) {
++  if (!user_agent_override.empty() || !browser_context) {
++    return ComputeUserAgentValue(user_agent_override);
++  }
++  ungoogled::ScopedFingerprintSwitchOverrides scoped_switches(
++      aurora::ReadEnvSwitchesForPartition(browser_context->GetPath()));
++  return ComputeUserAgentValue(user_agent_override);
++}
++
+ void AddAdditionalRequestHeaders(
+     net::HttpRequestHeaders* headers,
+     const GURL& url,
+@@ -423,8 +440,9 @@ void AddAdditionalRequestHeaders(
+   // https://w3c.github.io/webappsec/specs/upgrade/#feature-detect
+   headers->SetHeaderIfMissing("Upgrade-Insecure-Requests", "1");
+ 
+-  headers->SetHeaderIfMissing(net::HttpRequestHeaders::kUserAgent,
+-                              ComputeUserAgentValue(user_agent_override));
++  headers->SetHeaderIfMissing(
++      net::HttpRequestHeaders::kUserAgent,
++      ComputeUserAgentValueForProfile(user_agent_override, browser_context));
+ 
+   if (!render_prefs.enable_referrers) {
+     *referrer =
+@@ -6994,7 +7012,8 @@ void NavigationRequest::OnRedirectChecksComplete(
+     if (!devtools_user_agent_override_) {
+       headers_update_params.modified_headers.SetHeader(
+           net::HttpRequestHeaders::kUserAgent,
+-          ComputeUserAgentValue(GetUserAgentOverride()));
++          ComputeUserAgentValueForProfile(GetUserAgentOverride(),
++                                          browser_context));
+     }
+   }
+ 
+@@ -11715,8 +11734,9 @@ void NavigationRequest::SetIsOverridingUserAgent(bool override_ua) {
+         is_overriding_user_agent(), frame_tree_node_, &headers,
+         common_params_->url);
+   }
+-  headers.SetHeader(net::HttpRequestHeaders::kUserAgent,
+-                    ComputeUserAgentValue(GetUserAgentOverride()));
++  headers.SetHeader(
++      net::HttpRequestHeaders::kUserAgent,
++      ComputeUserAgentValueForProfile(GetUserAgentOverride(), browser_context));
+   begin_params_->headers = headers.ToString();
+   // |request_headers_| comes from |begin_params_|. Clear |request_headers_| now
+   // so that if |request_headers_| are needed, they will be updated.
+
+-- 
+2.43.0
+

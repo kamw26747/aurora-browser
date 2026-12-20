@@ -1,4 +1,4 @@
-# 内核补丁队列(v2:已落地 18 条,后续按能力编号)
+# 内核补丁队列(v2:已落地 19 条,后续按能力编号)
 
 > 路线(见 docs/04):以移植 [fingerprint-chromium](https://github.com/adryfish/fingerprint-chromium) 的
 > 18 条(BSD-3)为主,缺口取 Cromite(GPL-3,本项目整体已 GPL-3.0),剩余自研。
@@ -21,6 +21,7 @@
 | 0002 | `0002-propagate-switches-and-link-component.patch` | `render_process_host_impl.cc` 的 `kSwitchNames` 加 15 个开关(0004 增至 16)(插入点在条件编译块外,Android 生效);`content/browser/BUILD.gn` 加 `//components/ungoogled` 依赖(否则 component 的 `.cc` 没人依赖、不编译、链接缺符号) | `patches_check` 通过;插入点按基线逐行核对 |
 | 0003 | `0003-per-env-renderer-switches.patch` | 新增 `content/browser/renderer_host/aurora_env_switches.{h,cc}`;在 `AppendRendererCommandLine` 里按本 renderer 所属 `StoragePartition::GetPath()` 向上找 `aurora-env.switches`,把其中开关追加到该渲染进程命令行。白名单只收这 15 个名字(0004 补到 16),超过 16KB 拒读 | `patches_check` 通过;待下一轮 stage 编过 |
 | 0004 | `0004-user-agent-client-hints.patch` | 移植上游 `002`:新增 `components/ungoogled/fingerprint_{data,seed}.{h,cc}`(版本池刷新到 162 + Android 平台池 + FNV 种子选池,替代上游十进制 int 种子);`user_agent_metadata.{h,cc}` 里实现 `UpdateUserAgentMetadataFingerprint` / `GetUserAgentFingerprintBrandInfo`;`user_agent_utils.cc` 覆盖 UA 串平台与品牌后缀(含 Android 宿主仿真桌面时去掉 `Mobile`);`navigator.cc`/`navigator_base.cc` 覆盖 `navigator.platform`;`navigator_ua.cc`/`frame_fetch_context.cc`/`client_hints.cc` 三处调用点;新开关 `--fingerprint-device-model`(0001/0002/0003 各一行,共 16 个);blink/embedder_support/content 的 BUILD.gn 依赖与 DEPS 放行 | `patches_check` 4 条顺序重放通过;`SeedSelect` 与元数据覆盖在 mock base 上用 g++ 编译断言通过(android / windows+edge / 无开关) |
+| 0004b | `0004b-ua-browser-side-env.patch` | 补 0004 缺口:`components/ungoogled/ungoogled_switches.{h,cc}` 新增 `HasFingerprintSwitch()`/`GetFingerprintSwitchValue()` + 线程局部 `ScopedFingerprintSwitchOverrides`(有覆盖先查覆盖表,查不到回退 `base::CommandLine`,与 0003「全局默认 + 环境后写覆盖」一致);`fingerprint_seed.cc` 与 `user_agent_metadata.cc`、`user_agent_utils.cc` 改走助手;`content/browser/renderer_host/aurora_env_switches.{h,cc}` 新增 `ReadEnvSwitchesForPartition()`(白名单解析 + 按路径/mtime 缓存);`client_hints.cc` 与 `navigation_request.cc`(三处导航 UA 头)按 frame 所属 `BrowserContext::GetPath()` 读清单并装作用域 | 开关覆盖(优先/回退/嵌套/无值)桩测试通过;`patches_check` 19 条顺序重放通过 |
 | 0005 | `0005-timezone-per-env.patch` | 移植上游 `018`(162 基线无冲突,但只取语义未照抄实现):`core/timezone/timezone_controller.cc` 里 ① `GetCurrentTimezoneId()` 返回开关值(构造时 `host_timezone_id_` 落成环境时区,`SetTimeZoneOverride`/`ClearTimeZoneOverride` 语义不变);② `Init()` 里 `SetIcuTimeZoneAndNotifyV8(开关值)`(换 ICU 默认时区 + 刷新 V8 DateCache/Worker);③ `OnTimeZoneChange()` 里忽略宿主下发的真机时区。ICU 未知 id 用探针判合法性,非法值按未设置处理 | `patches_check` 5 条顺序重放通过;待真实编译 |
 | 0006 | `0006-automation-signals.patch` | 移植上游 `009`+`010`(162 基线 `git apply` 无冲突原样落上):`Navigator::webdriver()` 去掉 `AutomationControlledEnabled()` 短路(只留 `probe::ApplyAutomationOverride` 结果);`headless` 的 `kHeadlessProductName` 由 `HeadlessChrome` 改 `Chrome`。上游 `007`(Element 加非标准 `fakeShadowRoot`)**暂不采用**:新增可被特征枚举的 JS 表面,收益不抵暴露风险 | `patches_check` 7 条顺序重放通过 |
 | 0007 | `0007-hardware-and-memory.patch` | 移植上游 `005`+`021` 合并: `hardwareConcurrency()` 显式开关优先(`base::StringToUint`,非法值按未设置),否则按种子从 `{4,6,8,10,12,16,24}` 选(标签 `hw:concurrency`);`deviceMemory()` 按种子从 `{8,16,32}` 选(标签 `hw:device-memory`)。**改了上游的种子解析**:`std::stoull(十六进制种子)` 会抛 `std::invalid_argument` 崩渲染进程,统一换 `SeedSelect`;`core/DEPS` 放行 `+base/strings/string_number_conversions.h` | `patches_check` 通过;种子选池同 0004 的 mock 单测 |
@@ -65,13 +66,13 @@
 
 ## 下一步队列
 
-**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018 已在本轮全部落地(明细见上表),表中保留原评估备注备查;剩余 0004b 与 0019~0024 待做。重排的原因是把 14 条
+**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018 与 0004b 已全部落地(明细见上表),表中保留原评估备注备查;剩余 0018b / 0017b / 0011b 与 0019~0024 待做。重排的原因是把 14 条
 上游补丁先整批试打了一遍(见下"批量试打结果"),按"能自动落的先落、有依赖的排在
 依赖之后、要人工修的往后放"排。
 
 | # | Slug | 上游来源 | 注入点 | 依赖字段 | 状态 / 要改什么 |
 |---|---|---|---|---|---|
-| 0004b | `ua-browser-side-env` | 自研(补 0004 缺口) | 按 `BrowserContext`/`StoragePartition` 路径读环境清单:导航请求头(`client_hints.cc`)、WebContents 级 UA 串 / UA-CH 覆盖(与 0020 同机制) | 品牌/版本/platform/机型(浏览器进程侧) | 待做 |
+| 0004b | `ua-browser-side-env` | 自研(补 0004 缺口) | 按 `BrowserContext`/`StoragePartition` 路径读环境清单:导航请求头(`client_hints.cc`)、WebContents 级 UA 串 / UA-CH 覆盖(与 0020 同机制) | 品牌/版本/platform/机型(浏览器进程侧) | ✅ **已合入**(见上表):导航 UA 与 UA-CH 请求头已按 Profile 读 `aurora-env.switches`;WebContents 级 override 仍走 DevTools 语义 |
 | 0008 | `webgl-gpu-info` | 011(122KB) | `webgl_rendering_context_base.cc`、`webgl2_rendering_context_base.cc`、新增 `webgl_fingerprint.{h,cc}`、`components/ungoogled/webgl_config_data.h` | gpu | ✅ **已合入**(见上表;原评估备注保留) 自动打上(`-F3`),但三处要改:① `StringToUint64(种子)` → `SeedSelect`,否则恒选 config[0];② fuzz 把 `GL_VENDOR` 分支的指纹块插到了 `return` 之后(死代码),要挪回 `return` 前;③ `platform=android` 目前直接 `return nullptr`(只有 windows/macos 配置表)→ 要么补 Android GPU 配置池,要么先接受"Android 人格不伪装 GPU"(缺口) |
 | 0009 | `webgl-read-pixels` | 016 | 同上 | 种子 | ✅ **已合入**(见上表;原评估备注保留) 自动打上(`-F3`),依赖 0008(include 其头)与 0011(`ShuffleSubchannelColorData`) |
 | 0010 | `webgl-getparameter-timing` | 020 | `webgl_fingerprint.{h,cc}` + `webgl_rendering_context_base.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 自动打上(`-F3`),依赖 0008;需过一遍种子用法 |
@@ -115,7 +116,7 @@
 
 | 缺口 | 现象 | 归口 |
 |---|---|---|
-| 浏览器进程读不到 per-env 开关 | 0003 只把 `aurora-env.switches` 追加到**渲染进程**命令行;浏览器进程里 `client_hints.cc`(导航请求头 `Sec-CH-UA-*`)、`WebContents` 级 UA 串仍读浏览器进程命令行,per-env 下是空转(不产生错误值,但也不伪装)。Android 上 JS 的 `navigator.userAgent` 也来源于浏览器进程下发的 UA 串 | 0004b(与 0019 的 per-profile 网络同机制:按 `BrowserContext::GetPath()` 读清单) |
+| 浏览器进程其余 per-env 消费点 | 0004b 已接上导航 UA 与 UA-CH 请求头(按 `BrowserContext::GetPath()` 读清单 + `ScopedFingerprintSwitchOverrides`);浏览器进程里其它读 `--fingerprint-*` 的地方(如后续 0019~0022 的网络/WebRTC/媒体策略)仍需各自装作用域,否则拿到的是全局默认值。开启 `is_overriding_user_agent`(DevTools)的导航按显式 override 优先,不走环境 UA | 在各补丁内按需接(用 0004b 的同一个作用域助手);同机制归 0020 |
 | Android 平板 `mobile` 位 | `platform=android` 时 `metadata->mobile` 固定为 `true`;平板人格(默认请求桌面版)应可为 `false`,需要单独的形态位 | 0004b 或 0018b(屏幕/视口) |
 | `form_factors` | 未覆盖(UA-CH 的 `Sec-CH-UA-Form-Factors`) | 0018b |
 | 只改时区不改时钟 | `--timezone` 只换 ICU 默认时区;`Date.now()` / `performance.now()` 仍是真实 UTC 时间,不改时钟偏移与时间加速 | 不做(指纹面只要求时区一致) |
@@ -139,7 +140,7 @@
 - [x] 指纹核心 `kernel/aurora/fingerprint/`(65569 项断言通过,尚未接进 GN)
 - [x] 0001 开关组件、0002 透传 + 依赖、0003 按环境追加
 - [x] 0004 UA/UA-CH(渲染进程侧:UA-CH、navigator.platform、UA 串品牌/平台;上游 002 适配 162 基线 + 种子模型 + Android)
-- [ ] 0004b 浏览器进程侧按 BrowserContext 注入(导航请求头与 WebContents 级 UA,见下"已知缺口")
+- [x] 0004b 浏览器进程侧按 BrowserContext 注入(导航请求头 UA 与 UA-CH;`ScopedFingerprintSwitchOverrides` + `ReadEnvSwitchesForPartition` 缓存,见上表)
 - [x] 0005 时区(per-env,`--timezone`;上游 018 语义,实现改为 `Init()` 装一次 + 忽略宿主变更,不破坏 DevTools override)
 - [x] 0006 自动化信号(webdriver / headless UA)、0007 硬件并发与设备内存(种子选池)
 - [x] 0008~0010 WebGL 三条(种子改 SeedSelect、修 fuzz 落点、补 Android GPU 池 5 款、readPixels、时序)
