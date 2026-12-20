@@ -1,0 +1,88 @@
+From 0023c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:30:00 +0800
+Subject: [PATCH] =?UTF-8?q?0023:=20telemetry-off=20(=E5=8E=BB=E9=81=A5=E6=B5=8B=20-=20Origin=20Trials=20=E9=BB=98=E8=AE=A4=E7=A6=81=E7=94=A8)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ungoogled-chromium core 去遥测思路选摘,按 162 基线与 M1 目标
+(content_shell_apk)重新裁剪:只改真正进包且可达的遥测面。审计结论
+(2026-12-20,162.0.8228.0):
+
+- Origin Trials(唯一动手项):ShellOriginTrialPolicy::IsOriginTrialsSupported()
+  原生恒返回 true,服务端可用 `Origin-Trial` 响应头远程启用实验特性 ——
+  content_shell 里唯一真正"远程可控"的默认开启面,破坏"同内核同版本下
+  所有环境行为一致"的指纹前提,也构成未经同意的远程配置通道。0023 改为
+  默认禁用;debug 回开用普通命令行 switch `--aurora-enable-origin-trials`
+  (不是环境清单开关,不进 0003 白名单;浏览器/渲染进程都要传)。
+- metrics/UMA:content_shell 的字段试验路径用
+  `metrics::TestEnabledStateProvider(consent=false, enabled=false)`,且
+  shell 未实例化 MetricsService/上传器 -> 无上报(不动)。
+- 字段试验 Finch:ShellContentBrowserClient::CreateFeatureListAndFieldTrials()
+  走 content/test SetupFieldTrials():VariationsServiceClient
+  GetURLLoaderFactory() 返回 nullptr,不联网拉 seed;按二进制内置的
+  fieldtrial_testing_config 启用实验特性(确定性,所有环境一致,不动;
+  Android 上的 GetVariationsFirstRunSeed() 只在系统已有 Chrome seed pref
+  时导入,我们宿主没有 -> 实际不生效)。
+- 崩溃上报:crashpad 只在显式 `--enable-crash-reporter` 时初始化,且
+  ShellCrashReporterClient 无上传 URL(只写本地目录);该开关在 0003
+  环境清单白名单之外,清单无法注入(不动,纵深防御成立)。
+- 广告 API(FLEDGE/Topics/Attribution):162 里 FLEDGE/Topics 已不在
+  content/browser;广告 API 由 content::kPrivacySandboxAdsAPIsOverride
+  (默认 disabled)控制(不动)。Attribution Reporting 还需权限策略,
+  M2 再核。
+- chrome 层(组件更新器/Safe Browsing/UKM/Pings/Domain Reliability)不进
+  content_shell 包;M2 切 chrome_public_apk 时需重新审计(缺口表)。
+---
+ .../shell/common/shell_origin_trial_policy.cc | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/content/shell/common/shell_origin_trial_policy.cc b/content/shell/common/shell_origin_trial_policy.cc
+index a885136..390750c 100644
+--- a/content/shell/common/shell_origin_trial_policy.cc
++++ b/content/shell/common/shell_origin_trial_policy.cc
+@@ -5,7 +5,9 @@
+ #include "content/shell/common/shell_origin_trial_policy.h"
+ 
+ #include <algorithm>
++#include <string_view>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "content/public/common/content_features.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
+@@ -14,6 +16,11 @@ namespace content {
+ 
+ namespace {
+ 
++// Aurora(0023): 默认禁用 Origin Trials 的回开开关(debug 排查用)。该开关不是
++// 环境清单开关(不进 0003 白名单),只是普通命令行 switch,需要时手动传。
++constexpr std::string_view kAuroraEnableOriginTrials =
++    "aurora-enable-origin-trials";
++
+ // This is the public key which the content shell will use to enable origin
+ // trial features. Trial tokens for use in web tests can be created with the
+ // tool in /tools/origin_trials/generate_token.py, using the private key
+@@ -33,7 +40,17 @@ ShellOriginTrialPolicy::ShellOriginTrialPolicy() {
+ ShellOriginTrialPolicy::~ShellOriginTrialPolicy() {}
+ 
+ bool ShellOriginTrialPolicy::IsOriginTrialsSupported() const {
+-  return true;
++  // Aurora(0023): 默认禁用 Origin Trials。服务端可通过 `Origin-Trial` 响应头
++  // 远程启用实验特性 —— 这是 content_shell 里唯一真正"远程可控"的默认开启
++  // 面,会破坏"同内核同版本下所有环境行为一致"的指纹前提,也构成一条
++  // 未经同意的远程配置通道(遥测面审计,docs/06 §1.6)。浏览器进程与渲染
++  // 进程都会走到这里,debug 回开时两侧命令行都要带该开关。
++  if (base::CommandLine::InitializedForCurrentProcess() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          std::string(kAuroraEnableOriginTrials))) {
++    return true;
++  }
++  return false;
+ }
+ 
+ const std::vector<blink::OriginTrialPublicKey>&
+-- 
+2.43.0
+
