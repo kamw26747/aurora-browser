@@ -98,7 +98,9 @@ env:
   NINJA_JOBS: '4'
   MIN_FREE_GB: '62'
   APK_RELEASE: aurora-${{ inputs.chromium_rev }}
-  CCACHE_RELEASE: ccache-${{ inputs.chromium_rev }}${{ inputs.arch == 'arm64' && '' || format('-{0}', inputs.arch) }}
+  # 注意:GitHub 表达式里空串 '' 是假值,`cond && '' || x` 会掉到 x(arm64 因此被拼成
+  # -arm64,找不到既有的 ccache-<rev> 车道而全量冷编)。两个分支都给非空串。
+  CCACHE_RELEASE: ${{ inputs.arch == 'arm64' && format('ccache-{0}', inputs.chromium_rev) || format('ccache-{0}-{1}', inputs.chromium_rev, inputs.arch) }}
 
 jobs:
   # --------------------------------------------------------------------- #
