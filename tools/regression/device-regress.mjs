@@ -140,11 +140,23 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // ---------------------------------------------------------------------------
 // 本地静态服务 + adb reverse
 // ---------------------------------------------------------------------------
-async function startStaticServer(pageFile, port) {
+async function startStaticServer(pageFile, port, headerLog) {
   const html = fs.readFileSync(pageFile);
   for (let p = port; p < port + 20; p++) {
     const srv = http.createServer((req, res) => {
       const u = (req.url || '/').split('?')[0];
+      // 记录页面导航请求的协议层请求头:0027 的 Accept-Language 与 0004b 的 UA-CH
+      // 在页面 JS 里读不到,只能由服务端观测(每次 runOnce 开始前清空)。
+      if (headerLog && (u === '/aurora-report.html' || u === '/')) {
+        headerLog.push({
+          path: u,
+          userAgent: String(req.headers['user-agent'] || ''),
+          acceptLanguage: String(req.headers['accept-language'] || ''),
+          secChUa: String(req.headers['sec-ch-ua'] || ''),
+          secChUaMobile: String(req.headers['sec-ch-ua-mobile'] || ''),
+          secChUaPlatform: String(req.headers['sec-ch-ua-platform'] || ''),
+        });
+      }
       if (u === '/aurora-report.html' || u === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(html);
@@ -265,6 +277,7 @@ async function collectFromPage(cdp, timeoutMs) {
 // ---------------------------------------------------------------------------
 async function runOnce(ctx, scenario, repeatIdx) {
   const { opt, adb, url, queue } = ctx;
+  if (ctx.headerLog) ctx.headerLog.length = 0;
   const t0 = Date.now();
   const logs = [];
   const tag = `${scenario.name}#${repeatIdx}`;
@@ -435,6 +448,7 @@ async function runOnce(ctx, scenario, repeatIdx) {
       mdns: result.webrtc.mdnsCandidates,
       count: result.webrtc.candidateCount,
     } : null,
+    net: ctx.headerLog && ctx.headerLog.length ? ctx.headerLog[ctx.headerLog.length - 1] : null,
     file: path.basename(rawPath),
     screenshot: shotPath ? path.basename(shotPath) : '',
     duration_ms: durationMs,
@@ -509,14 +523,15 @@ async function main() {
     adb.install(opt.apk);
   }
 
-  const { srv, port } = await startStaticServer(opt.page, opt.port);
+  const headerLog = [];
+  const { srv, port } = await startStaticServer(opt.page, opt.port, headerLog);
   const rev = adb.run(['reverse', `tcp:${port}`, `tcp:${port}`]);
   if (rev.status !== 0) {
     srv.close();
     throw new Error(`adb reverse 失败: ${(rev.stdout + rev.stderr).trim()}`);
   }
   const url = `http://localhost:${port}/aurora-report.html?auto=1`;
-  const ctx = { opt, adb, url };
+  const ctx = { opt, adb, url, headerLog };
 
   const scenarioRuns = {};
   const resultByName = {};
@@ -568,6 +583,8 @@ async function main() {
       console.log(`   UA=${e.userAgent}`);
       console.log(`   tz=${e.timezone} screen=${JSON.stringify(e.screen)} viewport=${JSON.stringify(e.viewport)} dpr=${e.devicePixelRatio}`);
       if (e.uaHigh) console.log(`   uaHigh=${JSON.stringify(e.uaHigh)}`);
+      const net = runs[0].net;
+      if (net) console.log(`   Accept-Language=${net.acceptLanguage} | UA-CH=${net.secChUa} mobile=${net.secChUaMobile} platform=${net.secChUaPlatform}`);
     }
     if (runs[0].webrtc) console.log(`   webrtc rawLocalIps=${JSON.stringify(runs[0].webrtc.rawLocalIps)} mdns=${runs[0].webrtc.mdns} count=${runs[0].webrtc.count}`);
     if (Object.keys(runs[0].errors).length) console.log(`   段异常: ${JSON.stringify(runs[0].errors)}`);

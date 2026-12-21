@@ -66,10 +66,12 @@ adb shell am start -n org.chromium.content_shell_apk/.ContentShellActivity \
 #    连 DevTools 在 Console 里跑 collectAll() 取 JSON。
 #    换环境 B 时重复 step 2 的 force-stop,再换种子/机型/屏幕开关启动。
 
-> 注:`commandLineArgs` 走的是**命令行开关**路径(0001/0002),不经过 0003/0004b 的
-> `aurora-env.switches` 文件读取;文件读取要等 Core 壳把环境目录建出来后由 `ProfileStore`
-> 写入并用 `com.aurora.core` 启动。两条路径读的是同一批开关,所以补丁行为在这里都能验。
-> 后续 Console 的 `ControlClient` 也会在阶段 0 兼容 `content_shell_apk` 的调试启动。
+> 注:`commandLineArgs` 走的是**命令行开关**路径(0001/0002);正式壳由 Core 把
+> `aurora-env.switches` 写到环境目录、内核按 `StoragePartition::GetPath()` 向上读(0003/0004b)。
+> M1 的 content_shell 是 in-memory BrowserContext(`GetPath()` 为空),没有清单文件可读,
+> **0028** 因此让 `ReadEnvSwitchesForPartition()` 在无清单时回退到 `ReadEnvSwitchesFromCommandLine()`
+> (仅命令行带 `--fingerprint` 时生效),浏览器进程侧消费点(0020 网络/0021 media 盐/0027
+> `Accept-Language` 头)在调试启动形态下同样生效。两条路径读的是同一批开关。
 
 ## 真机回归步骤(首批)
 
@@ -106,7 +108,14 @@ node tools/regression/device-regress.mjs \
 
 - 场景定义在 `scenarios.json`(A:Pixel 8 Pro/Android 15/新加坡;B:Pixel 9/Android 14/东京)。
   每个开关值里**不能有逗号**(`--esa` 是逗号分隔的 `String[]`);改了机型/种子/屏幕请成对
-  更新两组,否则跨场景对比可能只有 `env` 一段不同。
+  更新两组,否则跨场景对比可能只有 `env` 一段不同。两个场景都带
+  `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`(让 ReDroid 有可枚举的
+  假摄像头/麦克风,否则 0021 的计数截断与合成标签无从体现),A 的
+  `--fingerprint-media-video-count=0`(只留音频输入)与 B 的默认计数形成对照。
+- 每次运行还会把回归页那次请求的**请求头**记进结果 JSON 的 `net` 字段
+  (`userAgent`/`acceptLanguage`/`secChUa`/`secChUaMobile`/`secChUaPlatform`),并在终端摘要打印
+  `Accept-Language=... | UA-CH=...`:用来核对 0004/0004b/0018b 的请求头与 JS 侧 UA-CH 一致、
+  0027 的 `Accept-Language` 按环境切换(0028 修复后才会在调试启动形态出现)。
 - 输出在 `device-out/`:每次的原始 JSON、截图、汇总 `summary.json`(`device-out/` 已被
   `.gitignore` 忽略,里面含测试种子)。
 - 退出码:0 全部通过;1 判定不通过(不稳定或跨场景 `overall_hash` 相同);2 环境/参数错误。

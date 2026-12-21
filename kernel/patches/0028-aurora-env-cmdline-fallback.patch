@@ -1,0 +1,199 @@
+From 002800280028002800280028002800280028002800280028002800280028 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 22 Dec 2026 07:10:00 +0800
+Subject: [PATCH] 0028: 浏览器进程按命令行回退读取环境开关(M1 content_shell 生效)
+ + 补 0022 白名单遗漏
+
+实测(M1 x64 29 补丁包 + ReDroid,fake 媒体设备/自动授权场景)发现:0021 的
+设备盐/截断/标签在 content_shell 命令行直传环境(--esa commandLineArgs)下
+完全没生效(deviceId 每次冷启动都变、label 仍是 "Fake ..." 原值、
+--fingerprint-media-video-count=0 也没把 videoinput 截掉),0027 的
+Accept-Language 头两环境都恒为 "en-us,en"(应为 en-SG/ja-JP 的 q 列表)。
+
+根因:这三个浏览器进程侧消费点(0020 代理/DoH/QUIC、0021 media 盐、
+0027 语言头)都调用 ReadEnvSwitchesForPartition(browser_context->GetPath())
+只读 Profile 目录里的 aurora-env.switches;而 content_shell 的
+ShellBrowserContext 是 in-memory 的(GetPath() 为空),M1 也没有清单文件,
+于是永远返回空 —— 0021 更是看到空 path 就提前 return。
+
+修复:
+- content/browser/renderer_host/aurora_env_switches.{h,cc}: 新增
+  ReadEnvSwitchesFromCommandLine():把浏览器进程命令行里命中白名单的开关
+  收集成与清单同构的 (name,value) 列表;仅当命令行带 --fingerprint(确认是
+  命令行环境,即 M1 形态)时返回非空,正式壳(每环境有文件、命令行无种子)
+  不受影响。ReadEnvSwitchesForPartition 在找不到清单文件时自动回退到它,
+  因此 0020/0027 的消费点无需改动即可在 M1 生效。
+- content/public/browser/content_browser_client.cc: AuroraMediaDeviceIDSalt
+  ForContext 去掉 "path 为空直接返回空串" 的提前退出,让 0021 也走上面的
+  回退;有 Profile 路径仍是优先读文件(正式壳行为不变)。
+- 顺手补 0022 的遗漏:0022 只把 kFingerprintSensors 加进 0002 的
+  kSwitchNames(渲染透传),没加进本文件的 kAllowed(白名单)—— per-env
+  清单模式下 --fingerprint-sensors 会被白名单丢弃。这里把它加入白名单
+  (列表整体提成 kAllowedEnvSwitches 供两处共用,非 constexpr:元素是外部
+  const char 数组地址)。
+
+验证(待重编后):x64 包 + ReDroid 回归(场景已加
+--use-fake-device-for-media-stream 与 --use-fake-ui-for-media-stream,
+A 的 video-count=0、B=4):
+  * media: A/B 设备数不同(video 0 vs 1)、deviceId/groupId 哈希同环境两次
+    一致且 A/B 不同、label 合成(不再出现 "Fake ..." 原文);
+  * Accept-Language: A= en-SG 展开列表、B= ja-JP 展开列表;
+  * 其它 8 段保持既有的 A/B 差异与同环境稳定。
+
+---
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index ada8d4c..fa7983d 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -22,39 +22,45 @@
+ namespace content::aurora {
+ namespace {
+ 
+-// 唯一可被环境清单写入的集合(0001~0019 的 18 个与 0002 推进 kSwitchNames 的
+-// 集合一致;0020 新增的三个网络开关只给浏览器进程用,不进 kSwitchNames)。
++// 唯一可被环境清单/命令行环境模式写入的集合(0001~0019 的 18 个与 0002 推进
++// kSwitchNames 的集合一致;0020 新增的三个网络开关只给浏览器进程用,不进
++// kSwitchNames)。0028 把 0022 遗漏的 kFingerprintSensors 补进来,使
++// --fingerprint-sensors 在 per-env 清单/命令行环境模式下都不被白名单丢弃。
++// 不能写成 constexpr:元素是外部 const char 数组的地址,不是常量表达式。
++const std::string_view kAllowedEnvSwitches[] = {
++    switches::kFingerprint,
++    switches::kFingerprintBrand,
++    switches::kFingerprintBrandVersion,
++    switches::kFingerprintDeviceModel,
++    switches::kFingerprintFormFactors,
++    switches::kFingerprintDeviceScaleFactor,
++    switches::kFingerprintHardwareConcurrency,
++    // Aurora(0027): UI language / locale(渲染进程 + 本环境网络上下文)。
++    switches::kFingerprintLanguage,
++    // Aurora(0028): 补齐 0022 遗漏 —— 传感器开关也属于环境开关白名单。
++    switches::kFingerprintSensors,
++    switches::kFingerprintLocation,
++    switches::kFingerprintPlatform,
++    switches::kFingerprintPlatformVersion,
++    switches::kFingerprintScreenHeight,
++    switches::kFingerprintScreenWidth,
++    switches::kFingerprintTimezone,
++    switches::kFingerprintWebrtcPolicy,
++    switches::kFingerprintingCanvasImageDataNoise,
++    switches::kFingerprintingCanvasMeasureTextNoise,
++    switches::kFingerprintingClientRectsNoise,
++    switches::kDisableSpoofing,
++    // Aurora(0020): 每环境网络出口,只被浏览器进程消费。
++    switches::kFingerprintProxy,
++    switches::kFingerprintDohTemplate,
++    switches::kFingerprintDisableQuic,
++    // Aurora(0021): 媒体设备枚举伪装,只被浏览器进程消费。
++    switches::kFingerprintMediaVideoCount,
++    switches::kFingerprintMediaAudioCount,
++};
++
+ bool IsAllowedName(std::string_view name) {
+-  static const std::string_view kAllowed[] = {
+-      switches::kFingerprint,
+-      switches::kFingerprintBrand,
+-      switches::kFingerprintBrandVersion,
+-      switches::kFingerprintDeviceModel,
+-      switches::kFingerprintFormFactors,
+-      switches::kFingerprintDeviceScaleFactor,
+-      switches::kFingerprintHardwareConcurrency,
+-      // Aurora(0027): UI language / locale(渲染进程 + 本环境网络上下文)。
+-      switches::kFingerprintLanguage,
+-      switches::kFingerprintLocation,
+-      switches::kFingerprintPlatform,
+-      switches::kFingerprintPlatformVersion,
+-      switches::kFingerprintScreenHeight,
+-      switches::kFingerprintScreenWidth,
+-      switches::kFingerprintTimezone,
+-      switches::kFingerprintWebrtcPolicy,
+-      switches::kFingerprintingCanvasImageDataNoise,
+-      switches::kFingerprintingCanvasMeasureTextNoise,
+-      switches::kFingerprintingClientRectsNoise,
+-      switches::kDisableSpoofing,
+-      // Aurora(0020): 每环境网络出口,只被浏览器进程消费。
+-      switches::kFingerprintProxy,
+-      switches::kFingerprintDohTemplate,
+-      switches::kFingerprintDisableQuic,
+-      // Aurora(0021): 媒体设备枚举伪装,只被浏览器进程消费。
+-      switches::kFingerprintMediaVideoCount,
+-      switches::kFingerprintMediaAudioCount,
+-  };
+-  for (const std::string_view allowed : kAllowed) {
++  for (const std::string_view allowed : kAllowedEnvSwitches) {
+     if (name == allowed) {
+       return true;
+     }
+@@ -174,7 +180,10 @@ std::vector<std::pair<std::string, std::string>> ReadEnvSwitchesForPartition(
+     const base::FilePath& storage_partition_path) {
+   const base::FilePath file = FindEnvSwitchesFile(storage_partition_path);
+   if (file.empty()) {
+-    return {};
++    // Aurora(0028): 找不到清单(路径为空 = content_shell 的 in-memory
++    // BrowserContext,或 M1 命令行直传环境的调试形态)时回退到浏览器进程
++    // 命令行上的白名单开关,让 0020/0021/0027 等浏览器进程消费点在 M1 也生效。
++    return ReadEnvSwitchesFromCommandLine();
+   }
+ 
+   base::File::Info info;
+@@ -207,4 +216,25 @@ std::vector<std::pair<std::string, std::string>> ReadEnvSwitchesForPartition(
+   return switches;
+ }
+ 
++std::vector<std::pair<std::string, std::string>>
++ReadEnvSwitchesFromCommandLine() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  // 只有命令行带环境种子(--fingerprint)时才当作"命令行环境"模式:正式壳下
++  // 浏览器进程命令行没有这些开关,不会把宿主默认值漏给各环境。
++  if (!command_line || !command_line->HasSwitch(switches::kFingerprint)) {
++    return {};
++  }
++  std::vector<std::pair<std::string, std::string>> result;
++  for (const std::string_view name : kAllowedEnvSwitches) {
++    const std::string switch_name(name);
++    if (!command_line->HasSwitch(switch_name)) {
++      continue;
++    }
++    result.emplace_back(switch_name,
++                        command_line->GetSwitchValueASCII(switch_name));
++  }
++  return result;
++}
++
+ }  // namespace content::aurora
+diff --git a/content/browser/renderer_host/aurora_env_switches.h b/content/browser/renderer_host/aurora_env_switches.h
+index 9e4496d..9d33585 100644
+--- a/content/browser/renderer_host/aurora_env_switches.h
++++ b/content/browser/renderer_host/aurora_env_switches.h
+@@ -59,6 +59,14 @@ CONTENT_EXPORT bool IsAllowedEnvSwitch(const std::string& name);
+ CONTENT_EXPORT std::vector<std::pair<std::string, std::string>>
+ ReadEnvSwitchesForPartition(const base::FilePath& storage_partition_path);
+ 
++// Aurora(0028): M1 调试形态(content_shell_apk 的命令行直传环境)没有 Profile
++// 目录/清单文件(ShellBrowserContext::GetPath() 为空)。此函数把浏览器进程
++// 命令行里命中白名单的开关收集成与清单同构的 (name,value) 列表;仅当命令行
++// 带 --fingerprint(确认是命令行环境)时返回非空,正式壳不受影响。
++// ReadEnvSwitchesForPartition 找不到清单文件时会自动回退到它。
++CONTENT_EXPORT std::vector<std::pair<std::string, std::string>>
++ReadEnvSwitchesFromCommandLine();
++
+ }  // namespace content::aurora
+ 
+ #endif  // CONTENT_BROWSER_RENDERER_HOST_AURORA_ENV_SWITCHES_H_
+diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
+index 3879af7..7fe466b 100644
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
+@@ -2072,9 +2072,9 @@ GetContentLanguageDetectionDriver() {
+ // 走原生默认行为。必须在 UI 线程调用(ReadEnvSwitchesForPartition 自带缓存)。
+ std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context) {
+   const base::FilePath path = context ? context->GetPath() : base::FilePath();
+-  if (path.empty()) {
+-    return std::string();
+-  }
++  // Aurora(0028): 不再在 path 为空时直接返回 —— content_shell 的 in-memory
++  // BrowserContext 没有 Profile 路径,但 ReadEnvSwitchesForPartition 此时会
++  // 回退到浏览器进程命令行上的环境开关(M1 命令行直传环境)。
+   const std::vector<std::pair<std::string, std::string>> env_switches =
+       content::aurora::ReadEnvSwitchesForPartition(path);
+ 
