@@ -71,6 +71,14 @@ on:
         required: true
         default: '1'
         type: string
+      force_republish:
+        description: 'APK 已存在时仍重编并覆盖发布旧产物(同一次运行内后续 stage 仍正常早停)'
+        required: true
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 concurrency:
   group: kernel-relay-${{ inputs.chromium_rev }}-${{ inputs.arch }}
@@ -168,10 +176,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IGNORE_FAILURE: ${{ inputs.ignore_failure }}
+          FORCE_REPUBLISH: ${{ inputs.force_republish }}
         run: |
           set -euo pipefail
+          apk_done=false
           if gh release view "$APK_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
               | grep -qx "aurora-core-${AURORA_ARCH}.apk"; then
+            apk_done=true
+            # force_republish: 只把"本次运行之前"发布的 APK 当作可覆盖的旧产物;
+            # 本次运行自己发布的(build-info run_id 相同)仍用于后续 stage 早停。
+            if [ "${FORCE_REPUBLISH:-false}" = "true" ]; then
+              mkdir -p "$RUNNER_TEMP/apk-info"
+              rm -f "$RUNNER_TEMP/apk-info/"*
+              gh release download "$APK_RELEASE" \
+                --pattern "aurora-build-info-${AURORA_ARCH}.txt" \
+                --dir "$RUNNER_TEMP/apk-info" --clobber >/dev/null 2>&1 || true
+              if grep -qx "run_id=${GITHUB_RUN_ID}" \
+                  "$RUNNER_TEMP/apk-info/aurora-build-info-${AURORA_ARCH}.txt" 2>/dev/null; then
+                : # 本次运行已产出,保持早停
+              else
+                apk_done=false
+              fi
+            fi
+          fi
+          if [ "$apk_done" = "true" ]; then
             echo "done=true" >> "$GITHUB_OUTPUT"
             echo "APK already published in $APK_RELEASE, nothing to do." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -436,10 +464,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IGNORE_FAILURE: ${{ inputs.ignore_failure }}
+          FORCE_REPUBLISH: ${{ inputs.force_republish }}
         run: |
           set -euo pipefail
+          apk_done=false
           if gh release view "$APK_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
               | grep -qx "aurora-core-${AURORA_ARCH}.apk"; then
+            apk_done=true
+            # force_republish: 只把"本次运行之前"发布的 APK 当作可覆盖的旧产物;
+            # 本次运行自己发布的(build-info run_id 相同)仍用于后续 stage 早停。
+            if [ "${FORCE_REPUBLISH:-false}" = "true" ]; then
+              mkdir -p "$RUNNER_TEMP/apk-info"
+              rm -f "$RUNNER_TEMP/apk-info/"*
+              gh release download "$APK_RELEASE" \
+                --pattern "aurora-build-info-${AURORA_ARCH}.txt" \
+                --dir "$RUNNER_TEMP/apk-info" --clobber >/dev/null 2>&1 || true
+              if grep -qx "run_id=${GITHUB_RUN_ID}" \
+                  "$RUNNER_TEMP/apk-info/aurora-build-info-${AURORA_ARCH}.txt" 2>/dev/null; then
+                : # 本次运行已产出,保持早停
+              else
+                apk_done=false
+              fi
+            fi
+          fi
+          if [ "$apk_done" = "true" ]; then
             echo "done=true" >> "$GITHUB_OUTPUT"
             echo "APK already published in $APK_RELEASE, nothing to do." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -616,6 +664,7 @@ jobs:
             echo "target=${AURORA_TARGET}"
             echo "stage=${{ matrix.stage }}"
             echo "runner_image=${ImageOS:-unknown}"
+            echo "run_id=${GITHUB_RUN_ID:-unknown}"
             echo "built_at=$(date -u +%FT%TZ)"
           } > "dist/aurora-build-info-${AURORA_ARCH}.txt"
           gh release upload "$APK_RELEASE" \
