@@ -25,7 +25,8 @@ app/src/main/java/com/aurora/console/
 │   └── EnvWriter.kt            # 派生环境种子 -> 渲染 -> 原子写(temp+rename,0700/0600)
 ├── seed/EnvSeed.kt             # HMAC-SHA256(master, "aurora:v1:env|"+envId) -> 64 hex(纯函数)
 ├── vault/MasterSeedVault.kt    # 32B 主种子,Android Keystore AES-256-GCM 包裹后落盘(备选:重新生成)
-└── control/ControlClient.kt    # 与 Core 的启动契约(Intent action/extras),阶段 1 替换为 AIDL
+├── control/ControlClient.kt    # 与 Core 的启动契约(Intent action/extras),阶段 1 替换为 AIDL
+└── control/ShellLauncher.kt    # M1 启动桥:未装 Core 时启 content_shell 并注入 commandLineArgs
 ```
 
 ## 开关清单与种子派生
@@ -83,3 +84,22 @@ cd console
 - [ ] KeystoreVault 代理凭据部分、环境导入导出加密包
 - [ ] AIDL 绑定替换 Intent 壳;`onProfileEvent` 驱动运行状态圆点
 - [ ] 本地自动化 API 与 RPA 桥接
+
+## M1 启动桥(无 adb 启动内核)
+
+手机上没有 adb/root 时,用 Console 也能按环境启动内核验证:
+
+1. 装 Console(`app-debug.apk`)与内核包 `aurora-core-<arch>.apk`(`org.chromium.content_shell_apk`);
+2. Console 里新建/编辑环境 → 保存(保存时 `ProfileStore.save` 会把清单写进
+   `files/AuroraEnvs/<envId>/aurora-env.switches`);
+3. 点「启动环境」→ `ControlClient.launch()` 发现未装 Core → 回退 `ShellLauncher.launch()`:
+   - `EnvWriter.write(profile)` 重写清单;
+   - `killBackgroundProcesses("org.chromium.content_shell_apk")`:Content Shell 是 `singleTask`
+     且 `CommandLine` 进程内只初始化一次,不杀进程切环境不会生效;
+   - `Intent(ACTION_VIEW)` 显式指向 `ContentShellActivity`,`commandLineArgs` extra 是清单逐行
+     解析出的 `String[]`(等价 `am start --esa commandLineArgs '...'`,值里的空格/逗号保留),
+     `NEW_TASK | CLEAR_TASK`,data 默认 `about:blank`;
+4. Content Shell 打开后即可在地址栏输入要访问的页面(或 `file://` 回归页)验证该环境指纹。
+
+限制:这条桥只服务 M1 的 `content_shell_apk` 形态;正式 Core(M2:同签名 AIDL、多 Profile 并行、
+`aurora-env.switches` 按 StoragePartition 路径生效)仍待 Core 壳落地。

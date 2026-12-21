@@ -80,7 +80,7 @@ private val FILTERS = listOf(
 @Composable
 fun ProfileListScreen(
     profiles: List<FingerprintProfile>,
-    coreInstalled: Boolean,
+    canLaunch: Boolean,
     onOpen: (String) -> Unit,
     onLaunch: (FingerprintProfile) -> Unit,
     onLaunchAll: (List<FingerprintProfile>) -> Unit,
@@ -188,9 +188,9 @@ fun ProfileListScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (!coreInstalled) {
+            if (!canLaunch) {
                 Banner(
-                    text = "未检测到 Aurora Core:环境可以编辑,但暂时不能启动。",
+                    text = "未检测到 Aurora Core 或内核包(Content Shell):环境可以编辑,但暂时不能启动。",
                     color = status.warn,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )

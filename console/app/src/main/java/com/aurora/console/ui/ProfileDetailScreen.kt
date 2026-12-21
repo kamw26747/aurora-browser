@@ -56,7 +56,7 @@ import com.aurora.console.ui.theme.MonoTextStyle
 @Composable
 fun ProfileDetailScreen(
     profile: FingerprintProfile,
-    coreInstalled: Boolean,
+    canLaunch: Boolean,
     issues: List<String>,
     onBack: () -> Unit,
     onEdit: () -> Unit,
@@ -126,12 +126,12 @@ fun ProfileDetailScreen(
                                 StatusPill(
                                     text = when {
                                         issues.isNotEmpty() -> "校验阻断"
-                                        !coreInstalled -> "无内核"
+                                        !canLaunch -> "无内核"
                                         else -> "未启动"
                                     },
                                     color = when {
                                         issues.isNotEmpty() -> status.danger
-                                        !coreInstalled -> status.warn
+                                        !canLaunch -> status.warn
                                         else -> status.neutral
                                     },
                                 )
@@ -151,7 +151,7 @@ fun ProfileDetailScreen(
                             Spacer(Modifier.height(14.dp))
                             Button(
                                 onClick = onLaunch,
-                                enabled = issues.isEmpty() && coreInstalled,
+                                enabled = issues.isEmpty() && canLaunch,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null)

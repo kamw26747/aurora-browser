@@ -31,11 +31,15 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     val context = LocalContext.current
     var profiles by remember { mutableStateOf(store.list()) }
     var coreInstalled by remember { mutableStateOf(control.isCoreInstalled()) }
+    var shellInstalled by remember { mutableStateOf(control.isShellInstalled()) }
+    var canLaunch by remember { mutableStateOf(control.canLaunch()) }
     val stack = remember { mutableStateListOf<Screen>(Screen.List) }
 
     fun reload() {
         profiles = store.list()
         coreInstalled = control.isCoreInstalled()
+        shellInstalled = control.isShellInstalled()
+        canLaunch = control.canLaunch()
     }
 
     fun push(screen: Screen) = stack.add(screen)
@@ -58,7 +62,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     fun launchAll(targets: List<FingerprintProfile>) {
         if (targets.isEmpty()) return
         if (!control.isCoreInstalled()) {
-            toast("未安装 Aurora Core,无法启动")
+            toast("批量启动需要 Aurora Core(当前仅单环境启动桥可用)")
             return
         }
         targets.forEach { control.launch(it) }
@@ -112,7 +116,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
         when (val screen = stack.last()) {
             is Screen.List -> ProfileListScreen(
                 profiles = profiles,
-                coreInstalled = coreInstalled,
+                canLaunch = canLaunch,
                 onOpen = { push(Screen.Detail(it)) },
                 onLaunch = { launch(it) },
                 onLaunchAll = { launchAll(it) },
@@ -129,7 +133,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                 } else {
                     ProfileDetailScreen(
                         profile = profile,
-                        coreInstalled = coreInstalled,
+                        canLaunch = canLaunch,
                         issues = emptyList(),
                         onBack = { pop() },
                         onEdit = { push(Screen.Edit(envId = profile.envId)) },
@@ -163,6 +167,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
 
             is Screen.Settings -> SettingsScreen(
                 coreInstalled = coreInstalled,
+                shellInstalled = shellInstalled,
                 profileCount = profiles.size,
                 usageBytes = store.usageBytes(),
                 onBack = { pop() },

@@ -32,6 +32,7 @@ import com.aurora.console.ui.components.SectionCard
 @Composable
 fun SettingsScreen(
     coreInstalled: Boolean,
+    shellInstalled: Boolean,
     profileCount: Int,
     usageBytes: Long,
     onBack: () -> Unit,
@@ -62,6 +63,10 @@ fun SettingsScreen(
                 SectionCard(title = "内核") {
                     InfoRow("Core", if (coreInstalled) "已安装" else "未安装")
                     InfoRow("版本 / ABI", if (coreInstalled) "待 AIDL version() 接入" else "—")
+                    InfoRow(
+                        "内核包(Content Shell)",
+                        if (shellInstalled) "已安装 · M1 启动桥可用" else "未安装",
+                    )
                     InfoRow("配置 Schema", "v1")
                 }
             }

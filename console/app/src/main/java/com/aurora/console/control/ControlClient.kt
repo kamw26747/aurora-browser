@@ -17,7 +17,10 @@ import com.aurora.console.model.FingerprintProfile
  *   - extras  : aurora.env_id (String), aurora.profile_json (String), aurora.config_version (Int)
  *   - 若 Core 未安装或 schema_version 高于其支持版本,这里只提示,不静默降级。
  */
-class ControlClient(private val context: Context) {
+class ControlClient(
+    private val context: Context,
+    private val shell: ShellLauncher = ShellLauncher(context),
+) {
 
     companion object {
         const val CORE_PACKAGE = "com.aurora.core"
@@ -28,13 +31,23 @@ class ControlClient(private val context: Context) {
     }
 
     fun isCoreInstalled(): Boolean = runCatching {
+        @Suppress("DEPRECATION")
         context.packageManager.getPackageInfo(CORE_PACKAGE, 0)
         true
     }.getOrDefault(false)
 
+    /** 内核包(content_shell_apk,M1 形态)是否已安装。 */
+    fun isShellInstalled(): Boolean = shell.isInstalled()
+
+    /** Core 契约或 M1 启动桥至少有一条可用。 */
+    fun canLaunch(): Boolean = isCoreInstalled() || shell.isInstalled()
+
     fun launch(profile: FingerprintProfile): Boolean {
         if (!isCoreInstalled()) {
-            Toast.makeText(context, "未安装 Aurora Core(内核 APK)", Toast.LENGTH_SHORT).show()
+            // M1:Core 壳尚未落地,直接启 content_shell_apk 并把清单开关作为
+            // commandLineArgs 注入(等价 am start --esa,手机无需 adb)。
+            if (shell.isInstalled()) return shell.launch(profile)
+            Toast.makeText(context, "未安装 Aurora Core,也未安装内核包", Toast.LENGTH_SHORT).show()
             return false
         }
         val intent = Intent(ACTION_LAUNCH_ENV).apply {
