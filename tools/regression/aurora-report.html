@@ -343,7 +343,10 @@ function collectGeometry() {
   host.innerHTML =
     '<div id="g1" style="position:absolute;left:3px;top:5px;width:120px;height:30px">geo</div>' +
     '<span id="g2" style="position:absolute;left:7px;top:60px">inline <b>bold</b> text</span>' +
-    '<div id="g3" style="position:absolute;left:0;top:0;width:50px;height:20px">zero</div>';
+    '<div id="g3" style="position:absolute;left:0;top:0;width:50px;height:20px">zero</div>' +
+    // g4 用 relative：0015 有意跳过「绝对定位且 left/top 固定」的元素(防 offsetLeft 穿帮),
+    // 必须放一个非绝对定位元素才能真正验证 clientRects 噪声生效。
+    '<div id="g4" style="position:relative;left:3px;top:90px;width:80px;height:24px">rel</div>';
   document.body.appendChild(host);
   const pick = (id) => {
     const el = document.getElementById(id);
@@ -355,7 +358,7 @@ function collectGeometry() {
       offset: [el.offsetWidth, el.offsetHeight, el.offsetLeft, el.offsetTop],
     };
   };
-  const out = { g1: pick("g1"), g2: pick("g2"), g3: pick("g3") };
+  const out = { g1: pick("g1"), g2: pick("g2"), g3: pick("g3"), g4: pick("g4") };
   host.remove();
   return out;
 }
