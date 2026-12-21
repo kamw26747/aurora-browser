@@ -20,6 +20,7 @@
         "--fingerprint-hardware-concurrency=9",
         "--fingerprint-webrtc-policy=disable_non_proxied_udp",
         "--timezone=Asia/Singapore",
+        "--fingerprint-language=en-SG",
         "--fingerprinting-canvas-image-data-noise",
         "--fingerprinting-canvas-measuretext-noise",
         "--fingerprinting-client-rects-noise"
@@ -42,6 +43,7 @@
         "--fingerprint-hardware-concurrency=8",
         "--fingerprint-webrtc-policy=relay",
         "--timezone=Asia/Tokyo",
+        "--fingerprint-language=ja-JP",
         "--fingerprinting-canvas-image-data-noise",
         "--fingerprinting-canvas-measuretext-noise",
         "--fingerprinting-client-rects-noise"

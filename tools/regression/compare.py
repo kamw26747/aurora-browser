@@ -36,7 +36,7 @@ SECTIONS = [
 
 # 应随环境(种子)变化的段 -> 对应补丁
 EXPECT_DIFF = {
-    "env": "screen/DPR/时区/UA-CH/形态位 (0004/0004b/0005/0018/0018b)",
+    "env": "screen/DPR/时区/UA-CH/形态位/语言 (0004/0004b/0005/0018/0018b/0027)",
     "hardware": "hardwareConcurrency/deviceMemory (0007)",
     "canvas": "getImageData/toDataURL/measureText (0011-0014)",
     "canvasBlob": "toBlob 噪声 (0012/0026)",

@@ -1,0 +1,350 @@
+From 002700270027002700270027002700270027002700270027002700270027 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 21:10:00 +0800
+Subject: [PATCH] 0027: per-env locale (navigator.languages + ICU default + Accept-Language)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+每环境 UI 语言 / locale:此前 27 条补丁没有一条覆盖语言 —— navigator.language
+恒为 en-US、Intl 默认 locale 恒为 en-US、Accept-Language 请求头随宿主,而
+0018 的 screen 与 0005 的时区已经按环境切换,时区东京/语言 en-US 是站点
+可直接判定的矛盾。
+
+开关: --fingerprint-language=<BCP-47 标签或逗号列表>,如 "ja-JP" 或
+       "ja-JP,ja"(0001 开关表 + 0002 渲染透传 + 0003/0004b 白名单共 28 个)
+
+三处消费同一来源(渲染进程按环境注入,网络侧按 Profile 清单):
+1. navigator.language / navigator.languages: Navigator::GetAcceptLanguages()
+   与 WorkerNavigator::GetAcceptLanguages() 优先返回开关值;Blink 的
+   ParseAndSanitize 按逗号切分,language 取首项。
+2. Intl.*(ICU 默认 locale):162 的 ICU 默认 locale 改成
+   base::i18n::SetDefaultIcuLocale(pass-key 只对 content::RendererMain 等
+   friended 函数开放),而上游只在 ChromeOS 分支里对 renderer 设置 ——
+   Android content_shell 的渲染进程停在 ICU 初始 "en-US",Intl 因此忽略
+   navigator.language。在 RendererMain 里、创建任何 V8 isolate 之前按开关
+   首个标签调用 SetDefaultIcuLocale;RenderThreadImpl::GetLocale() 同步优先
+   开关(Platform::DefaultLocale / Locale::DefaultLocale 也一致)。
+3. Accept-Language 请求头:StoragePartitionImpl 的 InitNetworkContext()
+   已经按 Profile 读 aurora-env.switches(0020),新增分支把开关值展开成
+   Chrome 风格的 q 列表("ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7")写进
+   NetworkContextParams::accept_language(0020 同一条 per-profile 通道,
+   不碰渲染进程请求头,也不影响其它环境)。
+
+未做(记为缺口,见 README 缺口表):ICU 数据本身仍是全集(语言只是默认值变更,
+切换可用);浏览器进程 UI/GetAcceptLanguages 未接(无 UI);navigator.languages
+不注入 Accept-Language 的 QualityValue 语义(只做确定性 q 阶梯)。
+
+验证:patches_check 28 条顺序重放;真机/模拟器回归 env 段 language/languages/
+locale 随环境变化、A 两次一致,Accept-Language 头由容器侧抓包核对。
+
+---
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 6310037..9f206fd 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -117,6 +117,12 @@ const char kFingerprintMediaAudioCount[] = "fingerprint-media-audio-count";
+ // Aurora(0022): synthetic sensor readings (renderer-process switch).
+ const char kFingerprintSensors[] = "fingerprint-sensors";
+ 
++// Aurora(0027): per-environment UI language / locale. Value is a BCP-47 tag or
++// a comma-separated list, e.g. "ja-JP" or "ja-JP,ja". Drives
++// navigator.language/languages, the renderer's ICU default locale (Intl.*) and
++// the Accept-Language header of this environment's network context.
++const char kFingerprintLanguage[] = "fingerprint-language";
++
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index d14826a..a190b65 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -83,6 +83,13 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaAudioCount[];
+ // seed-derived streams; real sensor values never reach the page.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintSensors[];
+ 
++// Aurora(0027): per-environment UI language / locale (renderer-process and
++// per-profile network). BCP-47 tag or comma-separated list, e.g. "ja-JP" or
++// "ja-JP,ja". Sets navigator.language/languages, the renderer's ICU default
++// locale (Intl.*) and the Accept-Language header for the environment.
++// Forwarded to renderers by 0002 and allowed in aurora-env.switches by 0003.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLanguage[];
++
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 5927f41..ada8d4c 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -33,6 +33,8 @@ bool IsAllowedName(std::string_view name) {
+       switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
++      // Aurora(0027): UI language / locale(渲染进程 + 本环境网络上下文)。
++      switches::kFingerprintLanguage,
+       switches::kFingerprintLocation,
+       switches::kFingerprintPlatform,
+       switches::kFingerprintPlatformVersion,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index a07b18d..0e62c0b 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4072,6 +4072,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
++      switches::kFingerprintLanguage,
+       switches::kFingerprintLocation,
+       switches::kFingerprintPlatform,
+       switches::kFingerprintPlatformVersion,
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index 619da01..dceed32 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -1059,6 +1059,75 @@ constexpr net::NetworkTrafficAnnotationTag kAuroraEnvProxyAnnotation =
+   destination_other: "The proxy server configured by the Aurora environment."
+ })");
+ 
++// Aurora(0027): 把 --fingerprint-language 的标签列表(如 "ja-JP" 或
++// "ja-JP,ja")展开成 Accept-Language 头的格式:主标签不带 q,语言基干
++// (ja-JP -> ja)与英语兜底逐级降权,与 navigator.languages / ICU 默认
++// locale 同一来源。空/非法输入返回空串(保持原生行为)。
++std::string BuildAuroraAcceptLanguageHeader(const std::string& language_list) {
++  std::vector<std::string> tags;
++  size_t start = 0;
++  while (start <= language_list.size()) {
++    const size_t comma = language_list.find(',', start);
++    std::string tag = language_list.substr(
++        start, comma == std::string::npos ? std::string::npos : comma - start);
++    const size_t first = tag.find_first_not_of(" \t");
++    if (first != std::string::npos) {
++      const size_t last = tag.find_last_not_of(" \t");
++      tag = tag.substr(first, last - first + 1);
++      if (!tag.empty() && tags.size() < 4) {
++        tags.push_back(tag);
++      }
++    }
++    if (comma == std::string::npos) {
++      break;
++    }
++    start = comma + 1;
++  }
++  if (tags.empty()) {
++    return std::string();
++  }
++  std::vector<std::string> seen;
++  std::string header;
++  int q_tenths = 9;
++  auto add_token = [&](const std::string& tag) {
++    bool already = false;
++    for (const std::string& item : seen) {
++      if (item == tag) {
++        already = true;
++        break;
++      }
++    }
++    if (already) {
++      return;
++    }
++    seen.push_back(tag);
++    if (header.empty()) {
++      header = tag;
++      return;
++    }
++    header += "," + tag + ";q=0." + std::to_string(q_tenths);
++    if (q_tenths > 2) {
++      --q_tenths;
++    }
++  };
++  for (const std::string& tag : tags) {
++    add_token(tag);
++  }
++  std::vector<std::string> bases;
++  for (const std::string& tag : tags) {
++    const size_t dash = tag.find('-');
++    if (dash != std::string::npos) {
++      bases.push_back(tag.substr(0, dash));
++    }
++  }
++  for (const std::string& base : bases) {
++    add_token(base);
++  }
++  add_token("en-US");
++  add_token("en");
++  return header;
++}
++
+ void ApplyAuroraNetworkSwitches(
+     const std::vector<std::pair<std::string, std::string>>& env_switches,
+     network::mojom::NetworkContextParams* params) {
+@@ -1091,6 +1160,16 @@ void ApplyAuroraNetworkSwitches(
+       params->aurora_disable_quic = true;
+       continue;
+     }
++    if (name == switches::kFingerprintLanguage) {
++      // Aurora(0027): 本环境网络上下文的默认 Accept-Language 头,值与
++      // navigator.languages / ICU 默认 locale 同源。
++      const std::string accept_language =
++          BuildAuroraAcceptLanguageHeader(value);
++      if (!accept_language.empty()) {
++        params->accept_language = accept_language;
++      }
++      continue;
++    }
+   }
+ }
+ 
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index ab53434..afdfce6 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -238,6 +238,7 @@ target(link_target_type, "renderer") {
+     "//components/metrics:single_sample_metrics",
+     "//components/performance_manager/scenario_api",
+     "//components/startup_metric_utils",
++    "//components/ungoogled:ungoogled_switches",
+     "//components/url_formatter",
+     "//components/variations:variations_mojom",
+     "//components/variations/net",
+diff --git a/content/renderer/DEPS b/content/renderer/DEPS
+index 46d7557..bf666c2 100644
+--- a/content/renderer/DEPS
++++ b/content/renderer/DEPS
+@@ -7,6 +7,7 @@ include_rules = [
+   "+components/content_settings/core/common",
+   "+components/discardable_memory/client",
+   "+components/metrics",
++  "+components/ungoogled",
+   "+components/url_formatter",
+   "+components/viz/client",
+   "+components/viz/common",
+diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
+index 3221db8..fb8040c 100644
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -71,6 +71,7 @@
+ #include "components/discardable_memory/client/client_discardable_shared_memory_manager.h"
+ #include "components/metrics/public/mojom/single_sample_metrics.mojom.h"
+ #include "components/metrics/single_sample_metrics.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/common/frame_sinks/copy_output_request.h"
+ #include "components/viz/common/gpu/raster_context_provider.h"
+@@ -713,6 +714,19 @@ std::string RenderThreadImpl::GetLocale() {
+   // --lang command line flag.
+   const base::CommandLine& parsed_command_line =
+       *base::CommandLine::ForCurrentProcess();
++  // Aurora(0027): 每环境语言优先于 --lang(0003 注入的 --fingerprint-language);
++  // 取列表第一个标签,与 navigator.language / ICU 默认 locale 一致。
++  if (parsed_command_line.HasSwitch(::switches::kFingerprintLanguage)) {
++    std::string language = parsed_command_line.GetSwitchValueASCII(
++        ::switches::kFingerprintLanguage);
++    const size_t comma = language.find(',');
++    if (comma != std::string::npos) {
++      language.resize(comma);
++    }
++    if (!language.empty()) {
++      return language;
++    }
++  }
+   const std::string& lang =
+       parsed_command_line.GetSwitchValueASCII(switches::kLang);
+   DCHECK(!lang.empty());
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+index 6fdbf85..cc23716 100644
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -37,6 +37,7 @@
+ #include "build/build_config.h"
+ #include "components/performance_manager/scenario_api/performance_scenario_memory.h"
+ #include "components/startup_metric_utils/renderer/startup_metric_utils.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "content/child/memory_coordinator/child_memory_coordinator.h"
+ #include "content/common/content_constants_internal.h"
+ #include "content/common/content_switches_internal.h"
+@@ -157,6 +158,30 @@ int RendererMain(MainFunctionParams parameters) {
+ 
+   const base::CommandLine& command_line = *parameters.command_line;
+ 
++  // Aurora(0027): 每环境 UI 语言。上面 ChromeOS 分支只在 ChromeOS 设置 ICU
++  // 默认 locale;Android 上 content_shell 的渲染进程会停在 ICU 初始的
++  // "en-US",Intl.* 因此忽略 navigator.language。这里在创建任何 V8 isolate
++  // 之前按 --fingerprint-language(0003 按环境注入)设置 ICU 默认 locale;
++  // 只取第一个标签(逗号前),完整列表由 navigator.languages 消费。
++  if (command_line.HasSwitch(::switches::kFingerprintLanguage)) {
++    const std::string language =
++        command_line.GetSwitchValueASCII(::switches::kFingerprintLanguage);
++    const size_t comma = language.find(',');
++    const std::string primary =
++        comma == std::string::npos ? language : language.substr(0, comma);
++    if (!primary.empty()) {
++      std::optional<base::i18n::LanguageTag> lang_tag =
++          base::i18n::GetLanguageTagFromString(primary);
++      if (lang_tag.has_value()) {
++        base::i18n::SetDefaultIcuLocale(base::i18n::DefaultIcuLocaleSetterKey(),
++                                        *lang_tag);
++      } else {
++        VLOG(1) << "Aurora: ignoring invalid --fingerprint-language="
++                << language;
++      }
++    }
++  }
++
+ #if BUILDFLAG(IS_MAC)
+   base::apple::ScopedNSAutoreleasePool* pool = parameters.autorelease_pool;
+ #endif  // BUILDFLAG(IS_MAC)
+diff --git a/third_party/blink/renderer/core/frame/navigator.cc b/third_party/blink/renderer/core/frame/navigator.cc
+index 08a61f5..01d7a76 100644
+--- a/third_party/blink/renderer/core/frame/navigator.cc
++++ b/third_party/blink/renderer/core/frame/navigator.cc
+@@ -105,6 +105,17 @@ bool Navigator::webdriver() const {
+ }
+ 
+ String Navigator::GetAcceptLanguages() {
++  // Aurora(0027): 每环境 UI 语言(0003 注入的 --fingerprint-language)。
++  // navigator.language 取第一个标签,navigator.languages 取整个逗号列表。
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(::switches::kFingerprintLanguage)) {
++    const std::string language =
++        command_line->GetSwitchValueASCII(::switches::kFingerprintLanguage);
++    if (!language.empty()) {
++      return String::FromUtf8(language);
++    }
++  }
+   if (!DomWindow())
+     return DefaultLanguage();
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_navigator.cc b/third_party/blink/renderer/core/workers/worker_navigator.cc
+index db1a55d..b415cfb 100644
+--- a/third_party/blink/renderer/core/workers/worker_navigator.cc
++++ b/third_party/blink/renderer/core/workers/worker_navigator.cc
+@@ -25,6 +25,9 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/workers/worker_navigator.h"
++
++#include "base/command_line.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/public/platform/web_worker_fetch_context.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/events/event_target.h"
+@@ -41,6 +44,16 @@ WorkerNavigator::WorkerNavigator(ExecutionContext* execution_context)
+ WorkerNavigator::~WorkerNavigator() = default;
+ 
+ String WorkerNavigator::GetAcceptLanguages() {
++  // Aurora(0027): 每环境 UI 语言,与窗口侧 Navigator 同源。
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(::switches::kFingerprintLanguage)) {
++    const std::string language =
++        command_line->GetSwitchValueASCII(::switches::kFingerprintLanguage);
++    if (!language.empty()) {
++      return String::FromUtf8(language);
++    }
++  }
+   auto* global_scope = To<WorkerOrWorkletGlobalScope>(GetExecutionContext());
+   if (!global_scope) {
+     // Prospective fix for crbug.com/40945292 and crbug.com/40827704

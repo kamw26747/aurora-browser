@@ -122,12 +122,18 @@ async function collectEnv() {
     hoverNone: matchMedia("(hover: none)").matches,
     prefersDark: matchMedia("(prefers-color-scheme: dark)").matches,
     reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+    // 0018c 缺口诊断:媒体查询里的分辨率是否跟上 --fingerprint-device-scale-factor
+    resolutionMatchesDpr: matchMedia("(min-resolution: " + devicePixelRatio + "dppx)").matches,
   };
   out.consistency = {
     innerEqualsScreenWidth: innerWidth === screen.width,
     innerHeightEqualsScreenHeight: innerHeight === screen.height,
     clientWidthEqualsInner: document.documentElement.clientWidth === innerWidth,
     clientHeightEqualsInner: document.documentElement.clientHeight === innerHeight,
+    // 0027: navigator.language 与 Intl 默认 locale 必须同源(主语言子标签一致)
+    languageMatchesLocale:
+      String(navigator.language || "").split("-")[0] ===
+      String(out.locale || "").split("-")[0],
   };
 
   if (navigator.userAgentData) {
