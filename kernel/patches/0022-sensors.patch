@@ -34,8 +34,6 @@ Content-Transfer-Encoding: 8bit
 - 已知边界:合成读数是"静置手机"语义(页面主动摇晃设备检测的对抗属 M2
   再评估);AmbientLightSensor 在多数 Android 设备本就不暴露,不影响语义。
 ---
- content/browser/renderer_host/render_process_host_impl.cc | 2 ++
- 1 file changed, 2 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
 index 470478d..a07b18d 100644
@@ -50,6 +48,455 @@ index 470478d..a07b18d 100644
        switches::kFingerprintingCanvasImageDataNoise,
        switches::kFingerprintingCanvasMeasureTextNoise,
        switches::kFingerprintingClientRectsNoise,
+diff --git a/components/ungoogled/aurora_sensor_spoof.h b/components/ungoogled/aurora_sensor_spoof.h
+new file mode 100644
+index 0000000..7a5e564
+--- /dev/null
++++ b/components/ungoogled/aurora_sensor_spoof.h
+@@ -0,0 +1,215 @@
++// Copyright 2026 The Aurora Browser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// Aurora(0022):传感器读数伪装的共享实现(纯头文件:0022 不改任何 BUILD.gn,
++// 消费目标已经依赖 //services/device/public/cpp/generic_sensor,只需 include)。
++// 三个消费点:
++//   - blink SensorProxy::GetReading()(Generic Sensor API 全部类别的唯一读数出口)
++//   - blink DeviceOrientationEventPump::GetDataFromSharedMemory()(DeviceOrientationEvent)
++//   - blink DeviceMotionEventPump::GetDataFromSharedMemory()(DeviceMotionEvent)
++//
++// 伪装策略:不直接透传真实读数,改为"种子子密钥 + 当前墙钟时间"的确定性
++// 连续函数(多个不同周期的正弦叠加)。同环境(同种子)任意时刻读数可由函数
++// 复现(重放一致),不同环境不可关联;读数随时间平滑变化,事件阈值照常触发,
++// 页面看不出被替换(没有新增 JS 表面、不改原型)。
++//
++// 开关:--fingerprint-sensors(存在即启用);--disable-spoofing 含 "sensors"
++// 时整面关闭。种子子密钥由 aurora::bridge::DeriveSubkeyHex("sensors") 派生,
++// 与 kernel/aurora/fingerprint 同源。
++
++#ifndef COMPONENTS_UNGOOGLED_AURORA_SENSOR_SPOOF_H_
++#define COMPONENTS_UNGOOGLED_AURORA_SENSOR_SPOOF_H_
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <numbers>
++#include <string>
++
++#include "base/strings/string_number_conversions.h"
++#include "base/time/time.h"
++#include "components/ungoogled/aurora_fingerprint_bridge.h"
++#include "components/ungoogled/ungoogled_switches.h"
++#include "services/device/public/cpp/generic_sensor/sensor_reading.h"
++
++namespace aurora::sensors {
++
++// device::mojom::SensorType 的数值(blink 侧 device::mojom::blink::SensorType
++// 数值相同;这里用 constexpr 而不是 include mojom 头,避免拉依赖)。
++inline constexpr int kSensorTypeAmbientLight = 0;
++inline constexpr int kSensorTypeAccelerometer = 1;
++inline constexpr int kSensorTypeLinearAcceleration = 2;
++inline constexpr int kSensorTypeGravity = 3;
++inline constexpr int kSensorTypeGyroscope = 4;
++inline constexpr int kSensorTypeMagnetometer = 5;
++inline constexpr int kSensorTypeAbsoluteOrientationEulerAngles = 6;
++inline constexpr int kSensorTypeAbsoluteOrientationQuaternion = 7;
++inline constexpr int kSensorTypeRelativeOrientationEulerAngles = 8;
++inline constexpr int kSensorTypeRelativeOrientationQuaternion = 9;
++
++namespace detail {
++
++// 从子密钥 hex 派生 64bit 相位种子(纯函数,同 (子密钥, salt) 恒等)。
++inline uint64_t PhaseSeed(const std::string& subkey, uint64_t salt) {
++  uint64_t v = salt ^ 0x9E3779B97F4A7C15ULL;
++  for (size_t i = 0; i < subkey.size(); i += 2) {
++    uint32_t byte = 0;
++    if (base::HexStringToUInt(subkey.substr(i, 2), &byte)) {
++      v = v * 0x100000001B3ULL ^ (byte & 0xFF);
++    }
++  }
++  return v;
++}
++
++// [0,1) 均匀伪随机(确定性)。
++inline double Unit01(uint64_t seed) {
++  const uint64_t x = seed * 6364136223846793005ULL + 1442695040888963407ULL;
++  return static_cast<double>((x >> 11) & ((1ULL << 53) - 1)) /
++         static_cast<double>(1ULL << 53);
++}
++
++// 单周期正弦分量:offset + amplitude * sin(2π t / period + phase)。
++// t 取当前墙钟(秒):同环境同一时刻读数一致(重放 = 复现函数),
++// 不同环境的相位/基准由种子派生,互不可关联。
++inline double Wave(const std::string& subkey,
++                   uint64_t salt,
++                   double period_seconds,
++                   double amplitude,
++                   double offset) {
++  const double phase =
++      Unit01(PhaseSeed(subkey, salt)) * 2 * std::numbers::pi;
++  const double t = base::Time::Now().InSecondsFS();
++  return offset +
++         amplitude * std::sin(2 * std::numbers::pi * t / period_seconds + phase);
++}
++
++inline double Clamp(double v, double lo, double hi) {
++  return std::max(lo, std::min(hi, v));
++}
++
++// 欧拉角 → 单位四元数(ZYX 顺序,与 Chromium orientation_euler 语义对齐)。
++inline void EulerToQuaternion(double alpha_deg,
++                              double beta_deg,
++                              double gamma_deg,
++                              double* x,
++                              double* y,
++                              double* z,
++                              double* w) {
++  const double roll = beta_deg * std::numbers::pi / 180.0;
++  const double pitch = gamma_deg * std::numbers::pi / 180.0;
++  const double yaw = alpha_deg * std::numbers::pi / 180.0;
++  const double cr = std::cos(roll / 2), sr = std::sin(roll / 2);
++  const double cp = std::cos(pitch / 2), sp = std::sin(pitch / 2);
++  const double cy = std::cos(yaw / 2), sy = std::sin(yaw / 2);
++  *w = cr * cp * cy + sr * sp * sy;
++  *x = sr * cp * cy - cr * sp * sy;
++  *y = cr * sp * cy + sr * cp * sy;
++  *z = cr * cp * sy - sr * sp * cy;
++}
++
++}  // namespace detail
++
++// 当前作用域下传感器伪装是否生效(--fingerprint-sensors 且
++// --disable-spoofing 不含 "sensors")。渲染进程/浏览器进程均可调用。
++inline bool SpoofingActive() {
++  // --disable-spoofing 含 "sensors" 时整面关闭(与 0011~0019 的面约定一致)。
++  if (ungoogled::HasFingerprintSwitch(switches::kDisableSpoofing) &&
++      ungoogled::GetFingerprintSwitchValue(switches::kDisableSpoofing)
++              .find("sensors") != std::string::npos) {
++    return false;
++  }
++  return ungoogled::HasFingerprintSwitch(switches::kFingerprintSensors);
++}
++
++// 传感器子密钥(64 hex;未启用时返回空串)。调用方缓存一次即可,
++// 同 (种子, label) 恒等。
++inline std::string SensorSubkey() {
++  return aurora::bridge::DeriveSubkeyHex("sensors");
++}
++
++// 欧拉角伪装(度):alpha∈[0,360) / beta∈[-90,90] / gamma∈[-180,180],
++// DeviceOrientation 与 *ORIENTATION_EULER_ANGLES 共用。
++inline void SpoofedOrientationAngles(const std::string& subkey,
++                                     double* alpha,
++                                     double* beta,
++                                     double* gamma) {
++  // 竖持手机的典型姿态附近缓慢摆动;alpha 归一到 [0,360)。
++  *alpha = std::fmod(
++      detail::Clamp(detail::Wave(subkey, 11, 173.0, 70.0, 180.0), 0.0, 360.0),
++      360.0);
++  *beta = detail::Clamp(detail::Wave(subkey, 12, 97.0, 6.0, -18.0), -90.0, 90.0);
++  *gamma =
++      detail::Clamp(detail::Wave(subkey, 13, 131.0, 9.0, 6.0), -180.0, 180.0);
++}
++
++// 四元数伪装:由同一组欧拉角合成(保证与角度版读数物理一致)。
++inline void SpoofedOrientationQuaternion(const std::string& subkey,
++                                         double* x,
++                                         double* y,
++                                         double* z,
++                                         double* w) {
++  double alpha = 0, beta = 0, gamma = 0;
++  SpoofedOrientationAngles(subkey, &alpha, &beta, &gamma);
++  detail::EulerToQuaternion(alpha, beta, gamma, x, y, z, w);
++}
++
++// Generic Sensor 读数按类型覆盖 sensor_type(取 kSensorType* 的数值)。
++// 只改读数字段,timestamp 保持原值(hasReading()/事件去重依赖它;
++// SensorReading 联合体各字段共享 timestamp 前缀,覆写数据不触碰时间戳)。
++inline void SpoofSensorReading(int sensor_type,
++                               const std::string& subkey,
++                               device::SensorReading* reading) {
++  switch (sensor_type) {
++    case kSensorTypeAccelerometer:
++    case kSensorTypeLinearAcceleration:
++      // 用户加速度(不含重力):静置时 ≈ 0,给小幅漂移。
++      reading->accel.x = detail::Wave(subkey, 21, 11.0, 0.30, 0.0);
++      reading->accel.y = detail::Wave(subkey, 22, 13.0, 0.25, 0.0);
++      reading->accel.z = detail::Wave(subkey, 23, 17.0, 0.20, 0.0);
++      break;
++    case kSensorTypeGravity:
++      // 重力:竖持时 ≈ (0, -9.81, 0) 附近摆动。
++      reading->accel.x = detail::Wave(subkey, 31, 41.0, 0.35, 0.1);
++      reading->accel.y = detail::Wave(subkey, 32, 53.0, 0.40, -9.81);
++      reading->accel.z = detail::Wave(subkey, 33, 47.0, 0.30, 0.2);
++      break;
++    case kSensorTypeGyroscope:
++      // 角速度(rad/s):静置时 ≈ 0,微漂。
++      reading->gyro.x = detail::Wave(subkey, 41, 19.0, 0.02, 0.0);
++      reading->gyro.y = detail::Wave(subkey, 42, 23.0, 0.02, 0.0);
++      reading->gyro.z = detail::Wave(subkey, 43, 29.0, 0.015, 0.0);
++      break;
++    case kSensorTypeMagnetometer:
++      // 地磁场(µT):典型室内幅值附近摆动。
++      reading->magn.x = detail::Wave(subkey, 51, 61.0, 2.0, 25.0);
++      reading->magn.y = detail::Wave(subkey, 52, 67.0, 2.5, -12.0);
++      reading->magn.z = detail::Wave(subkey, 53, 71.0, 3.0, 42.0);
++      break;
++    case kSensorTypeAbsoluteOrientationEulerAngles:
++    case kSensorTypeRelativeOrientationEulerAngles:
++      SpoofedOrientationAngles(subkey, &reading->orientation_euler.z.value(),
++                               &reading->orientation_euler.x.value(),
++                               &reading->orientation_euler.y.value());
++      break;
++    case kSensorTypeAbsoluteOrientationQuaternion:
++    case kSensorTypeRelativeOrientationQuaternion:
++      SpoofedOrientationQuaternion(subkey,
++                                   &reading->orientation_quat.x.value(),
++                                   &reading->orientation_quat.y.value(),
++                                   &reading->orientation_quat.z.value(),
++                                   &reading->orientation_quat.w.value());
++      break;
++    case kSensorTypeAmbientLight:
++      // 室内环境光(lux):几十量级,周期分钟级。
++      reading->als.value =
++          detail::Clamp(detail::Wave(subkey, 61, 307.0, 35.0, 55.0), 1.0, 1e5);
++      break;
++    default:
++      break;
++  }
++}
++
++}  // namespace aurora::sensors
++
++#endif  // COMPONENTS_UNGOOGLED_AURORA_SENSOR_SPOOF_H_
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index a5f04c5..6310037 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -114,6 +114,9 @@ const char kFingerprintDisableQuic[] = "fingerprint-disable-quic";
+ const char kFingerprintMediaVideoCount[] = "fingerprint-media-video-count";
+ const char kFingerprintMediaAudioCount[] = "fingerprint-media-audio-count";
+ 
++// Aurora(0022): synthetic sensor readings (renderer-process switch).
++const char kFingerprintSensors[] = "fingerprint-sensors";
++
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 40af44b..d14826a 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -76,6 +76,13 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDisableQuic[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaVideoCount[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaAudioCount[];
+ 
++// Aurora(0022): synthetic sensor readings (renderer-process switch, forwarded
++// by 0002 and allowed in aurora-env.switches by 0003). When present (and
++// --disable-spoofing does not contain "sensors"), Generic Sensor readings,
++// DeviceOrientationEvent and DeviceMotionEvent are replaced by deterministic
++// seed-derived streams; real sensor values never reach the page.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintSensors[];
++
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+ 
+diff --git a/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc b/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc
+index c2eb77a..978c200 100644
+--- a/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc
++++ b/third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.cc
+@@ -5,8 +5,10 @@
+ #include "third_party/blink/renderer/modules/device_orientation/device_motion_event_pump.h"
+ 
+ #include <cmath>
++#include <string>
+ 
+ #include "base/numerics/angle_conversions.h"
++#include "components/ungoogled/aurora_sensor_spoof.h"
+ #include "services/device/public/cpp/generic_sensor/sensor_reading.h"
+ #include "services/device/public/mojom/sensor.mojom-blink.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+@@ -126,6 +128,13 @@ bool DeviceMotionEventPump::SensorsReadyOrErrored() const {
+ }
+ 
+ DeviceMotionData* DeviceMotionEventPump::GetDataFromSharedMemory() {
++  // Aurora(0022): 传感器伪装开启时,accelerationIncludingGravity(ACCELEROMETER)、
++  // acceleration(LINEAR_ACCELERATION)与 rotationRate(GYROSCOPE)都换成
++  // "种子子密钥 + 墙钟时间"的确定性合成读数(静置语义,幅值在典型范围内
++  // 平滑漂移);真实加速度/角速度不出内核。未开启时走原生路径。
++  const bool aurora_spoof = aurora::sensors::SpoofingActive();
++  static const std::string aurora_subkey = aurora::sensors::SensorSubkey();
++
+   DeviceMotionEventAcceleration* acceleration = nullptr;
+   DeviceMotionEventAcceleration* acceleration_including_gravity = nullptr;
+   DeviceMotionEventRotationRate* rotation_rate = nullptr;
+@@ -135,6 +144,13 @@ DeviceMotionData* DeviceMotionEventPump::GetDataFromSharedMemory() {
+     if (accelerometer_reading.timestamp() == 0.0)
+       return nullptr;
+ 
++    if (aurora_spoof) {
++      // device::mojom::blink::SensorType 与 device::mojom::SensorType 数值一致。
++      aurora::sensors::SpoofSensorReading(
++          static_cast<int>(
++              device::mojom::blink::SensorType::ACCELEROMETER),
++          aurora_subkey, &accelerometer_reading);
++    }
+     acceleration_including_gravity = DeviceMotionEventAcceleration::Create(
+         accelerometer_reading.accel.x, accelerometer_reading.accel.y,
+         accelerometer_reading.accel.z);
+@@ -149,6 +165,12 @@ DeviceMotionData* DeviceMotionEventPump::GetDataFromSharedMemory() {
+     if (linear_acceleration_sensor_reading.timestamp() == 0.0)
+       return nullptr;
+ 
++    if (aurora_spoof) {
++      aurora::sensors::SpoofSensorReading(
++          static_cast<int>(
++              device::mojom::blink::SensorType::LINEAR_ACCELERATION),
++          aurora_subkey, &linear_acceleration_sensor_reading);
++    }
+     acceleration = DeviceMotionEventAcceleration::Create(
+         linear_acceleration_sensor_reading.accel.x,
+         linear_acceleration_sensor_reading.accel.y,
+@@ -162,6 +184,11 @@ DeviceMotionData* DeviceMotionEventPump::GetDataFromSharedMemory() {
+     if (gyroscope_reading.timestamp() == 0.0)
+       return nullptr;
+ 
++    if (aurora_spoof) {
++      aurora::sensors::SpoofSensorReading(
++          static_cast<int>(device::mojom::blink::SensorType::GYROSCOPE),
++          aurora_subkey, &gyroscope_reading);
++    }
+     rotation_rate = DeviceMotionEventRotationRate::Create(
+         base::RadToDeg(gyroscope_reading.gyro.x.value()),
+         base::RadToDeg(gyroscope_reading.gyro.y.value()),
+diff --git a/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc b/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc
+index f963cd1..741729a 100644
+--- a/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc
++++ b/third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.cc
+@@ -5,10 +5,12 @@
+ #include "third_party/blink/renderer/modules/device_orientation/device_orientation_event_pump.h"
+ 
+ #include <cmath>
++#include <string>
+ 
+ #include "services/device/public/cpp/generic_sensor/sensor_reading.h"
+ #include "services/device/public/mojom/sensor.mojom-blink.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
++#include "components/ungoogled/aurora_sensor_spoof.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/platform_event_controller.h"
+@@ -175,6 +177,20 @@ bool DeviceOrientationEventPump::SensorsReadyOrErrored() const {
+ }
+ 
+ DeviceOrientationData* DeviceOrientationEventPump::GetDataFromSharedMemory() {
++  // Aurora(0022): 传感器伪装开启时不读共享缓冲,直接返回"种子子密钥 + 墙钟
++  // 时间"合成的欧拉角(相对/绝对语义与页面请求保持一致;真实姿态不出内核)。
++  // 合成值随时间平滑变化,ShouldFireEvent 的 0.1° 阈值照常工作。
++  if (aurora::sensors::SpoofingActive()) {
++    static const std::string subkey = aurora::sensors::SensorSubkey();
++    double alpha_value = 0;
++    double beta_value = 0;
++    double gamma_value = 0;
++    aurora::sensors::SpoofedOrientationAngles(subkey, &alpha_value, &beta_value,
++                                              &gamma_value);
++    return DeviceOrientationData::Create(alpha_value, beta_value, gamma_value,
++                                         absolute_);
++  }
++
+   std::optional<double> alpha;
+   std::optional<double> beta;
+   std::optional<double> gamma;
+diff --git a/third_party/blink/renderer/modules/sensor/DEPS b/third_party/blink/renderer/modules/sensor/DEPS
+index 51167cc..b66bc28 100644
+--- a/third_party/blink/renderer/modules/sensor/DEPS
++++ b/third_party/blink/renderer/modules/sensor/DEPS
+@@ -1,4 +1,6 @@
+ include_rules = [
++    # Aurora(0022): 传感器读数伪装读 ungoogled 开关与种子桥。
++    "+components/ungoogled",
+     "+mojo/public/cpp/bindings",
+     "+services/device/public/cpp/device_features.h",
+     "+services/device/public/cpp/generic_sensor",
+diff --git a/third_party/blink/renderer/modules/sensor/sensor_proxy.cc b/third_party/blink/renderer/modules/sensor/sensor_proxy.cc
+index 6a51f62..9716866 100644
+--- a/third_party/blink/renderer/modules/sensor/sensor_proxy.cc
++++ b/third_party/blink/renderer/modules/sensor/sensor_proxy.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/platform/task_type.h"
++#include "components/ungoogled/aurora_sensor_spoof.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/page/chrome_client.h"
+ #include "third_party/blink/renderer/core/page/focus_controller.h"
+@@ -71,9 +72,32 @@ const device::SensorReading& SensorProxy::GetReading(bool remapped) const {
+           type_, frame.GetChromeClient().GetScreenInfo(frame).orientation_angle,
+           &remapped_reading_);
+     }
+-    return remapped_reading_;
++    return AuroraApplySpoofing(remapped_reading_);
+   }
+-  return reading_;
++  return AuroraApplySpoofing(reading_);
++}
++
++// Aurora(0022): 传感器伪装开启时,所有 Generic Sensor 类别(Accelerometer/
++// Gyroscope/Magnetometer/LinearAcceleration/Gravity/Absolute(Relative)
++// Orientation/AmbientLight)的读数在离开 SensorProxy 前替换为
++// "种子子密钥 + 墙钟时间"的确定性合成读数;真实值不再进 blink。
++// 状态/子密钥懒初始化一次;未开启时直接透传原生读数,行为不变。
++const device::SensorReading& SensorProxy::AuroraApplySpoofing(
++    const device::SensorReading& base) const {
++  if (!aurora_spoofing_checked_) {
++    aurora_spoofing_checked_ = true;
++    aurora_spoofing_active_ = aurora::sensors::SpoofingActive();
++    if (aurora_spoofing_active_) {
++      aurora_sensor_subkey_ = aurora::sensors::SensorSubkey();
++    }
++  }
++  if (!aurora_spoofing_active_) {
++    return base;
++  }
++  aurora_reading_ = base;
++  aurora::sensors::SpoofSensorReading(static_cast<int>(type_),
++                                      aurora_sensor_subkey_, &aurora_reading_);
++  return aurora_reading_;
+ }
+ 
+ void SensorProxy::PageVisibilityChanged() {
+diff --git a/third_party/blink/renderer/modules/sensor/sensor_proxy.h b/third_party/blink/renderer/modules/sensor/sensor_proxy.h
+index 1e695da..051681a 100644
+--- a/third_party/blink/renderer/modules/sensor/sensor_proxy.h
++++ b/third_party/blink/renderer/modules/sensor/sensor_proxy.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_SENSOR_SENSOR_PROXY_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_SENSOR_SENSOR_PROXY_H_
+ 
++#include <string>
++
+ #include "services/device/public/cpp/generic_sensor/sensor_reading.h"
+ #include "services/device/public/cpp/generic_sensor/sensor_reading_shared_buffer.h"
+ #include "services/device/public/cpp/generic_sensor/sensor_reading_shared_buffer_reader.h"
+@@ -93,8 +95,19 @@ class MODULES_EXPORT SensorProxy : public GarbageCollected<SensorProxy>,
+   enum State { kUninitialized, kInitializing, kInitialized };
+   State state_ = kUninitialized;
+ 
++  // Aurora(0022): 传感器读数伪装开启时把传入读数替换为确定性合成读数并
++  // 返回 aurora_reading_;未开启时透传。GetReading() 的唯一出口。
++  const device::SensorReading& AuroraApplySpoofing(
++      const device::SensorReading& base) const;
++
+   device::SensorReading reading_;
+   mutable device::SensorReading remapped_reading_;
++  // Aurora(0022): 传感器读数伪装开启时,GetReading() 返回确定性合成读数
++  // (写入这个 mutable 缓冲,保持 const 签名);关闭时恒等于 false。
++  mutable device::SensorReading aurora_reading_;
++  mutable bool aurora_spoofing_checked_ = false;
++  mutable bool aurora_spoofing_active_ = false;
++  mutable std::string aurora_sensor_subkey_;
+ 
+  private:
+   // PageVisibilityObserver overrides.
 -- 
 2.43.0
-

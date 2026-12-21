@@ -158,10 +158,10 @@ index c1691b5..36bd028 100644
  }
  
 +bool Element::ShouldSkipClientRectsOffset() const {
-+  if (!GetLayoutObject() || !GetLayoutObject()->Style()) {
++  if (!GetLayoutObject()) {
 +    return false;
 +  }
-+  const ComputedStyle& style = *GetLayoutObject()->Style();
++  const ComputedStyle& style = GetLayoutObject()->Style();
 +  if (style.GetPosition() != EPosition::kAbsolute) {
 +    return false;
 +  }
