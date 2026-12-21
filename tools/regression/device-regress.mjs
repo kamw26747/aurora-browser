@@ -415,9 +415,13 @@ async function runOnce(ctx, scenario, repeatIdx) {
     env: result.env ? {
       userAgent: result.env.userAgent,
       platform: result.env.platform,
+      language: result.env.language,
+      languages: result.env.languages,
+      locale: result.env.locale,
       timezone: result.env.timezone,
       screen: result.env.screen,
       viewport: result.env.viewport,
+      consistency: result.env.consistency,
       devicePixelRatio: result.env.devicePixelRatio,
       uaHigh: result.env.uaData && result.env.uaData.high ? {
         platformVersion: result.env.uaData.high.platformVersion,

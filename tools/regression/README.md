@@ -8,7 +8,7 @@ Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定�
 
 | 段 | 内容 | 对应补丁 |
 |---|---|---|
-| `env` | UA、`navigator.platform`、UA-CH 高熵(`model`/`platformVersion`/`formFactors`/`fullVersionList`…)、时区/语言、`screen.*`、`devicePixelRatio`、`inner/outer/clientWidth`、媒体查询(分辨率/DPR/指针) | 0004 / 0004b / 0005 / 0018 / 0018b |
+| `env` | UA、`navigator.platform`、UA-CH 高熵(`model`/`platformVersion`/`formFactors`/`fullVersionList`…)、时区/语言(`navigator.language/languages`、`Intl` locale)、`screen.*`、`devicePixelRatio`、`inner/outer/clientWidth`、媒体查询(分辨率/DPR/指针)、一致性检查 | 0004 / 0004b / 0005 / 0018 / 0018b / 0027 |
 | `hardware` | `hardwareConcurrency`、`deviceMemory`、`maxTouchPoints` | 0007 |
 | `canvas` | 固定场景的 `getImageData` 像素哈希、`toDataURL` 哈希、`measureText` 多字体度量、单字符宽度 | 0011 / 0012 / 0013 / 0014 |
 | `canvasBlob` | `toBlob` 产出的 PNG 字节哈希 | 0012 |
@@ -16,9 +16,9 @@ Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定�
 | `geometry` | 固定元素 `getBoundingClientRect` / `getClientRects` / `offset*` | 0015 |
 | `audio` | `OfflineAudioContext` 渲染的 `Float32Array` 字节哈希与统计 | 0016 |
 | `fonts` | 通用族宽度 + 30 个常见/厂商字体存在性探测 | 0017 |
-| `media` | `enumerateDevices()` 数量、标签、`deviceId`/`groupId` 哈希 | 0021(待做) |
-| `webrtc` | 本地 ICE 候选、mDNS 比例、SDP 是否含私网 IP(只做本地收集,不连 STUN) | 0019(待做) |
-| `sensors` | 传感器/方向接口存在性(仅探测) | 0022(待做) |
+| `media` | `enumerateDevices()` 数量、标签、`deviceId`/`groupId` 哈希 | 0021 |
+| `webrtc` | 本地 ICE 候选、mDNS 比例、SDP 是否含私网 IP(只做本地收集,不连 STUN) | 0019 |
+| `sensors` | 传感器/方向接口存在性(进哈希)+ 主动取样读数(原始 JSON 取证) | 0022 |
 | `hygiene` | 关键原型方法 `Function.prototype.toString` 是否仍 `[native code]`、`fakeShadowRoot`、`navigator` 属性集合、全局属性集合哈希 | 反检测纪律 |
 
 ## 哈希口径(为什么能跨重启比对)
