@@ -253,10 +253,18 @@ index 3221db8..fb8040c 100644
        parsed_command_line.GetSwitchValueASCII(switches::kLang);
    DCHECK(!lang.empty());
 diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
-index 6fdbf85..cc23716 100644
+index 6fdbf85..b30d951 100644
 --- a/content/renderer/renderer_main.cc
 +++ b/content/renderer/renderer_main.cc
-@@ -37,6 +37,7 @@
+@@ -16,6 +16,7 @@
+ #include "base/i18n/icubridge/default_icu_locale.h"
+ #include "base/i18n/language_tag.h"
+ #include "base/i18n/tag_converters.h"
++#include "base/logging.h"
+ #include "base/message_loop/message_pump.h"
+ #include "base/message_loop/message_pump_type.h"
+ #include "base/message_loop/message_pump_wakeup_counter.h"
+@@ -37,6 +38,7 @@
  #include "build/build_config.h"
  #include "components/performance_manager/scenario_api/performance_scenario_memory.h"
  #include "components/startup_metric_utils/renderer/startup_metric_utils.h"
@@ -264,7 +272,7 @@ index 6fdbf85..cc23716 100644
  #include "content/child/memory_coordinator/child_memory_coordinator.h"
  #include "content/common/content_constants_internal.h"
  #include "content/common/content_switches_internal.h"
-@@ -157,6 +158,30 @@ int RendererMain(MainFunctionParams parameters) {
+@@ -157,6 +159,30 @@ int RendererMain(MainFunctionParams parameters) {
  
    const base::CommandLine& command_line = *parameters.command_line;
  
