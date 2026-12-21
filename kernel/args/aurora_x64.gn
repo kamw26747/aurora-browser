@@ -1,0 +1,53 @@
+# Aurora 内核构建参数(x86_64 / 非 official)
+# 用途:在 x86_64 ReDroid 模拟器上原生跑回归(arm64 APK 只能真机;x86 转译放不动 Chromium)。
+#
+# 取舍说明见 docs/03-内核构建流水线.md §5。
+# GN 对未知参数会直接报错;上游改名时由 scripts/gn_gen.sh 的 `gn args --list` 校验步骤暴露。
+
+target_os = "android"
+target_cpu = "x64"
+
+# ---- 体积与时间:非 official,避免 ThinLTO/PGO/orderfile ----
+is_debug = false
+is_component_build = false
+is_official_build = false
+use_thin_lto = false
+chrome_pgo_phase = 0
+
+# ---- 符号:链接内存与 out/ 体积的关键 ----
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# ---- 发布语义但不过度严格(自研补丁的 warning 不应中断流水线) ----
+dcheck_always_on = false
+treat_warnings_as_errors = false
+disable_android_lint = true
+use_errorprone_java_compiler = false
+is_java_debug = false
+
+# ---- 编译器缓存:ccache direct mode,配置见 scripts/ci_preflight.sh ----
+cc_wrapper = "ccache"
+clang_use_chrome_plugins = false
+
+# ---- 关掉 Clang modules(只为让 ccache 能缓存) ----
+# Chromium 162 在 android/arm64 上默认 use_clang_modules=true(见 build/config/c++/c++.gni),
+# 编译命令行会带 -fmodules/-fno-implicit-modules;ccache 对带 -fmodules 的调用一律
+# 判为 "Could not use modules" 并拒绝缓存(实测 Uncacheable calls 100% 是这个原因,
+# 可缓存调用只剩 ~14%),ccache 接力等于失效。关掉后命令行恢复普通 C++ 编译,
+# 覆盖率应回到接近 100%;代价是单个 TU 略有变慢,但换来后续每轮几乎全回放。
+use_clang_modules = false
+
+# ---- 去掉不需要的子系统/执行方式 ----
+enable_nacl = false
+use_remoteexec = false
+
+# ---- 媒体:保留 H.264/AAC(专利许可需产品侧自行确认) ----
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# ---- 说明 ----
+# * 不设置 target_android_sdk_version,沿用 Chromium 默认值,避免与 bundled SDK 不匹配。
+# * 不加 enable_rust = false:新版 Chromium 的部分组件强依赖 Rust,关闭会直接编译失败;
+#   Rust 工具链由 gclient hooks 下载,耗时已计入预算。
+# * 后续如需崩溃符号,另开一条 symbol_level=1 的流水线,不要复用本 args 的 ccache tag。

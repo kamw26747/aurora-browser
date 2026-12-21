@@ -2,13 +2,14 @@
 # package_apk.sh — 定位产物、校验签名、计算摘要并输出到 dist/
 #
 # 用法: scripts/package_apk.sh <target>
-# 环境变量: CHROMIUM_WORK_DIR, OUT_DIR, DIST_DIR(默认 ./dist)
+# 环境变量: CHROMIUM_WORK_DIR, OUT_DIR, DIST_DIR(默认 ./dist), AURORA_ARCH(默认 arm64)
 # 退出码: 0 找到并校验通过;3 未找到产物(例如预算用尽,目标未完成)
 set -euo pipefail
 
 AURORA_TARGET="${1:?usage: package_apk.sh <ninja_target>}"
 CHROMIUM_WORK_DIR="${CHROMIUM_WORK_DIR:-${GITHUB_WORKSPACE:-$PWD}/chromium}"
 OUT_DIR="${OUT_DIR:-out/aurora-arm64}"
+AURORA_ARCH="${AURORA_ARCH:-arm64}"
 DIST_DIR="${DIST_DIR:-$PWD/dist}"
 SRC_DIR="$CHROMIUM_WORK_DIR/src"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -37,7 +38,7 @@ if [ -z "$APK" ] || [ ! -f "$APK" ]; then
 fi
 
 mkdir -p "$DIST_DIR"
-OUT_APK="$DIST_DIR/aurora-core-arm64.apk"
+OUT_APK="$DIST_DIR/aurora-core-${AURORA_ARCH}.apk"
 cp "$APK" "$OUT_APK"
 
 # 签名校验:优先用 Chromium 自带的 apksigner,其次 ANDROID_HOME,其次 PATH
@@ -64,4 +65,4 @@ summary "### APK"
 summary "- path: \`$OUT_APK\`"
 summary "- size: $SIZE"
 summary "- sha256: \`$SHA\`"
-echo "$SHA" > "$DIST_DIR/aurora-core-arm64.apk.sha256"
+echo "$SHA" > "$DIST_DIR/aurora-core-${AURORA_ARCH}.apk.sha256"

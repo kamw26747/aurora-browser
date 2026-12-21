@@ -35,6 +35,14 @@ on:
         options:
           - content_shell_apk
           - chrome_public_apk
+      arch:
+        description: '目标架构:arm64=真机;x64=x86_64 ReDroid 模拟器原生回归'
+        required: true
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - x64
       stages:
         description: 'stage 上限(1~8;每 stage ≤ 6h,8 个约 2 天)'
         required: true
@@ -65,7 +73,7 @@ on:
         type: string
 
 concurrency:
-  group: kernel-relay-${{ inputs.chromium_rev }}
+  group: kernel-relay-${{ inputs.chromium_rev }}-${{ inputs.arch }}
   cancel-in-progress: false
 
 permissions:
@@ -75,13 +83,14 @@ env:
   CHROMIUM_REV: ${{ inputs.chromium_rev }}
   AURORA_TARGET: ${{ inputs.target }}
   CHROMIUM_WORK_DIR: ${{ github.workspace }}/chromium
-  OUT_DIR: out/aurora-arm64
+  AURORA_ARCH: ${{ inputs.arch }}
+  OUT_DIR: out/aurora-${{ inputs.arch }}
   CCACHE_DIR: /home/runner/.ccache
   CCACHE_MAXSIZE: 14G
   NINJA_JOBS: '4'
   MIN_FREE_GB: '62'
   APK_RELEASE: aurora-${{ inputs.chromium_rev }}
-  CCACHE_RELEASE: ccache-${{ inputs.chromium_rev }}
+  CCACHE_RELEASE: ccache-${{ inputs.chromium_rev }}${{ inputs.arch == 'arm64' && '' || format('-{0}', inputs.arch) }}
 
 jobs:
   # --------------------------------------------------------------------- #
@@ -162,7 +171,7 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$APK_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
-              | grep -qx 'aurora-core-arm64.apk'; then
+              | grep -qx "aurora-core-${AURORA_ARCH}.apk"; then
             echo "done=true" >> "$GITHUB_OUTPUT"
             echo "APK already published in $APK_RELEASE, nothing to do." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -430,7 +439,7 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$APK_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
-              | grep -qx 'aurora-core-arm64.apk'; then
+              | grep -qx "aurora-core-${AURORA_ARCH}.apk"; then
             echo "done=true" >> "$GITHUB_OUTPUT"
             echo "APK already published in $APK_RELEASE, nothing to do." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -608,8 +617,11 @@ jobs:
             echo "stage=${{ matrix.stage }}"
             echo "runner_image=${ImageOS:-unknown}"
             echo "built_at=$(date -u +%FT%TZ)"
-          } > dist/aurora-build-info.txt
-          gh release upload "$APK_RELEASE" dist/aurora-core-arm64.apk dist/aurora-core-arm64.apk.sha256 dist/aurora-build-info.txt --clobber
+          } > "dist/aurora-build-info-${AURORA_ARCH}.txt"
+          gh release upload "$APK_RELEASE" \
+            "dist/aurora-core-${AURORA_ARCH}.apk" \
+            "dist/aurora-core-${AURORA_ARCH}.apk.sha256" \
+            "dist/aurora-build-info-${AURORA_ARCH}.txt" --clobber
 
       # 打包并上传 ccache delta(仅在尚未产出 APK 时需要;失败也要上传以保留进度)
       - name: Pack & upload ccache delta

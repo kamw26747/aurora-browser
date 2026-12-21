@@ -6,6 +6,7 @@
 #   CHROMIUM_WORK_DIR   Chromium 根目录(默认 $GITHUB_WORKSPACE/chromium)
 #   AURORA_REPO_ROOT    本仓库根目录(默认脚本上两级)
 #   OUT_DIR             gn 输出目录,相对 src(默认 out/aurora-arm64)
+#   AURORA_ARCH         目标架构 arm64(默认)/x64;决定用 kernel/args/aurora_<arch>.gn
 #   SKIP_PATCHES=1      跳过补丁(调试用)
 set -euo pipefail
 
@@ -14,7 +15,8 @@ AURORA_REPO_ROOT="${AURORA_REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 CHROMIUM_WORK_DIR="${CHROMIUM_WORK_DIR:-${GITHUB_WORKSPACE:-$PWD}/chromium}"
 SRC_DIR="$CHROMIUM_WORK_DIR/src"
 OUT_DIR="${OUT_DIR:-out/aurora-arm64}"
-ARGS_FILE="$AURORA_REPO_ROOT/kernel/args/aurora_arm64.gn"
+AURORA_ARCH="${AURORA_ARCH:-arm64}"
+ARGS_FILE="${AURORA_ARGS_FILE:-$AURORA_REPO_ROOT/kernel/args/aurora_${AURORA_ARCH}.gn}"
 PATCH_DIR="$AURORA_REPO_ROOT/kernel/patches"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
