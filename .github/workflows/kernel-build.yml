@@ -79,9 +79,14 @@ on:
         options:
           - 'false'
           - 'true'
+      queue_key:
+        description: '并发组后缀:同一 rev+arch 默认串行;需要绕过卡住的旧 run 时填一个不同的短标签(如 retry1)'
+        required: true
+        default: 'default'
+        type: string
 
 concurrency:
-  group: kernel-relay-${{ inputs.chromium_rev }}-${{ inputs.arch }}
+  group: kernel-relay-${{ inputs.chromium_rev }}-${{ inputs.arch }}-${{ inputs.queue_key }}
   cancel-in-progress: false
 
 permissions:
