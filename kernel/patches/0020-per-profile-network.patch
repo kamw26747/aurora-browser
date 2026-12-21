@@ -287,7 +287,7 @@ index 97a37ac..6051b10 100644
 +  const std::vector<std::pair<std::string, std::string>> aurora_env_switches =
 +      aurora::ReadEnvSwitchesForPartition(browser_context_->GetPath());
 +  if (!aurora_env_switches.empty()) {
-+    ApplyAuroraNetworkSwitches(aurora_env_switches, &context_params);
++    ApplyAuroraNetworkSwitches(aurora_env_switches, context_params.get());
 +  }
 +
    network_context_owner_->network_context.reset();

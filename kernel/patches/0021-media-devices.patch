@@ -379,7 +379,15 @@ index 2e388b9..2e44010 100644
  #include "content/browser/ai/echo_ai_manager_impl.h"
  #include "content/browser/renderer_host/render_frame_host_impl.h"
  #include "content/browser/webauth/default_authenticator_request_client_delegate.h"
-@@ -1562,6 +1573,16 @@ void ContentBrowserClient::GetMediaDeviceIDSalt(
+@@ -1558,10 +1569,24 @@ void ContentBrowserClient::GetMediaDeviceIDSalt(
+     blink::NavigationDownloadPolicy* download_policy) {}
+ 
++namespace {
++std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context);
++}  // namespace
++
+ void ContentBrowserClient::GetMediaDeviceIDSalt(
+     content::RenderFrameHost* rfh,
      const net::SiteForCookies& site_for_cookies,
      const blink::StorageKey& storage_key,
      base::OnceCallback<void(bool, const std::string&)> callback) {
