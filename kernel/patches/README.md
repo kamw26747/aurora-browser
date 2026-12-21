@@ -43,7 +43,7 @@
 | 0021 | `0021-media-devices.patch` | 自研 + Brave media devices farbling 参考(MPL-2.0,仅参考语义未拷贝代码):新增 `--fingerprint-media-video-count=<0..8>` / `--fingerprint-media-audio-count=<0..8>`(开关表 + 0003 白名单共 23 个;浏览器进程专用,不进 0002 渲染透传);默认 `ContentBrowserClient::GetMediaDeviceIDSalt()` 覆盖:环境清单配置了任一开关(且 `--disable-spoofing` 不含 `media`)时返回 `aurora:<HMAC-SHA256(seed)>[:v<n>][:a<n>]"` 派生盐并声明 persistent(原生默认 `(false, BrowserContext::UniqueId())` 连同环境重启一致都不满足);`GotSalt()` 解析盐并把数量上限/标签伪装标志放进 `MediaDeviceSaltAndOrigin`;`OnDevicesEnumeratedAndRanked()`(枚举→Blink 唯一咽喉点)按上限截断(只截断不填充,保 getUserMedia 自洽);`TranslateMediaDeviceInfo()` 新增带 `MediaDeviceType` 的重载,授权可见标签替换为按已 HMAC 设备 ID 确定性合成的 Android 风格通用标签 | `patches_check` 24 条顺序重放通过;Console media 块输出与 mediaCountsOf 单测通过;真机验收待 APK |
 | 0022 | `0022-sensors.patch` | 自研(Brave/Cromite 只读思路参考):新增 `--fingerprint-sensors`(0002 透传 + 0003 白名单共 24 个;渲染进程消费);`components/ungoogled/aurora_sensor_spoof.h`(纯头文件):Generic Sensor 与 DeviceOrientation/DeviceMotion 读数替换为"种子子密钥+墙钟时间"确定性合成流(`SensorProxy::GetReading` 全类别唯一出口 + 两个 pump 单点);同环境重放一致、跨环境不可关联、随时间平滑变化;`--disable-spoofing=sensors` 整面关闭 | `patches_check` 25 条顺序重放通过;Console 输出与单测通过;真机验收待 APK |
 | 0023 | `0023-telemetry-off.patch` | ungoogled-chromium core 去遥测思路选摘,按 162 + M1(content_shell)重新裁剪:审计后唯一动手项是 **Origin Trials**(`ShellOriginTrialPolicy::IsOriginTrialsSupported()` 原生恒 true,服务端可用 `Origin-Trial` 响应头远程启用实验特性,是包内唯一"远程可控"默认开启面)→ 默认禁用,debug 用普通命令行 switch `--aurora-enable-origin-trials` 回开(不进 0003 白名单);其余面天然安全:metrics 有 `TestEnabledStateProvider(consent=false)` 且无上传器、Finch 只走本地 testing config(`URLLoaderFactory=null` 不联网)、crashpad 需显式 `--enable-crash-reporter`(白名单外传不进)且无上传 URL、FLEDGE/Topics 由 `kPrivacySandboxAdsAPIsOverride`(默认 disabled)控制 | `patches_check` 26 条顺序重放通过;chrome 层遥测(组件更新器/Safe Browsing/UKM/Pings/Domain Reliability)不进包,M2 切 chrome_public_apk 需重审(缺口表) |
-| 0025 | `0025-aurora-fingerprint-gn.patch` | M1 接线(自研):`components/ungoogled/aurora_fingerprint_bridge.{h,cc}`(读当前作用域 `--fingerprint` → `aurora::fp::Seed::FromPassphrase` → `DeriveSubkey(label)` → 64 hex;走 0004b 覆盖表,浏览器进程 per-env 生效);`components/ungoogled/BUILD.gn` 加桥的两个 source 与 `//aurora/fingerprint` 依赖;`kernel/aurora/fingerprint/{BUILD.gn,DEPS}` 随源码由 `scripts/gn_gen.sh` 复制进 `src/aurora/fingerprint` | 桥接桩测试(无语义/有种子/与核心逐字节一致/空 label/域隔离/0004b 作用域覆盖与恢复)通过;`patches_check` 20 条顺序重放通过 |
+| 0025 | `0025-aurora-fingerprint-gn.patch` | M1 接线(自研):`components/ungoogled/aurora_fingerprint_bridge.{h,cc}`(读当前作用域 `--fingerprint` → `aurora::fp::Seed::FromPassphrase` → `DeriveSubkey(label)` → 64 hex;走 0004b 覆盖表,浏览器进程 per-env 生效);`components/ungoogled/BUILD.gn` 加桥的两个 source 与 `//aurora/fingerprint` 依赖;`kernel/aurora/fingerprint/{BUILD.gn,DEPS}` 随源码由 `scripts/gn_gen.sh` 复制进 `src/aurora/fingerprint` | 桥接桩测试(无语义/有种子/与核心逐字节一致/空 label/域隔离/0004b 作用域覆盖与恢复)通过;`patches_check` 26 条顺序重放通过 |
 
 ### `aurora-env.switches`(环境开关清单,0003 的输入)
 
@@ -75,7 +75,7 @@
 
 ## 下一步队列
 
-**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018、0004b 与 0020 已全部落地(明细见上表),表中保留原评估备注备查;剩余 0018c(视口联动)/ 0017b / 0011b 与 0021~0024 待做。**0025**(M1 GN 接线,编号取在不占 0019~0024 预留位之后)已落地,见上表。重排的原因是把 14 条
+**2026-12-20 重排**:旧的 0006~0023 编号作废(以本表为准)。0008~0018、0004b、0018b 与 0019~0023 已全部落地(明细见上表),表中保留原评估备注备查;剩余 0018c(视口联动)/ 0017b / 0011b 待做。**0024**(tls-http2-coherence)评估后**不做**,编号留空不补(零补丁文件);**0025**(M1 GN 接线,编号取在不占 0019~0024 预留位之后)已落地,见上表。重排的原因是把 14 条
 上游补丁先整批试打了一遍(见下"批量试打结果"),按"能自动落的先落、有依赖的排在
 依赖之后、要人工修的往后放"排。
 
@@ -92,7 +92,7 @@
 | 0015 | `client-rects` | 014 | `document.cc`、`element.{cc,h}`、`range.cc`、`quad_f.{cc,h}` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 5 个 hunk 冲突(`element.*` 那部分与 007 相关,而 007 暂不采用 → 只取 DOMRect/QuadF 侧) |
 | 0016 | `audio` | 003 | `offline_audio_context.cc` | 种子 | ✅ **已合入**(见上表;原评估备注保留) 2 个 hunk 冲突 |
 | 0017 | `fonts` | 006(或 Cromite Android 字体补丁) | `font_cache.cc` / `font_cache_android.cc` | fonts | ✅ **已合入**(见上表;原评估备注保留) 1 个 hunk 冲突 |
-| 0018 | `screen-and-viewport` | 自研(上游只定义开关无消费点) | `core/frame/screen.cc`、`window.cc`、`visual_viewport.cc` | 分辨率/DPR/orientation | ✅ **已合入**(见上表;原评估备注保留) 待做 |
+| 0018 | `screen-and-viewport` | 自研(上游只定义开关无消费点) | `core/frame/screen.cc`、`window.cc`、`visual_viewport.cc` | 分辨率/DPR/orientation | ✅ **已合入**(见上表;原评估备注保留) |
 | 0019 | `webrtc-leak-guard` | Cromite `webRTC-do-not-expose-local-IP-addresses` | `modules/peerconnection/*`、`ungoogled_switches.*` | 策略/代理 | ✅ **已合入**(见上表):环境清单 `--fingerprint-webrtc-policy` → port allocator 配置与 relay 强制 |
 | 0020 | `per-profile-network` | 自研 + Cromite `DoH-improvements` | `network_context_impl.cc`、`net/proxy_resolution/*` | 代理/DoH/QUIC | ✅ **已合入**(见上表):代理/DoH/QUIC 三个浏览器进程开关 + `InitNetworkContext` 注入 + standalone resolver;代理认证记缺口 |
 | 0021 | `media-devices` | 自研 + Brave farbling 参考 | `content/public/browser/content_browser_client.cc`(默认盐)、`content/browser/media/media_devices_util.*`、`content/browser/renderer_host/media/media_devices_manager.cc` | media.* | ✅ **已合入**(见上表):环境盐派生 + 数量截断 + 标签合成;缺口见下表 |
@@ -153,7 +153,7 @@
 ## 当前状态
 
 - [x] 补丁框架 `scripts/gn_gen.sh` / `tools/patches_check.py`(CI `patches` job)
-- [x] 指纹核心 `kernel/aurora/fingerprint/`(65569 项断言通过;0025 起随 `gn_gen.sh` 进 `//aurora/fingerprint` 并链接,待 `shards=4` 实编验证)
+- [x] 指纹核心 `kernel/aurora/fingerprint/`(65569 项断言通过;0025 起随 `gn_gen.sh` 进 `//aurora/fingerprint` 并链接,实编验证见 CI `kernel-build` 16 分片)
 - [x] 0001 开关组件、0002 透传 + 依赖、0003 按环境追加
 - [x] 0004 UA/UA-CH(渲染进程侧:UA-CH、navigator.platform、UA 串品牌/平台;上游 002 适配 162 基线 + 种子模型 + Android)
 - [x] 0004b 浏览器进程侧按 BrowserContext 注入(导航请求头 UA 与 UA-CH;`ScopedFingerprintSwitchOverrides` + `ReadEnvSwitchesForPartition` 缓存,见上表)
@@ -164,5 +164,9 @@
 - [x] 0015~0018 client rects、audio、fonts(Android 白名单)、screen/DPR
 - [x] 0018b UA-CH 形态位(`--fingerprint-form-factors=mobile|tablet|desktop` → form_factors + mobile)
 - [x] 0019 WebRTC 出口策略(`--fingerprint-webrtc-policy`:port allocator 配置 + relay 强制 `kRelay`,含 `--disable-spoofing=webrtc`)
-- [x] 0025 GN 接线(`//aurora/fingerprint` + `components/ungoogled` 桥接)
+- [x] 0020 每环境网络出口(`--fingerprint-proxy/-doh-template/-disable-quic` + standalone resolver;代理认证记缺口)
+- [x] 0021 媒体设备枚举伪装(种子派生盐 + 数量截断 + 标签合成;不填充/track.label 记缺口)
+- [x] 0022 传感器读数合成(Generic Sensor 唯一出口 + 两个 pump)
 - [x] 0023 摘 ungoogled core(去遥测,收敛为 Origin Trials 默认禁用)
+- [x] 0024 TLS/HTTP2 一致性评估 —— **评估完成:不做**(零代码;约束见 docs/06 §1.7)
+- [x] 0025 GN 接线(`//aurora/fingerprint` + `components/ungoogled` 桥接)
