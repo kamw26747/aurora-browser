@@ -511,7 +511,7 @@ async function collectWebRTC() {
 // ---------------------------------------------------------------------------
 // 10. 传感器表面(0022,仅探测接口是否存在)
 // ---------------------------------------------------------------------------
-function collectSensors() {
+async function collectSensors() {
   const names = [
     "Accelerometer", "Gyroscope", "Magnetometer", "LinearAccelerationSensor",
     "GravitySensor", "AbsoluteOrientationSensor", "RelativeOrientationSensor",
@@ -521,6 +521,50 @@ function collectSensors() {
   for (const n of names) out[n] = typeof window[n];
   out.DeviceOrientationEvent = typeof window.DeviceOrientationEvent;
   out.DeviceMotionEvent = typeof window.DeviceMotionEvent;
+  // 0022: 主动取样,确认合成流真的能出读数(取值随壁钟变化,不进稳定性哈希,
+  // 只留在原始 JSON 里取证;接口存在性仍进哈希)。
+  const r4 = (v) => (typeof v === "number" ? Math.round(v * 1000) / 1000 : v);
+  out.readings = {};
+  if (typeof window.Accelerometer === "function") {
+    out.readings.accelerometer = await new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+      try {
+        const acc = new Accelerometer({ frequency: 10 });
+        const got = [];
+        acc.addEventListener("reading", () => {
+          got.push({ x: r4(acc.x), y: r4(acc.y), z: r4(acc.z) });
+          if (got.length >= 3) {
+            try { acc.stop(); } catch (e) {}
+            done({ samples: got });
+          }
+        });
+        acc.addEventListener("error", (e) => {
+          done({ error: String((e && e.error && e.error.name) || e || "error") });
+        });
+        acc.start();
+        setTimeout(() => {
+          try { acc.stop(); } catch (e) {}
+          done(got.length ? { samples: got } : { error: "timeout" });
+        }, 1500);
+      } catch (e) {
+        done({ error: String(e) });
+      }
+    });
+  }
+  if (typeof window.DeviceOrientationEvent === "function") {
+    out.readings.deviceOrientation = await new Promise((resolve) => {
+      let sample = null;
+      const onEv = (ev) => {
+        sample = { alpha: r4(ev.alpha), beta: r4(ev.beta), gamma: r4(ev.gamma) };
+      };
+      window.addEventListener("deviceorientation", onEv);
+      setTimeout(() => {
+        window.removeEventListener("deviceorientation", onEv);
+        resolve(sample ? { sample } : { error: "no-event" });
+      }, 800);
+    });
+  }
   return out;
 }
 
@@ -580,7 +624,9 @@ const SECTION_HASHERS = {
     mdns: (v.mdnsCandidates || 0) > 0,
     privateInSdp: !!v.sdpHasPrivateIp,
   })),
-  sensors: (v) => hashString(JSON.stringify(v)),
+  // 0022 的读数随时间(壁钟)变化,稳定性哈希只含接口存在性;readings 留在原始 JSON。
+  sensors: (v) => hashString(JSON.stringify(
+    Object.fromEntries(Object.entries(v).filter(([k]) => k !== "readings")))),
   hygiene: (v) => hashString(JSON.stringify(v)),
 };
 
