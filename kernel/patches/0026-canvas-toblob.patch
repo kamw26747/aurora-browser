@@ -1,0 +1,52 @@
+From 002600260026002600260026002600260026002600260026002600260260 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 19:20:00 +0800
+Subject: [PATCH] 0026: canvas.toBlob noise (progressive encode path)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+主线程 canvas.toBlob()/OffscreenCanvas.convertToBlob() 的渐进编码路径
+(CanvasAsyncBlobCreator::InitializeEncoder + encoder_->encodeRows) 直接编码
+src_data_ 的 SkPixmap,不经过 ImageDataBuffer::EncodeImage(),0012 的钩子只
+在非渐进路径(worker 线程 / WebP)才命中。A/B 实测 canvasBlob 段哈希两次完全
+相同即是此因:站点用 toBlob 做画布哈希可以直接绕开 0011/0012/0013 的全部噪声。
+
+- InitializeEncoder() 开头、ImageEncoder::Create() 读取 src_data_ 之前,按
+  0011 的开关与种子(shuffle 幂等但重复调用会抵消)对 src_data_ 做一次扰动。
+  该渐进路径与非渐进路径在 ScheduleAsyncBlobCreation() 互斥,同一张图不会
+  被扰动两次。
+- 不改开关、不改结构体;覆盖主线程 PNG/JPEG 的 toBlob 与 convertToBlob。
+- 验证:patches_check 顺序重放;真机回归 canvasBlob 段 A 两次一致、A/B 不同。
+
+---
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+index 3f1f1dd..30d964f 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+@@ -18,6 +18,7 @@
+ #include "third_party/blink/renderer/core/fileapi/blob.h"
+ #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
+ #include "third_party/blink/renderer/platform/graphics/image_data_buffer.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+@@ -508,6 +509,17 @@ bool CanvasAsyncBlobCreator::InitializeEncoder(double quality) {
+   if (fail_encoder_initialization_for_test_) {
+     return false;
+   }
++  // Aurora(0026): the main-thread png/jpeg path encodes straight from
++  // `src_data_` through ImageEncoder::Create()/encodeRows() and never calls
++  // ImageDataBuffer::EncodeImage(), so 0012's hook does not cover
++  // canvas.toBlob()/OffscreenCanvas.convertToBlob() here. Shuffle the pixmap
++  // once, before the encoder captures it. This path is mutually exclusive
++  // with the ImageDataBuffer path in ScheduleAsyncBlobCreation(), so the
++  // same bitmap is never shuffled twice (which would cancel out).
++  if (StaticBitmapImage::IsCanvasFingerprintNoiseEnabled()) {
++    StaticBitmapImage::ShuffleSubchannelColorData(src_data_.writable_addr(),
++                                                  src_data_.info(), 0, 0);
++  }
+   // It is safe for `hdr_metadata` to fall out of scope after the encoder is
+   // created, because the encoders only access it during creation.
+   std::optional<skhdr::Metadata> hdr_metadata =
