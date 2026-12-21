@@ -67,7 +67,7 @@ on:
           - 'false'
           - 'true'
       shards:
-        description: '并行分片数(1=串行 stage 接力;2~16=对象级分片并行,由 build 段合并车道后链接)'
+        description: '并行分片数(1=串行 stage 接力;2~16=对象级分片并行;-K=热缓存轮跳过分片阶段,直接由 build 段合并主车道+s1..sK 车道编译)'
         required: true
         default: '1'
         type: string
@@ -155,12 +155,24 @@ jobs:
         run: |
           set -euo pipefail
           s='${{ matrix.shard }}'
-          k='${{ inputs.shards }}'
+          raw='${{ inputs.shards }}'
+          skip=false
+          case "$raw" in
+            -*) skip=true; k="${raw#-}" ;;
+            *) k="$raw" ;;
+          esac
           case "$s$k" in
-            *[!0-9]*) echo "::error::shards 必须是整数(得到 '$k')"; exit 1 ;;
+            *[!0-9]*) echo "::error::shards 必须是整数(得到 '$raw')"; exit 1 ;;
           esac
           if [ "$k" -lt 2 ] || [ "$k" -gt 16 ]; then
-            echo "::error::shards 取值需为 1 或 2~16(得到 $k)"; exit 1
+            echo "::error::shards 取值需为 1 或 ±2~±16(得到 $raw)"; exit 1
+          fi
+          # 负值 = 热缓存轮:缓存已在 s1..sK 各车道里,分片阶段只会重复回放;
+          # 直接跳过,让 build 段一次合并恢复全部车道(它按 shards 绝对值循环恢复)。
+          if [ "$skip" = "true" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "shards=$raw,跳过分片阶段(build 段将恢复 s1..s$k 车道直接编译)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           if [ "$s" -gt "$k" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -227,8 +239,9 @@ jobs:
           sudo apt-get install -y -qq ccache zstd
           ccache --version | head -1
 
-      # 还原两条车道:主车道(只读种子)+ 本分片自己的车道(续跑)
-      - name: Restore ccache lanes
+      # 还原车道(主车道种子 + 本分片车道)与拉取 Chromium 并行:两者互不依赖,
+      # 串行会把固定开销叠加(restore ~几 min + fetch ~15min);并行后墙钟取较大者。
+      - name: Restore ccache & fetch Chromium (parallel)
         if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -238,51 +251,22 @@ jobs:
           case "$K" in
             ''|*[!0-9]*) echo "::error::shards 必须是整数(得到 '$K')"; exit 1 ;;
           esac
-          mkdir -p "$CCACHE_DIR" "$RUNNER_TEMP/manifests"
-          restore_lane() {
-            local release="$1" tag="$2"
-            local dl="$RUNNER_TEMP/dl-$tag"
-            local -a ASSETS=()
-            mkdir -p "$dl"
-            if ! gh release view "$release" >/dev/null 2>&1; then
-              echo "lane $tag: release $release 不存在(空)"
-              return 0
-            fi
-            if ! gh release download "$release" --pattern 'state.json' --dir "$dl" --clobber 2>/dev/null; then
-              echo "lane $tag: release $release 无 state.json(空)"
-              return 0
-            fi
-            [ -f "$dl/state.json" ] || return 0
-            mapfile -t ASSETS < <(python3 tools/ccache_relay.py plan --state "$dl/state.json" \
-              | python3 -c 'import json,sys; [print(a) for a in json.load(sys.stdin).get("assets", [])]')
-            local gen
-            gen=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$dl/state.json")
-            if [ "${#ASSETS[@]}" -eq 0 ]; then
-              echo "lane $tag: gen=$gen 无资产"
-            else
-              echo "lane $tag: restoring ${#ASSETS[@]} asset(s), gen=$gen"
-              for a in "${ASSETS[@]}"; do
-                gh release download "$release" --pattern "$a" --dir "$dl" --clobber
-              done
-              python3 tools/ccache_relay.py extract --src-dir "$dl" --state "$dl/state.json" \
-                --dest "$CCACHE_DIR" --verify
-            fi
-            local mname
-            mname="manifest-$(printf '%04d' "$gen").json"
-            if [ "$gen" -gt 0 ] && gh release download "$release" --pattern "$mname" \
-                --dir "$RUNNER_TEMP/manifests" --clobber 2>/dev/null; then
-              mv "$RUNNER_TEMP/manifests/$mname" "$RUNNER_TEMP/manifests/$tag.json"
-              echo "lane $tag: manifest -> manifests/$tag.json"
-            fi
-            return 0
-          }
-          restore_lane "$CCACHE_RELEASE" main
-          restore_lane "${CCACHE_RELEASE}-s${{ matrix.shard }}" "s${{ matrix.shard }}"
+          bash scripts/restore_ccache_lanes.sh main "s${{ matrix.shard }}" \
+            > "$RUNNER_TEMP/restore.log" 2>&1 &
+          p_restore=$!
+          bash scripts/fetch_chromium.sh > "$RUNNER_TEMP/fetch.log" 2>&1 &
+          p_fetch=$!
+          rc_restore=0
+          rc_fetch=0
+          wait "$p_restore" || rc_restore=$?
+          wait "$p_fetch" || rc_fetch=$?
+          echo "---- restore ccache (rc=$rc_restore) ----"
+          cat "$RUNNER_TEMP/restore.log"
+          echo "---- fetch chromium (rc=$rc_fetch) ----"
+          cat "$RUNNER_TEMP/fetch.log"
+          [ "$rc_restore" -eq 0 ] || exit "$rc_restore"
+          [ "$rc_fetch" -eq 0 ] || exit "$rc_fetch"
           ccache -s || true
-
-      - name: Fetch Chromium
-        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
-        run: bash scripts/fetch_chromium.sh
 
       - name: Apply patches & gn gen
         if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
@@ -522,71 +506,43 @@ jobs:
           sudo apt-get install -y -qq ccache zstd
           ccache --version | head -1
 
-      # 还原 ccache:先只拉 state.json,按 plan 拉分片,校验后解压。
-      # 串行模式只还原主车道;分片模式(shards>1)再叠加每个分片车道(车道内容按哈希
-      # 命名,重复解压同一路径是幂等的),这样完整目标编译时能直接命中分片编好的对象。
-      - name: Restore ccache from Release assets
+      # 还原 ccache(主车道 + shards>1 时 s1..sK 全部分片车道)与拉取 Chromium 并行。
+      # shards 为负值(-K)时由 gate 跳过 shard 阶段,这里仍按绝对值 K 还原全部车道。
+      - name: Restore ccache & fetch Chromium (parallel)
         if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$CCACHE_DIR" "$RUNNER_TEMP/manifests"
-          restore_lane() {
-            local release="$1" tag="$2"
-            local dl="$RUNNER_TEMP/dl-$tag"
-            local -a ASSETS=()
-            mkdir -p "$dl"
-            if ! gh release view "$release" >/dev/null 2>&1; then
-              echo "lane $tag: release $release 不存在(空)"
-              return 0
-            fi
-            if ! gh release download "$release" --pattern 'state.json' --dir "$dl" --clobber 2>/dev/null; then
-              echo "lane $tag: release $release 无 state.json(空)"
-              return 0
-            fi
-            [ -f "$dl/state.json" ] || return 0
-            mapfile -t ASSETS < <(python3 tools/ccache_relay.py plan --state "$dl/state.json" \
-              | python3 -c 'import json,sys; [print(a) for a in json.load(sys.stdin).get("assets", [])]')
-            local gen
-            gen=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$dl/state.json")
-            if [ "${#ASSETS[@]}" -eq 0 ]; then
-              echo "lane $tag: gen=$gen 无资产"
-            else
-              echo "lane $tag: restoring ${#ASSETS[@]} asset(s), gen=$gen"
-              for a in "${ASSETS[@]}"; do
-                gh release download "$release" --pattern "$a" --dir "$dl" --clobber
-              done
-              python3 tools/ccache_relay.py extract --src-dir "$dl" --state "$dl/state.json" \
-                --dest "$CCACHE_DIR" --verify
-            fi
-            local mname
-            mname="manifest-$(printf '%04d' "$gen").json"
-            if [ "$gen" -gt 0 ] && gh release download "$release" --pattern "$mname" \
-                --dir "$RUNNER_TEMP/manifests" --clobber 2>/dev/null; then
-              mv "$RUNNER_TEMP/manifests/$mname" "$RUNNER_TEMP/manifests/$tag.json"
-              echo "lane $tag: manifest -> manifests/$tag.json"
-            fi
-            return 0
-          }
           K='${{ inputs.shards }}'
+          K="${K#-}"
           case "$K" in
             ''|*[!0-9]*) echo "::warning::shards 非整数($K),按 1 处理"; K=1 ;;
           esac
-          restore_lane "$CCACHE_RELEASE" main
+          lanes=(main)
           if [ "$K" -gt 1 ]; then
-            s=1
-            while [ "$s" -le "$K" ]; do
-              restore_lane "${CCACHE_RELEASE}-s$s" "s$s"
-              s=$((s + 1))
+            si=1
+            while [ "$si" -le "$K" ]; do
+              lanes+=("s$si")
+              si=$((si + 1))
             done
           fi
+          bash scripts/restore_ccache_lanes.sh "${lanes[@]}" \
+            > "$RUNNER_TEMP/restore.log" 2>&1 &
+          p_restore=$!
+          bash scripts/fetch_chromium.sh > "$RUNNER_TEMP/fetch.log" 2>&1 &
+          p_fetch=$!
+          rc_restore=0
+          rc_fetch=0
+          wait "$p_restore" || rc_restore=$?
+          wait "$p_fetch" || rc_fetch=$?
+          echo "---- restore ccache (rc=$rc_restore) ----"
+          cat "$RUNNER_TEMP/restore.log"
+          echo "---- fetch chromium (rc=$rc_fetch) ----"
+          cat "$RUNNER_TEMP/fetch.log"
+          [ "$rc_restore" -eq 0 ] || exit "$rc_restore"
+          [ "$rc_fetch" -eq 0 ] || exit "$rc_fetch"
           ccache -s || true
-
-      # 拉取 Chromium(每 stage 都从零拉取;固定开销 25~35 分钟,已计入预算)
-      - name: Fetch Chromium
-        if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
-        run: bash scripts/fetch_chromium.sh
 
       # 补丁队列 + gn gen + 参数生效校验
       - name: Apply patches & gn gen
