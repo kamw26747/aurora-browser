@@ -135,7 +135,7 @@ index 0000000..7a5e564
 +                   double offset) {
 +  const double phase =
 +      Unit01(PhaseSeed(subkey, salt)) * 2 * std::numbers::pi;
-+  const double t = base::Time::Now().InSecondsFS();
++  const double t = base::Time::Now().InSecondsFSinceUnixEpoch();
 +  return offset +
 +         amplitude * std::sin(2 * std::numbers::pi * t / period_seconds + phase);
 +}

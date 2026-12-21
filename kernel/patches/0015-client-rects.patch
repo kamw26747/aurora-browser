@@ -88,9 +88,9 @@ index dcff512..0756e79 100644
 +    // domains so they are not linked.
 +    const base::CommandLine* command_line =
 +        base::CommandLine::ForCurrentProcess();
-+    if (command_line->HasSwitch(switches::kFingerprint) &&
-+        !(command_line->HasSwitch(switches::kDisableSpoofing) &&
-+          command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++    if (command_line->HasSwitch(::switches::kFingerprint) &&
++        !(command_line->HasSwitch(::switches::kDisableSpoofing) &&
++          command_line->GetSwitchValueASCII(::switches::kDisableSpoofing)
 +                  .find("clientrects") != std::string::npos)) {
 +      constexpr uint32_t kSteps = 2001;  // spans [-0.5, 0.5] in 1/2000 steps
 +      const double nx =

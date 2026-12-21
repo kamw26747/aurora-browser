@@ -74,13 +74,13 @@ index 3d6d076..986d5b4 100644
 +  {
 +    const base::CommandLine* command_line =
 +        base::CommandLine::ForCurrentProcess();
-+    if (command_line->HasSwitch(switches::kFingerprint) &&
-+        !(command_line->HasSwitch(switches::kDisableSpoofing) &&
-+          command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++    if (command_line->HasSwitch(::switches::kFingerprint) &&
++        !(command_line->HasSwitch(::switches::kDisableSpoofing) &&
++          command_line->GetSwitchValueASCII(::switches::kDisableSpoofing)
 +                  .find("screen") != std::string::npos)) {
 +      double dpr = 0.0;
 +      if (base::StringToDouble(command_line->GetSwitchValueASCII(
-+                                   switches::kFingerprintDeviceScaleFactor),
++                                   ::switches::kFingerprintDeviceScaleFactor),
 +                               &dpr) &&
 +          dpr > 0.0 && dpr <= 10.0) {
 +        return dpr;
@@ -119,21 +119,21 @@ index 8bc2c67..5b161ec 100644
 +bool GetFingerprintScreenSize(int* width, int* height) {
 +  const base::CommandLine* command_line =
 +      base::CommandLine::ForCurrentProcess();
-+  if (!command_line->HasSwitch(switches::kFingerprint)) {
++  if (!command_line->HasSwitch(::switches::kFingerprint)) {
 +    return false;
 +  }
-+  if (command_line->HasSwitch(switches::kDisableSpoofing) &&
-+      command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++  if (command_line->HasSwitch(::switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(::switches::kDisableSpoofing)
 +              .find("screen") != std::string::npos) {
 +    return false;
 +  }
 +  int w = 0;
 +  int h = 0;
 +  if (!base::StringToInt(
-+          command_line->GetSwitchValueASCII(switches::kFingerprintScreenWidth),
++          command_line->GetSwitchValueASCII(::switches::kFingerprintScreenWidth),
 +          &w) ||
 +      !base::StringToInt(
-+          command_line->GetSwitchValueASCII(switches::kFingerprintScreenHeight),
++          command_line->GetSwitchValueASCII(::switches::kFingerprintScreenHeight),
 +          &h)) {
 +    return false;
 +  }

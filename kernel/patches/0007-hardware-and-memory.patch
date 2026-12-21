@@ -76,11 +76,11 @@ index f5c0db2..40f5061 100644
 +
 +  // Aurora(0007): 环境清单里的显式值优先(Console 按 profile 写进
 +  // aurora-env.switches);解析失败按未设置处理,不抛异常。
-+  if (command_line->HasSwitch(switches::kFingerprintHardwareConcurrency)) {
++  if (command_line->HasSwitch(::switches::kFingerprintHardwareConcurrency)) {
 +    unsigned custom_concurrency = 0;
 +    if (base::StringToUint(
 +            command_line->GetSwitchValueASCII(
-+                switches::kFingerprintHardwareConcurrency),
++                ::switches::kFingerprintHardwareConcurrency),
 +            &custom_concurrency) &&
 +        custom_concurrency > 0) {
 +      return custom_concurrency;
@@ -91,7 +91,7 @@ index f5c0db2..40f5061 100644
 +  // 标签确定性地取一项。上游 005 这里是 std::stoull(种子) % 13 再换算:我们的
 +  // --fingerprint 是 32 位十六进制派生串,stoull 会抛 std::invalid_argument 把
 +  // 渲染进程带崩,故改用 SeedSelect(见 components/ungoogled/fingerprint_seed.h)。
-+  if (command_line->HasSwitch(switches::kFingerprint)) {
++  if (command_line->HasSwitch(::switches::kFingerprint)) {
 +    static constexpr unsigned kPool[] = {4, 6, 8, 10, 12, 16, 24};
 +    return kPool[ungoogled::fingerprint::SeedSelect(
 +        "hw:concurrency", sizeof(kPool) / sizeof(kPool[0]))];
@@ -124,7 +124,7 @@ index 05fa33e..c21bd23 100644
 +  // Aurora(0007): 上游 005/021 用 --fingerprint 的十进制值取模,从 {8,16,32}
 +  // 里选一档(把 32GB 以上的机器压到 32,低内存机也落到档位上,避免真值泄露)。
 +  // 我们的种子是十六进制派生串,改成 SeedSelect("hw:device-memory", 3)。
-+  if (command_line->HasSwitch(switches::kFingerprint)) {
++  if (command_line->HasSwitch(::switches::kFingerprint)) {
 +    static constexpr float kDeviceMemoryValues[] = {8, 16, 32};
 +    return kDeviceMemoryValues[ungoogled::fingerprint::SeedSelect(
 +        "hw:device-memory",

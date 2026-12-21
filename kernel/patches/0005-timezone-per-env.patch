@@ -87,11 +87,11 @@ index 99c9a68..02f6252 100644
 +String GetFingerprintTimezoneId() {
 +  const base::CommandLine* command_line =
 +      base::CommandLine::ForCurrentProcess();
-+  if (!command_line->HasSwitch(switches::kFingerprintTimezone)) {
++  if (!command_line->HasSwitch(::switches::kFingerprintTimezone)) {
 +    return String();
 +  }
 +  const std::string value =
-+      command_line->GetSwitchValueASCII(switches::kFingerprintTimezone);
++      command_line->GetSwitchValueASCII(::switches::kFingerprintTimezone);
 +  if (value.empty()) {
 +    return String();
 +  }
