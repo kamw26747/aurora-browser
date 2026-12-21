@@ -299,7 +299,7 @@ index 0262684..9ae1fed 100644
 +    bool has_permission,
 +    const MediaDeviceSaltAndOrigin& salt_and_origin,
 +    const blink::WebMediaDeviceInfo& device_info,
-+    MediaDeviceType type);
++    blink::mojom::MediaDeviceType type);
 +
  // Returns a translated (HMAC) version of raw `device_infos`, with each element
  // translated using TranslateMediaDeviceInfo(). If `has_permission` is false,
