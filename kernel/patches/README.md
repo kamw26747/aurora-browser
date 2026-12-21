@@ -11,7 +11,8 @@
 3. **不扩结构**:`0001`/`0002` 已经打通"开关定义 → 透传 → 按环境追加";之后所有补丁只做"读开关 + 改返回值",不再改公共结构体。这是把 rebase 冲突面压住的关键。
 4. 每个补丁写清"注入点 / 依赖字段 / 怎么验证";不夹带无关格式化。
 5. 基线固定在 `kernel/CHROMIUM_VERSION`(`b31e66e` = 162.0.8228.0);升级主线后逐条 `git am --3way` 重放。
-6. 每条合入前必须过 `tools/patches_check.py`(只取补丁触及的文件,`git am` 重放;CI 的 `patches` job 跑同一脚本)。
+6. 每条合入前必须过 `tools/patches_check.py`(只取补丁触及的文件,`git am` 重放;CI 的 `patches` job 跑同一脚本)和 `tools/patch_lint.py`(把历史 6 类编译坑固化成规则:未限定的 `switches::`、不存在的 `InSecondsFS()`、`->Style()` 当指针、头文件 `MediaDeviceType` 未加 `blink::mojom::`、漏 include、README 与补丁集合不一致)。
+7. **本地先跑 `tools/verify.sh`(几秒,离线)再 push**:它依次跑 `patch_lint` → `kernel/aurora/fingerprint` 的 g++ 单测 → `tools/tests` 单测;`tools/verify.sh full` 再联网跑 `patches_check`。CI 一轮内核构建固定开销 50~70 分钟,不能用来试这些几秒就能发现的错误。
 
 ## 已落地
 

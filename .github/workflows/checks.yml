@@ -37,6 +37,9 @@ jobs:
             -o /tmp/aurora_fp_test
           /tmp/aurora_fp_test
 
+      - name: Patch static lint (历史编译坑规则化)
+        run: python3 tools/patch_lint.py
+
       - name: Run ccache relay tests
         run: python3 -m unittest discover -s tools/tests -v
 

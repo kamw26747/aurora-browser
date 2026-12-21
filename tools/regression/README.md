@@ -114,6 +114,22 @@ node tools/regression/device-regress.mjs \
   `UnsatisfiedLinkError`),不用等满 `--timeout`。
 - `device-regress.mjs --help` 查看全部选项。
 
+## 离线判定(不给设备也能跑)
+
+`compare.py` 对任意 2~3 份采集 JSON 做同样口径的判定,适合:手动点页面导出的结果、
+Prompts 之外的复采、或把两轮 APK 的结果放在一起比。
+
+```bash
+# A vs B:检查 8 个"应随环境变化"的段是否真的变了(未变会指出对应补丁/回归页原因)
+python3 tools/regression/compare.py a.json b.json
+
+# A1 vs A2(同环境稳定性) + A vs B(环境差异)
+python3 tools/regression/compare.py a1.json a2.json b.json
+```
+
+输出:12 段判定表、未变化段的补丁提示(如 `canvasBlob` 未变 → 0026 未生效;
+`geometry` 未变且无 `g4` → 旧回归页)、字段级差异采样。退出码 0=全部通过。
+
 ### 在沙箱里起一台安卓(ReDroid,无需 KVM)
 
 沙箱没有 `/dev/kvm`,官方模拟器起不来;用容器化的 ReDroid(Android 14,x86_64 宿主 +
