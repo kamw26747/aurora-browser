@@ -8,7 +8,7 @@ Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定�
 
 | 段 | 内容 | 对应补丁 |
 |---|---|---|
-| `env` | UA、`navigator.platform`、UA-CH 高熵(`model`/`platformVersion`/`formFactors`/`fullVersionList`…)、时区/语言(`navigator.language/languages`、`Intl` locale)、`screen.*`、`devicePixelRatio`、`inner/outer/clientWidth`、媒体查询(分辨率/DPR/指针)、一致性检查 | 0004 / 0004b / 0005 / 0018 / 0018b / 0027 |
+| `env` | UA、`navigator.platform`、UA-CH 高熵(`model`/`platformVersion`/`formFactors`/`fullVersionList`…)、时区/语言(`navigator.language/languages`、`Intl` locale)、`screen.*`、`devicePixelRatio`、`inner/outer/clientWidth`、媒体查询(分辨率/DPR/指针)、一致性检查 | 0004 / 0004b / 0005 / 0018 / 0018b / 0018c / 0027 |
 | `hardware` | `hardwareConcurrency`、`deviceMemory`、`maxTouchPoints` | 0007 |
 | `canvas` | 固定场景的 `getImageData` 像素哈希、`toDataURL` 哈希、`measureText` 多字体度量、单字符宽度 | 0011 / 0012 / 0013 / 0014 |
 | `canvasBlob` | `toBlob` 产出的 PNG 字节哈希 | 0012 |

@@ -1,0 +1,167 @@
+From 0018001c0018001c0018001c0018001c0018001c Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 21:45:00 +0800
+Subject: [PATCH] 0018c: viewport emulation (inner/outer/clientWidth + @media +
+ resolution 与 screen/DPR 同源)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+补 0018 的视口缺口:0018 只在 JS 层覆盖 screen.* 与 devicePixelRatio,
+window.innerWidth/innerHeight、documentElement.clientWidth/clientHeight、
+outerWidth/outerHeight、matchMedia('(resolution: Xdppx)') 与 @media (width)
+仍随真实窗口/合成器缩放 —— 例如环境声明 448x997/DPR 3 而真机是 411x914/
+DPR 2.625 时,innerWidth 和 screen.width 对不上,站点可直接判定。
+
+做法(复用 Chromium 自带、Android 上已被远端 DevTools 验证的设备仿真栈,
+不再自造一套视口覆盖):
+- 注入点: third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+  WebFrameWidgetImpl::ApplyVisualPropertiesSizing() —— 主 frame widget 首次
+  收到 VisualProperties 且当前没有 DeviceEmulator 时,按环境开关调用
+  EnableDeviceEmulation(DeviceEmulationParams):
+    * view_size = screen_size = --fingerprint-screen-width x
+      --fingerprint-screen-height(CSS 像素,与 0018 同一对开关)
+    * device_scale_factor = --fingerprint-device-scale-factor(缺省/非法则不设,
+      保留真实 DPR,校验口径同 0018)
+    * --fingerprint-form-factors=desktop -> EmulatedScreenType::kDesktop
+      (桌面视口 profile,不启用移动 viewport meta 布局);mobile/tablet ->
+      kMobile(启用移动视口布局,即 <meta name=viewport> 的 width=device-width
+      生效,与 Android Chrome 一致)
+    * scale = min(1, 真实窗口 DIP 尺寸 / 仿真尺寸):仿真屏比真实窗口大时等比
+      缩小显示不裁切;更小则 1:1
+  之后每次 VisualProperties 都走既有的 ScreenMetricsEmulator 分支(上游代码
+  已有);ScreenMetricsEmulator 会把真实 DPR 留给合成器保证栅格清晰,并在
+  Blink 侧用仿真的 ScreenInfo(尺寸/DPR)驱动布局与媒体查询,所以一次注入
+  同时让 innerWidth/innerHeight、documentElement.clientWidth/clientHeight、
+  outerWidth/outerHeight(移动 profile 下 WindowRect=widget)、
+  matchMedia/@media 的 width/device-width/resolution 与 screen.*、
+  devicePixelRatio 全部来自同一组仿真值。
+- 门禁: --fingerprint 且 screen-width/height 都是合法正整数(<=16384);
+  --disable-spoofing 含 screen 或 viewport 时不启用;不给宽高时完全不影响
+  现有行为(0018 的 JS 覆盖仍作为回退保留,值与仿真一致)。
+- 额外 include: base/command_line.h、base/strings/string_number_conversions.h、
+  components/ungoogled/ungoogled_switches.h(core/DEPS 已由 0004/0007 放行)。
+
+未做(仍记 README 缺口表):不仿真屏幕方向(orientation 保持真实值,与 0018
+一致);桌面人格下 outer* 仍按原窗口尺寸;真实栅格仍按原生 DPR 渲染(上游
+DevTools 设计,JS/媒体查询看到的是仿真 DPR)。
+
+验证:patches_check 29 条顺序重放;真机/模拟器回归期望 env.consistency 的
+innerEqualsScreenWidth / clientWidthEqualsInner / resolutionMatchesDpr 在
+A、B 两环境均为 true,且 A 两次一致、A/B 屏幕/DPR 不同。
+
+---
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index 12a7052..ae9efe4 100644
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -39,6 +39,7 @@
+ #include "base/check.h"
+ #include "base/check_deref.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/containers/to_vector.h"
+ #include "base/debug/crash_logging.h"
+ #include "base/debug/dump_without_crashing.h"
+@@ -48,6 +49,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/no_destructor.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "base/types/optional_ref.h"
+@@ -60,6 +62,7 @@
+ #include "cc/trees/layer_tree_frame_sink.h"
+ #include "cc/trees/layer_tree_host.h"
+ #include "cc/trees/swap_promise.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/viz/common/resources/transferable_resource.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/features_generated.h"
+@@ -2381,6 +2384,85 @@ void WebFrameWidgetImpl::ApplyVisualPropertiesSizing(
+       View()->CancelPagePopup();
+     }
+ 
++    // Aurora(0018c): let the per-profile --fingerprint-screen-width/-height/
++    // --fingerprint-device-scale-factor (and --fingerprint-form-factors) drive
++    // Chrome's own device-emulation machinery. One emulated viewport feeds
++    // window.innerWidth/innerHeight, documentElement.clientWidth/clientHeight,
++    // outerWidth/outerHeight, @media (width)/(resolution) and screen.* so they
++    // all agree; 0018's JS-only screen/dpr overrides stay as the fallback
++    // when this is not enabled (e.g. --disable-spoofing=screen/viewport).
++    if (!DeviceEmulator() && !AutoResizeMode() && widget_base_ &&
++        !widget_base_->WillBeDestroyed()) {
++      const base::CommandLine* command_line =
++          base::CommandLine::ForCurrentProcess();
++      bool enable_emulation =
++          command_line->HasSwitch(::switches::kFingerprint);
++      if (enable_emulation &&
++          command_line->HasSwitch(::switches::kDisableSpoofing)) {
++        const std::string disabled =
++            command_line->GetSwitchValueASCII(::switches::kDisableSpoofing);
++        if (disabled.find("screen") != std::string::npos ||
++            disabled.find("viewport") != std::string::npos) {
++          enable_emulation = false;
++        }
++      }
++      int emulated_width = 0;
++      int emulated_height = 0;
++      if (enable_emulation) {
++        enable_emulation =
++            base::StringToInt(
++                command_line->GetSwitchValueASCII(
++                    ::switches::kFingerprintScreenWidth),
++                &emulated_width) &&
++            base::StringToInt(
++                command_line->GetSwitchValueASCII(
++                    ::switches::kFingerprintScreenHeight),
++                &emulated_height) &&
++            emulated_width > 0 && emulated_height > 0 &&
++            emulated_width <= 16384 && emulated_height <= 16384;
++      }
++      if (enable_emulation) {
++        DeviceEmulationParams params;
++        // Desktop personas get the desktop viewport profile (no mobile
++        // viewport meta); mobile/tablet keep the mobile profile.
++        const std::string form_factors = command_line->GetSwitchValueASCII(
++            ::switches::kFingerprintFormFactors);
++        params.screen_type =
++            form_factors == "desktop"
++                ? mojom::blink::EmulatedScreenType::kDesktop
++                : mojom::blink::EmulatedScreenType::kMobile;
++        params.view_size = gfx::Size(emulated_width, emulated_height);
++        params.screen_size = gfx::Size(emulated_width, emulated_height);
++        // Shrink to fit the real window when the emulated screen is larger, so
++        // the page is never clipped; smaller emulated screens stay 1:1.
++        const float real_dsf =
++            visual_properties.screen_infos.current().device_scale_factor;
++        if (real_dsf > 0.0f) {
++          const float real_width_dips =
++              visual_properties.new_size_device_px.width() / real_dsf;
++          const float real_height_dips =
++              visual_properties.new_size_device_px.height() / real_dsf;
++          if (real_width_dips > 0.0f && real_height_dips > 0.0f) {
++            params.scale = std::min(
++                1.0f, std::min(real_width_dips / emulated_width,
++                               real_height_dips / emulated_height));
++          }
++        }
++        // Zero keeps the real device scale factor when the switch is absent
++        // or invalid, matching 0018's validation.
++        double emulated_dpr = 0.0;
++        if (base::StringToDouble(
++                command_line->GetSwitchValueASCII(
++                    ::switches::kFingerprintDeviceScaleFactor),
++                &emulated_dpr) &&
++            emulated_dpr > 0.0 && emulated_dpr <= 10.0) {
++          params.device_scale_factor = static_cast<float>(emulated_dpr);
++        }
++        EnableDeviceEmulation(
++            params, mojom::blink::DeviceEmulationCacheBehavior::kClearCache);
++      }
++    }
++
+     if (DeviceEmulator() && widget_base_ && !widget_base_->WillBeDestroyed()) {
+       DeviceEmulator()->UpdateVisualProperties(visual_properties);
+       return;
