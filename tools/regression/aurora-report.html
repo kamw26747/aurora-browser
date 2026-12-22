@@ -591,6 +591,190 @@ function collectHygiene() {
 }
 
 // ---------------------------------------------------------------------------
+// 13. 持久化探针(供 device-regress 冷重启对比)
+//     cookie / localStorage / IndexedDB 各写一个本次随机 nonce,同时读回上一次
+//     冷启动留下的值;结果只作取证,不进稳定性哈希(每次 nonce 都不同)。
+// ---------------------------------------------------------------------------
+function readCookieValue(name) {
+  const m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+function idbOpenPersist() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("aurora_persist", 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains("kv")) {
+        req.result.createObjectStore("kv");
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("indexedDB.open 失败"));
+  });
+}
+function idbGetPersist(db, key) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("kv", "readonly");
+    const req = tx.objectStore("kv").get(key);
+    req.onsuccess = () => resolve(req.result == null ? null : String(req.result));
+    req.onerror = () => reject(req.error);
+  });
+}
+function idbSetPersist(db, key, value) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("kv", "readwrite");
+    tx.objectStore("kv").put(value, key);
+    tx.oncomplete = () => resolve(true);
+    tx.onerror = () => reject(tx.error || new Error("idb tx error"));
+    tx.onabort = () => reject(tx.error || new Error("idb tx abort"));
+  });
+}
+async function collectPersistence() {
+  const KEY = "aurora_persist";
+  const out = {
+    nonce: null,
+    origin: safe(() => location.origin),
+    cookieEnabled: safe(() => navigator.cookieEnabled),
+    secureContext: safe(() => window.isSecureContext),
+    before: { cookie: null, localStorage: null, idb: null },
+    after: { cookie: null, localStorage: null, idb: null },
+    readbackOk: { cookie: false, localStorage: false, idb: false },
+    errors: [],
+  };
+  out.nonce = "p-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  try { out.before.cookie = readCookieValue(KEY); } catch (e) { out.errors.push("cookieRead:" + e); }
+  try { out.before.localStorage = localStorage.getItem(KEY); } catch (e) { out.errors.push("lsRead:" + e); }
+  let db = null;
+  try {
+    db = await idbOpenPersist();
+    out.before.idb = await idbGetPersist(db, KEY);
+  } catch (e) {
+    out.errors.push("idbRead:" + (e && e.message || e));
+  }
+  // 写新 nonce
+  try {
+    document.cookie = KEY + "=" + encodeURIComponent(out.nonce) + "; path=/; max-age=31536000";
+  } catch (e) { out.errors.push("cookieWrite:" + e); }
+  try { localStorage.setItem(KEY, out.nonce); } catch (e) { out.errors.push("lsWrite:" + e); }
+  try { if (db) await idbSetPersist(db, KEY, out.nonce); } catch (e) { out.errors.push("idbWrite:" + (e && e.message || e)); }
+  // 同一轮内读回校验(排除"写了但没生效")
+  try { out.after.cookie = readCookieValue(KEY); } catch (e) {}
+  try { out.after.localStorage = localStorage.getItem(KEY); } catch (e) {}
+  try { if (db) out.after.idb = await idbGetPersist(db, KEY); } catch (e) {}
+  out.readbackOk.cookie = out.after.cookie === out.nonce;
+  out.readbackOk.localStorage = out.after.localStorage === out.nonce;
+  out.readbackOk.idb = out.after.idb === out.nonce;
+  try { if (db) db.close(); } catch (e) {}
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 14. Worker / iframe 探针
+//     用同一段 realmProbe 代码在主线程、Blob Web Worker、同源 about:blank iframe
+//     里采集 UA/platform/language(hardwareConcurrency)/画布噪声哈希,验证
+//     "各执行上下文的读数一致"(0011b 的 OffscreenCanvas、0007 的 worker 并发
+//     等缺口会在这里暴露为不一致)。结果不进稳定性哈希,只报告一致性。
+// ---------------------------------------------------------------------------
+function realmProbe() {
+  const r = {};
+  try {
+    r.userAgent = navigator.userAgent;
+    r.platform = navigator.platform;
+    r.language = navigator.language;
+    r.languages = (navigator.languages || []).slice();
+    r.hardwareConcurrency = navigator.hardwareConcurrency;
+    r.deviceMemory = (typeof navigator.deviceMemory === "number") ? navigator.deviceMemory : null;
+    r.isSecureContext = (typeof isSecureContext === "boolean") ? isSecureContext : null;
+  } catch (e) { r.navError = String(e); }
+  try {
+    let ctx = null;
+    if (typeof document !== "undefined" && document.createElement) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 240; canvas.height = 60;
+      ctx = canvas.getContext("2d");
+    } else if (typeof OffscreenCanvas !== "undefined") {
+      const canvas = new OffscreenCanvas(240, 60);
+      ctx = canvas.getContext("2d");
+    }
+    if (ctx) {
+      ctx.fillStyle = "#13579b"; ctx.fillRect(0, 0, 240, 60);
+      ctx.fillStyle = "#2468ac"; ctx.fillRect(10, 10, 120, 30);
+      ctx.fillStyle = "#f0e0d0"; ctx.font = "18px sans-serif"; ctx.textBaseline = "top";
+      ctx.fillText("Aurora Realm Probe 0123456789", 6, 18);
+      const d = ctx.getImageData(0, 0, 240, 60).data;
+      let h = 0x811c9dc5;
+      for (let i = 0; i < d.length; i++) {
+        h ^= d[i];
+        h = Math.imul(h, 0x01000193);
+      }
+      r.canvasHash = ("00000000" + (h >>> 0).toString(16)).slice(-8);
+    } else {
+      r.canvasHash = null;
+    }
+  } catch (e) { r.canvasError = String(e); }
+  return r;
+}
+
+async function collectThreads() {
+  const out = { main: null, worker: null, iframe: null, fieldMatches: {}, consistency: {}, errors: [] };
+  const probeFnSrc = realmProbe.toString();
+  try { out.main = realmProbe(); } catch (e) { out.errors.push("main:" + (e && e.message || e)); }
+
+  // Web Worker(Blob URL,不请求外部资源;Worker 里没有 document,走 OffscreenCanvas)
+  try {
+    out.worker = await withTimeout(new Promise((resolve, reject) => {
+      const src = "self.onmessage = function () { self.postMessage((" + probeFnSrc + ")()); };";
+      const blob = new Blob([src], { type: "text/javascript" });
+      const url = URL.createObjectURL(blob);
+      const w = new Worker(url);
+      const done = (fn, arg) => { try { w.terminate(); URL.revokeObjectURL(url); } catch (e) {} fn(arg); };
+      w.onmessage = (ev) => done(resolve, ev.data);
+      w.onerror = (ev) => done(reject, new Error(ev.message || "worker onerror"));
+      w.postMessage(0);
+    }), 5000, "worker");
+  } catch (e) { out.errors.push("worker:" + (e && e.message || e)); }
+
+  // 同源 iframe(about:blank 继承父页 origin;在 iframe 自己的 realm 里执行同一段探针)。
+  // 不依赖 onload:空白 iframe 的初始文档同步存在,直接注入 script 并同步读取结果。
+  try {
+    const frame = document.createElement("iframe");
+    frame.style.display = "none";
+    document.body.appendChild(frame);
+    try {
+      const win = frame.contentWindow;
+      const doc = frame.contentDocument;
+      const s = doc.createElement("script");
+      s.textContent = "window.__auroraRealmProbe = (" + probeFnSrc + ")();";
+      doc.body.appendChild(s);
+      out.iframe = win.__auroraRealmProbe || null;
+      if (!out.iframe) {
+        // 兜底:直接在该 Window 的全局上下文求值
+        out.iframe = win.eval("(" + probeFnSrc + ")()");
+      }
+    } finally {
+      try { frame.remove(); } catch (e) {}
+    }
+  } catch (e) { out.errors.push("iframe:" + (e && e.message || e)); }
+
+  const FIELDS = ["userAgent", "platform", "language", "languages", "hardwareConcurrency", "canvasHash"];
+  for (const f of FIELDS) {
+    const m = out.main ? out.main[f] : undefined;
+    const w = out.worker ? out.worker[f] : undefined;
+    const fr = out.iframe ? out.iframe[f] : undefined;
+    out.fieldMatches[f] = {
+      mainIframe: JSON.stringify(m) === JSON.stringify(fr),
+      mainWorker: JSON.stringify(m) === JSON.stringify(w),
+    };
+  }
+  const pick = (r) => r ? FIELDS.map((f) => r[f]) : null;
+  out.consistency = {
+    mainEqualsIframe: JSON.stringify(pick(out.main)) === JSON.stringify(pick(out.iframe)),
+    mainEqualsWorker: JSON.stringify(pick(out.main)) === JSON.stringify(pick(out.worker)),
+  };
+  out.allConsistent = out.consistency.mainEqualsIframe && out.consistency.mainEqualsWorker;
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // 汇总
 // ---------------------------------------------------------------------------
 const SECTION_HASHERS = {
@@ -656,6 +840,9 @@ async function collectAll() {
     ["webrtc", collectWebRTC],
     ["sensors", collectSensors],
     ["hygiene", collectHygiene],
+    // 以下两段不参与稳定性哈希(nonce/画布探针每次随机),只作取证与一致性判定
+    ["persistence", collectPersistence],
+    ["threads", collectThreads],
   ];
   const values = {};
   for (const [name, fn] of entries) {
@@ -709,6 +896,18 @@ function render(result) {
   if (result.audio) rows.push(["audio hash / sampleRate", String(result.audio.hash) + " / " + String(result.audio.sampleRate)]);
   if (result.webrtc) rows.push(["WebRTC 本地地址", JSON.stringify({ rawLocalIps: result.webrtc.rawLocalIps, mdns: result.webrtc.mdnsCandidates, count: result.webrtc.candidateCount })]);
   if (result.hygiene) rows.push(["hygiene", "fakeShadowRoot=" + result.hygiene.hasOwnFakeShadowRoot + " · window keys=" + result.hygiene.windowKeysCount]);
+  if (result.persistence) {
+    const p = result.persistence;
+    rows.push(["持久化探针(nonce / 上次 cold start 读回)",
+      "nonce=" + p.nonce + " · before=" + JSON.stringify(p.before) +
+      " · 本轮写回=" + JSON.stringify(p.readbackOk) + " · secure=" + p.secureContext]);
+  }
+  if (result.threads) {
+    const t = result.threads;
+    rows.push(["Worker/iframe 一致性",
+      "main==iframe: " + t.consistency.mainEqualsIframe + " · main==worker: " + t.consistency.mainEqualsWorker +
+      " · 场级: " + JSON.stringify(t.fieldMatches) + (t.errors.length ? " · err=" + t.errors.join(";") : "")]);
+  }
 
   const table = document.createElement("table");
   for (const [k, v] of rows) {

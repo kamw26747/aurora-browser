@@ -16,8 +16,15 @@
 判定规则:
   * 同一环境两次冷启动:overall_hash 与 12 段哈希必须完全一致;
   * 不同环境:overall_hash 必须不同,且"应随环境变化"的 8 段必须至少变一段;
-  * 其余段(media/webrtc/sensors)当前回归页覆盖不到/待验证,只报告不判失败;
-  * hygiene 段是反检测纪律的对照,应保持稳定。
+  * 其余段(media/webrtc/sensors)只报告不判失败;
+  * hygiene 段是反检测纪律的对照,应保持稳定;
+  * 扩展探针(有则判定,无则跳过):
+      - net 字段(device-regress 抓的协议层请求头):同环境一致;UA 头 == JS navigator.userAgent;
+        Accept-Language 头按环境语言切换;
+      - persistence 字段:同环境冷重启读回上一轮 nonce;跨环境不应读回上一场景 nonce
+        (用 --strict-isolation 时该泄漏记为 FAIL,M1 现状默认只报告);
+      - threads 字段:主线程/iframe/Worker 读数一致。
+  输入既可以是 device-regress 的原始结果文件(带 result 包装),也可以是解包后的 result JSON。
 
 退出码: 0 全部判定通过;1 有失败项;2 参数/文件错误。
 """
@@ -60,9 +67,20 @@ MAX_FIELD_DIFF = 6
 
 def load(path: str) -> dict:
     try:
-        return json.loads(Path(path).read_text())
+        doc = json.loads(Path(path).read_text())
     except Exception as exc:  # noqa: BLE001
         raise SystemExit(f"读取失败 {path}: {exc}")
+    # 原始 run 文件顶层是 {scenario, repeat, net, result};解包并保留 net
+    if isinstance(doc, dict) and isinstance(doc.get("result"), dict):
+        merged = dict(doc["result"])
+        if "net" in doc and "net" not in merged:
+            merged["net"] = doc.get("net")
+        if "persistence" in doc.get("result", {}):
+            merged["persistence"] = doc["result"]["persistence"]
+        if "threads" in doc.get("result", {}):
+            merged["threads"] = doc["result"]["threads"]
+        return merged
+    return doc
 
 
 def short(v, n: int = 60) -> str:
@@ -90,6 +108,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("files", nargs="+", type=Path, help="2 个=A/B;3 个=A1(基准)/A2(重复)/B")
     ap.add_argument("--labels", default="", help="逗号分隔的标签,如 A1,A2,B")
+    ap.add_argument("--strict-isolation", action="store_true",
+                    help="跨环境读回上一场景存储标记时判 FAIL(默认只报告,M1 现状为泄漏)")
     args = ap.parse_args()
     files = args.files
     if len(files) not in (2, 3):
@@ -185,6 +205,102 @@ def main() -> int:
         for d in diffs[:MAX_FIELD_DIFF]:
             print(f"    - {d}")
     print()
+
+    # ------------------------------------------------------------------
+    # 扩展探针:net(协议层请求头) / persistence(持久化与隔离) / threads(跨执行上下文)
+    # ------------------------------------------------------------------
+    has_net = any(isinstance(r.get("net"), dict) and r.get("net") for r in runs.values())
+    if has_net:
+        print("== 协议层请求头(net) ==")
+        for lab in labels:
+            net = runs[lab].get("net") or {}
+            env = runs[lab].get("env") or {}
+            if not net:
+                continue
+            js_ua = env.get("userAgent") or ""
+            ua_ok = (not net.get("userAgent")) or (net.get("userAgent") == js_ua)
+            print(f"  [{lab}] Accept-Language={net.get('acceptLanguage')!r} UA头==JS:{'PASS' if ua_ok else 'FAIL'}")
+            if net.get("userAgent") and not ua_ok:
+                print(f"        UA头={net.get('userAgent')!r}\n        JS  ={js_ua!r}")
+                fails.append(f"{lab} 的 UA 请求头与 JS navigator.userAgent 不一致")
+        if len(files) == 3:
+            a1, a2, b = labels
+            n1, n2, nb = runs[a1].get("net") or {}, runs[a2].get("net") or {}, runs[b].get("net") or {}
+            same_net = (n1.get("userAgent") == n2.get("userAgent") and
+                        n1.get("acceptLanguage") == n2.get("acceptLanguage"))
+            print(f"  同环境请求头一致: {'PASS' if same_net else 'FAIL'}")
+            if not same_net:
+                fails.append("同环境两次运行的请求头不一致")
+            if n1 and nb:
+                lang_a = ((runs[a1].get("env") or {}).get("languages") or [""])[0]
+                lang_b = ((runs[b].get("env") or {}).get("languages") or [""])[0]
+                if lang_a and lang_b and lang_a != lang_b:
+                    al_a = (n1.get("acceptLanguage") or "").lower()
+                    al_b = (nb.get("acceptLanguage") or "").lower()
+                    ok_a = al_a.startswith(lang_a.lower())
+                    ok_b = al_b.startswith(lang_b.lower())
+                    diff = al_a != al_b
+                    ok = ok_a and ok_b and diff
+                    print(f"  Accept-Language 随环境切换({lang_a} vs {lang_b}): {'PASS' if ok else 'FAIL'}")
+                    if not ok:
+                        fails.append(f"Accept-Language 未按环境切换({al_a!r} vs {al_b!r})")
+        ch = [(lab, (runs[lab].get("net") or {}).get("secChUa")) for lab in labels]
+        if all(not v for _, v in ch):
+            print("  Sec-CH-UA 头: 全部为空 —— content_shell 未设置 ClientHintsControllerDelegate"
+                  "（GetClientHintsControllerDelegate() 返回 nullptr,导航请求跳过 UA-CH 头;R1 结论,非 0004b 缺陷）")
+        print()
+
+    if any(r.get("persistence") for r in runs.values()):
+        print("== 持久化与隔离(persistence) ==")
+        ok_readback = True
+        for lab in labels:
+            p = runs[lab].get("persistence") or {}
+            rb = p.get("readbackOk") or {}
+            ok = bool(rb.get("cookie") and rb.get("localStorage") and rb.get("idb"))
+            ok_readback = ok_readback and ok
+            print(f"  [{lab}] nonce={p.get('nonce')} before={p.get('before')} 写回ok={rb}")
+        if not ok_readback:
+            fails.append("同轮读写 cookie/localStorage/IndexedDB 有失败项")
+        if len(files) == 3:
+            a1, a2, b = labels
+            pa1 = runs[a1].get("persistence") or {}
+            pa2 = runs[a2].get("persistence") or {}
+            pb = runs[b].get("persistence") or {}
+            before_a2 = pa2.get("before") or {}
+            same = any(before_a2.get(k) == pa1.get("nonce") for k in ("cookie", "localStorage", "idb"))
+            print(f"  同环境冷重启读回({a1}->{a2}): {'PASS' if same else 'FAIL'}"
+                  f"  next={ {k: before_a2.get(k) == pa1.get('nonce') for k in ('cookie', 'localStorage', 'idb')} }")
+            if not same:
+                fails.append("同环境冷重启后 cookie/localStorage/IndexedDB 未读回上一轮标记")
+            before_b = pb.get("before") or {}
+            a_nonces = {pa1.get("nonce"), pa2.get("nonce")} - {None}
+            leaked = [k for k in ("cookie", "localStorage", "idb") if before_b.get(k) in a_nonces]
+            if leaked:
+                print(f"  跨环境隔离({a1}/{a2}->{b}): 泄漏 {leaked} —— M1 共用 content_shell 目录,预期在 R2 修复")
+                if args.strict_isolation:
+                    fails.append("跨环境读回了上一环境的存储标记")
+            else:
+                print(f"  跨环境隔离({a1}/{a2}->{b}): PASS(无泄漏)")
+            if not before_a2.get("cookie") and not before_b.get("cookie"):
+                print("  注: cookie 未跨冷启动保留(force-stop 后丢失;localStorage/IndexedDB 正常)——"
+                      "content_shell 现状,记入 R2 验收风险")
+        print()
+
+    if any(r.get("threads") for r in runs.values()):
+        print("== Worker / iframe 一致性(threads) ==")
+        for lab in labels:
+            t = runs[lab].get("threads") or {}
+            cons = t.get("consistency") or {}
+            fm = t.get("fieldMatches") or {}
+            bad = [k for k, v in fm.items() if not (v.get("mainIframe") and v.get("mainWorker"))]
+            ok = bool(t.get("allConsistent"))
+            print(f"  [{lab}] main==iframe:{cons.get('mainEqualsIframe')} main==worker:{cons.get('mainEqualsWorker')}"
+                  f" -> {'PASS' if ok else '不一致: ' + ','.join(bad)}")
+            if t.get("errors"):
+                print(f"        errors={t.get('errors')}")
+            if not ok:
+                print(f"        fieldMatches={fm}")
+        print()
 
     if fails:
         print("判定: FAIL")

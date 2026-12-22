@@ -20,6 +20,8 @@ Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定�
 | `webrtc` | 本地 ICE 候选、mDNS 比例、SDP 是否含私网 IP(只做本地收集,不连 STUN) | 0019 |
 | `sensors` | 传感器/方向接口存在性(进哈希)+ 主动取样读数(原始 JSON 取证) | 0022 |
 | `hygiene` | 关键原型方法 `Function.prototype.toString` 是否仍 `[native code]`、`fakeShadowRoot`、`navigator` 属性集合、全局属性集合哈希 | 反检测纪律 |
+| `persistence` | 每次写一个新的随机 nonce 到 cookie / localStorage / IndexedDB,并读回上一次冷启动留下值;只做取证与跨重启对比,不进稳定性哈希 | R1 探针(R2 持久化验收) |
+| `threads` | 主线程 / Blob Web Worker / 同源 about:blank iframe 执行同一段探针(UA、platform、language(s)、hardwareConcurrency、画布 `getImageData` 哈希);报告三处一致性,不进稳定性哈希 | R1 探针(0011b/0007 覆盖检查) |
 
 ## 哈希口径(为什么能跨重启比对)
 
@@ -70,7 +72,9 @@ adb shell am start -n org.chromium.content_shell_apk/.ContentShellActivity \
 
 > 注:`commandLineArgs` 走的是**命令行开关**路径(0001/0002);正式壳由 Core 把
 > `aurora-env.switches` 写到环境目录、内核按 `StoragePartition::GetPath()` 向上读(0003/0004b)。
-> M1 的 content_shell 是 in-memory BrowserContext(`GetPath()` 为空),没有清单文件可读,
+> 注:`ShellBrowserContext::GetPath()` 返回应用私有的
+> `DIR_ANDROID_APP_DATA/content_shell`(持久化目录,支持 `--user-data-dir`),并非 in-memory;
+> 调试启动形态下浏览器进程侧落空的真正原因是没有 `aurora-env.switches` 清单文件在目录树里。
 > **0028** 因此让 `ReadEnvSwitchesForPartition()` 在无清单时回退到 `ReadEnvSwitchesFromCommandLine()`
 > (仅命令行带 `--fingerprint` 时生效),浏览器进程侧消费点(0020 网络/0021 media 盐/0027
 > `Accept-Language` 头)在调试启动形态下同样生效。两条路径读的是同一批开关。
@@ -118,6 +122,27 @@ node tools/regression/device-regress.mjs \
   (`userAgent`/`acceptLanguage`/`secChUa`/`secChUaMobile`/`secChUaPlatform`),并在终端摘要打印
   `Accept-Language=... | UA-CH=...`:用来核对 0004/0004b/0018b 的请求头与 JS 侧 UA-CH 一致、
   0027 的 `Accept-Language` 按环境切换(0028 修复后才会在调试启动形态出现)。
+- **R1 扩展判定(2026-12-22)**:`device-regress.mjs` 会自动校验并用 `compare.py` 复算:
+  - `net`:UA 请求头 == JS `navigator.userAgent`;同环境两次请求头一致;`Accept-Language`
+    随环境语言切换;
+  - `persistence`:同环境冷重启读回上一轮 nonce;跨环境读回上一场景标记时报"泄漏"
+    (M1 共用一个 `content_shell` 目录,现状确实泄漏 localStorage/IndexedDB,待 R2 修复;
+    `compare.py --strict-isolation` 可把泄漏判 FAIL);
+  - `threads`:主线程/iframe/Worker 读数一致(现状全一致,含 OffscreenCanvas 画布噪声)。
+  - `--clear-data` 开始前 `pm clear` 目标包(做持久化/隔离对比时需要干净起点);
+    `--settle-ms <ms>` 采集后停留再 force-stop(排查 cookie 落盘/定时 flush 时用)。
+- **R1 实测现状(31 补丁 x64 包,ReDroid)**:
+  - `Sec-CH-UA-*` 请求头恒为空的原因已查明:content_shell 的 `ShellBrowserContext` 从未
+    `SetClientHintsControllerDelegate`,`GetClientHintsControllerDelegate()` 返回 nullptr,
+    `navigation_request.cc` 的 UA-CH 头注入分支因此整体跳过——是 content_shell 的缺口,
+    不是 0004b 缺陷(JS 侧 `navigator.userAgentData` 正常:Android/162/model/formFactors 均按环境);
+    切 `chrome_public_apk` 后才有真实 delegate,届时需重新抓包验收 0004b 的 `client_hints.cc` 覆盖;
+  - `document.cookie` 未跨 `am force-stop` 冷启动保留(localStorage/IndexedDB 正常,停留 40s
+    也不落盘,profile 目录下无 `Cookies` 文件)→ **R2 持久化验收风险项**,需在 R2 确认
+    `--user-data-dir` 后是否仍是 in-memory cookie store,必要时在 0030 处理;
+  - 新探针让 `hygiene` 段的 `windowKeysCount`/`globalPropsHash` 变了(顶层函数成为 window 属性),
+    `overall_hash` 基线由 A=`7c8a30be`/B=`462721a4` 变为 **A=`b03bafea`/B=`9bf8da58`**
+    (仍各两次稳定,9 个差异段不变)。
 - 输出在 `device-out/`:每次的原始 JSON、截图、汇总 `summary.json`(`device-out/` 已被
   `.gitignore` 忽略,里面含测试种子)。
 - 退出码:0 全部通过;1 判定不通过(不稳定或跨场景 `overall_hash` 相同);2 环境/参数错误。
@@ -139,7 +164,10 @@ python3 tools/regression/compare.py a1.json a2.json b.json
 ```
 
 输出:12 段判定表、未变化段的补丁提示(如 `canvasBlob` 未变 → 0026 未生效;
-`geometry` 未变且无 `g4` → 旧回归页)、字段级差异采样。退出码 0=全部通过。
+`geometry` 未变且无 `g4` → 旧回归页)、字段级差异采样;有扩展字段时再打印
+「协议层请求头(net)」「持久化与隔离(persistence)」「Worker/iframe 一致性(threads)」三节。
+`compare.py` 现在也直接接受 `device-regress` 的原始结果文件(带 `{result, net}` 包装,会自动解包)。
+退出码 0=全部通过。
 
 ### 在沙箱里起一台安卓(ReDroid,无需 KVM)
 

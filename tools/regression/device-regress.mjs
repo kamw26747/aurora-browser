@@ -33,8 +33,10 @@ function parseArgs(argv) {
     port: 8123,
     devtoolsPort: 9222,
     timeout: 240,
+    settleMs: 0,
     repeat: 2,
     only: '',
+    clearData: false,
     compare: true,
     screenshot: true,
     help: false,
@@ -56,8 +58,10 @@ function parseArgs(argv) {
       case '--port': o.port = Number(next()); break;
       case '--devtools-port': o.devtoolsPort = Number(next()); break;
       case '--timeout': o.timeout = Number(next()); break;
+      case '--settle-ms': o.settleMs = Number(next()); break;
       case '--repeat': o.repeat = Number(next()); break;
       case '--only': o.only = next(); break;
+      case '--clear-data': o.clearData = true; break;
       case '--no-compare': o.compare = false; break;
       case '--no-screenshot': o.screenshot = false; break;
       case '-h': case '--help': o.help = true; break;
@@ -76,10 +80,12 @@ const HELP = `用法: node tools/regression/device-regress.mjs [选项]
   --page <file>       回归页路径(默认同目录 aurora-report.html)
   --scenarios <file>  场景文件(默认同目录 scenarios.json)
   --only <name>       只跑指定场景
+  --clear-data        开始前 pm clear 目标包(做持久化/隔离对比时需要干净起点)
   --out <dir>         输出目录(默认同目录 device-out/,已被 .gitignore 忽略)
   --port <n>          本地 HTTP 端口(默认 8123)
   --devtools-port <n> 本地 CDP 转发端口(默认 9222)
   --timeout <sec>     单次冷启动到采集完成的超时(默认 240)
+  --settle-ms <ms>    采集完成后在页面上停留多久再 force-stop(默认 0;排查 cookie 落盘/定时 flush 时用)
   --repeat <n>        每个场景冷启动采集次数(默认 2)
   --no-compare        只采集不判定
   --no-screenshot     不存每次运行的截图
@@ -417,6 +423,9 @@ async function runOnce(ctx, scenario, repeatIdx) {
   const errs = Object.entries(result).filter(([, v]) => v && v.error).map(([k, v]) => `${k}: ${v.error}`);
   console.log(`[${tag}] ${Math.round(durationMs / 1000)}s overall=${result.overall_hash}` +
     (errs.length ? ` · 段异常: ${errs.join('; ')}` : ''));
+  // 可选:停留一段时间再强杀(Chromium 的 SQLite cookie 有批量落盘/定时 flush,
+  // force-stop 太快可能来不及写盘;做持久化排查时用 --settle-ms 验证)
+  if (opt.settleMs > 0) await sleep(opt.settleMs);
   // 结束进程,释放(尤其是软件渲染/转译环境下的)内存
   adb.run(['shell', `am force-stop ${shq(opt.package)}`]);
 
@@ -450,6 +459,19 @@ async function runOnce(ctx, scenario, repeatIdx) {
       count: result.webrtc.candidateCount,
     } : null,
     net: ctx.headerLog && ctx.headerLog.length ? ctx.headerLog[ctx.headerLog.length - 1] : null,
+    persistence: result.persistence ? {
+      nonce: result.persistence.nonce,
+      before: result.persistence.before,
+      readbackOk: result.persistence.readbackOk,
+      errors: result.persistence.errors,
+      secureContext: result.persistence.secureContext,
+    } : null,
+    threads: result.threads ? {
+      consistency: result.threads.consistency,
+      allConsistent: result.threads.allConsistent,
+      fieldMatches: result.threads.fieldMatches,
+      errors: result.threads.errors,
+    } : null,
     file: path.basename(rawPath),
     screenshot: shotPath ? path.basename(shotPath) : '',
     duration_ms: durationMs,
@@ -462,15 +484,55 @@ async function runOnce(ctx, scenario, repeatIdx) {
 // ---------------------------------------------------------------------------
 function uniq(arr) { return [...new Set(arr)]; }
 
-function compare(scenarioRuns, names) {
-  const out = { per_scenario: {}, pairs: [], ok: true };
+function matchBefore(before, nonce) {
+  // 三个存储里任意一个读回上一轮 nonce 即认为"持久化生效"
+  if (!before || !nonce) return false;
+  return before.cookie === nonce || before.localStorage === nonce || before.idb === nonce;
+}
+
+function compare(scenarioRuns, names, prevClean) {
+  const out = { per_scenario: {}, pairs: [], isolation: { leaks: [], ok: true }, ok: true };
   for (const [name, runs] of Object.entries(scenarioRuns)) {
     const overalls = runs.map((r) => r.overall_hash);
     const stable = uniq(overalls).length === 1;
     const sections = Object.keys(runs[0]?.hashes || {});
     const unstableSections = sections.filter((k) => uniq(runs.map((r) => r.hashes[k])).length > 1);
-    out.per_scenario[name] = { stable, overall_hash: overalls[0], all_overall: overalls, unstable_sections: unstableSections };
+    // 持久化:同一场景的 run[i] 应能读回 run[i-1] 的 nonce(cookie/localStorage/idb)
+    const persist = [];
+    for (let i = 1; i < runs.length; i++) {
+      const prevNonce = runs[i - 1].persistence && runs[i - 1].persistence.nonce;
+      const before = runs[i].persistence && runs[i].persistence.before;
+      persist.push({
+        from: `${name}#${i}`, to: `${name}#${i + 1}`,
+        cookie: !!before && before.cookie === prevNonce,
+        localStorage: !!before && before.localStorage === prevNonce,
+        idb: !!before && before.idb === prevNonce,
+        any: matchBefore(before, prevNonce),
+      });
+    }
+    const sameEnvPersist = persist.length === 0 ? null : persist.every((p) => p.any);
+    // 线程一致性:每次运行都应 main==iframe && main==worker
+    const threadsOk = runs.every((r) => r.threads && r.threads.allConsistent);
+    out.per_scenario[name] = {
+      stable, overall_hash: overalls[0], all_overall: overalls, unstable_sections: unstableSections,
+      persistence: persist, same_env_persist: sameEnvPersist, threads_consistent: threadsOk,
+      readback_ok: runs.every((r) => r.persistence && r.persistence.readbackOk &&
+        r.persistence.readbackOk.cookie && r.persistence.readbackOk.localStorage && r.persistence.readbackOk.idb),
+    };
     if (!stable) out.ok = false;
+  }
+  // 跨环境隔离:场景切换后的首次运行,不应读回上一个场景的 nonce(现状 M1 共用目录会泄漏)
+  for (let i = 1; i < names.length; i++) {
+    const prevRuns = scenarioRuns[names[i - 1]] || [];
+    const prevNonces = prevRuns.map((r) => r.persistence && r.persistence.nonce).filter(Boolean);
+    const cur = scenarioRuns[names[i]] && scenarioRuns[names[i]][0];
+    const before = cur && cur.persistence && cur.persistence.before;
+    if (!before) continue;
+    const leaks = Object.keys(before).filter((k) => prevNonces.includes(before[k]));
+    if (leaks.length) {
+      out.isolation.leaks.push({ from: names[i - 1], to: names[i], storages: leaks });
+      out.isolation.ok = false;
+    }
   }
   for (let i = 0; i < names.length; i++) {
     for (let j = i + 1; j < names.length; j++) {
@@ -523,6 +585,10 @@ async function main() {
     console.log(`安装 ${opt.apk} …`);
     adb.install(opt.apk);
   }
+  if (opt.clearData) {
+    const cleared = adb.run(['shell', `pm clear ${shq(opt.package)}`]);
+    console.log(`pm clear ${opt.package}: ${(cleared.stdout + cleared.stderr).trim()}`);
+  }
 
   const headerLog = [];
   const { srv, port } = await startStaticServer(opt.page, opt.port, headerLog);
@@ -553,7 +619,7 @@ async function main() {
   }
 
   const names = scenarios.map((s) => s.name);
-  const cmp = opt.compare ? compare(scenarioRuns, names) : null;
+  const cmp = opt.compare ? compare(scenarioRuns, names, !!opt.clearData) : null;
 
   const summary = {
     generated_at: new Date().toISOString(),
@@ -588,11 +654,23 @@ async function main() {
       if (net) console.log(`   Accept-Language=${net.acceptLanguage} | UA-CH=${net.secChUa} mobile=${net.secChUaMobile} platform=${net.secChUaPlatform}`);
     }
     if (runs[0].webrtc) console.log(`   webrtc rawLocalIps=${JSON.stringify(runs[0].webrtc.rawLocalIps)} mdns=${runs[0].webrtc.mdns} count=${runs[0].webrtc.count}`);
+    if (s && s.same_env_persist !== null) console.log(`   持久化(同环境冷重启读回): ${s.same_env_persist ? 'PASS' : 'FAIL'} · 写回ok=${s.readback_ok}`);
+    if (runs[0].threads) {
+      const tf = runs[0].threads.fieldMatches || {};
+      const bad = Object.keys(tf).filter((k) => !tf[k].mainIframe || !tf[k].mainWorker);
+      console.log(`   Worker/iframe 一致: ${runs[0].threads.allConsistent ? 'PASS' : '不一致: ' + bad.join(',')}` +
+        (runs[0].threads.errors.length ? ` · err=${runs[0].threads.errors.join(';')}` : ''));
+    }
     if (Object.keys(runs[0].errors).length) console.log(`   段异常: ${JSON.stringify(runs[0].errors)}`);
   }
   if (cmp) {
     for (const p of cmp.pairs) {
       console.log(`对比 ${p.a} ↔ ${p.b}: overall ${p.overall_diff ? '不同 ✓' : '相同 ✗'} · 差异段: ${p.diff_sections.join(', ') || '(无)'} · 相同段: ${p.same_sections.join(', ') || '(无)'}`);
+    }
+    if (cmp.isolation.leaks.length) {
+      console.log(`跨环境存储隔离: 泄漏 ✗ (${cmp.isolation.leaks.map((l) => `${l.from}→${l.to}:${l.storages.join('/')}`).join(', ')})`);
+    } else {
+      console.log('跨环境存储隔离: 无泄漏 ✓');
     }
     console.log(`\n判定: ${cmp.ok ? '通过 ✓' : '未通过 ✗'}`);
   }
