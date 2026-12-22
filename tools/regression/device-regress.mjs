@@ -4,6 +4,7 @@
 // 做的事(每个场景 × 每次重复):
 //   1. 起本地静态 HTTP 服务 + `adb reverse`,把 aurora-report.html?auto=1 提供给设备;
 //   2. `am force-stop` 后带 `--esa commandLineArgs` 冷启动 content_shell_apk(或 chrome);
+//      (`--env-extras` 时改传 `aurora.envId`/`aurora.envSwitches`,验证 0030 的持久 Profile 路径);
 //   3. 通过 DevTools 协议(CDP)等页面采集完成,取回 JSON 存盘;
 //   4. 比较同一场景跨冷启动的 overall_hash 是否一致、不同场景是否不同。
 //
@@ -37,6 +38,7 @@ function parseArgs(argv) {
     repeat: 2,
     only: '',
     clearData: false,
+    envExtras: false,
     compare: true,
     screenshot: true,
     help: false,
@@ -62,6 +64,7 @@ function parseArgs(argv) {
       case '--repeat': o.repeat = Number(next()); break;
       case '--only': o.only = next(); break;
       case '--clear-data': o.clearData = true; break;
+      case '--env-extras': o.envExtras = true; break;
       case '--no-compare': o.compare = false; break;
       case '--no-screenshot': o.screenshot = false; break;
       case '-h': case '--help': o.help = true; break;
@@ -81,6 +84,8 @@ const HELP = `用法: node tools/regression/device-regress.mjs [选项]
   --scenarios <file>  场景文件(默认同目录 scenarios.json)
   --only <name>       只跑指定场景
   --clear-data        开始前 pm clear 目标包(做持久化/隔离对比时需要干净起点)
+  --env-extras        按内核 0030 契约启动:环境开关传 aurora.envSwitches + aurora.envId
+                      (内核写清单 + --user-data-dir=<envId>/profile),仅调试端口走 commandLineArgs
   --out <dir>         输出目录(默认同目录 device-out/,已被 .gitignore 忽略)
   --port <n>          本地 HTTP 端口(默认 8123)
   --devtools-port <n> 本地 CDP 转发端口(默认 9222)
@@ -304,10 +309,36 @@ async function runOnce(ctx, scenario, repeatIdx) {
     injected.push(flag);
   }
   let startCmd = `am start -n ${shq(opt.activity)} -a android.intent.action.VIEW -d ${shq(url)}`;
-  if (args.length) {
-    for (const a of args) {
+  const rejectComma = (list) => {
+    for (const a of list) {
       if (String(a).includes(',')) throw new Error(`开关不能含逗号(--esa 分隔符): ${a}`);
     }
+  };
+  // --env-extras:走 0030 契约——环境开关放 aurora.envSwitches(内核写清单 +
+  // --user-data-dir=<envDir>/profile),只有白名单外的调试开关(devtools 端口)
+  // 放 commandLineArgs。默认仍走 M1 的 commandLineArgs 全量直传。
+  let envId = '';
+  if (opt.envExtras) {
+    envId = scenario.envId || `env_${String(scenario.name).replace(/[^A-Za-z0-9]/g, '_')}`;
+    const debugSwitches = injected.slice();
+    const envSwitches = (scenario.switches || []).filter((a) => {
+      if (String(a).startsWith('--remote-debugging-port')) {
+        debugSwitches.push(a);
+        return false;
+      }
+      return true;
+    });
+    rejectComma(envSwitches);
+    rejectComma(debugSwitches);
+    if (envSwitches.length) {
+      startCmd += ` --esa aurora.envSwitches ${shq(envSwitches.join(','))}`;
+    }
+    if (debugSwitches.length) {
+      startCmd += ` --esa commandLineArgs ${shq(debugSwitches.join(','))}`;
+    }
+    startCmd += ` --es aurora.envId ${shq(envId)}`;
+  } else if (args.length) {
+    rejectComma(args);
     startCmd += ` --esa commandLineArgs ${shq(args.join(','))}`;
   }
   const started = adb.run(['shell', startCmd], 120000);
@@ -390,7 +421,11 @@ async function runOnce(ctx, scenario, repeatIdx) {
       cmdline = raw;
     }
   } catch {}
-  if (args.length && cmdline && !cmdline.includes('--fingerprint') && !cmdline.includes(args[0].split('=')[0])) {
+  if (opt.envExtras) {
+    if (cmdline && !cmdline.includes('user-data-dir')) {
+      logs.push('警告: 进程 cmdline 未见 --user-data-dir,0030 环境 Profile 可能未生效');
+    }
+  } else if (args.length && cmdline && !cmdline.includes('--fingerprint') && !cmdline.includes(args[0].split('=')[0])) {
     logs.push('警告: 进程 cmdline 未见预期开关,commandLineArgs 可能未生效');
   }
 
@@ -414,6 +449,8 @@ async function runOnce(ctx, scenario, repeatIdx) {
     repeat: repeatIdx,
     switches: args,
     injected_switches: injected,
+    env_mode: opt.envExtras ? 'extras' : 'commandline',
+    env_id: envId || null,
     duration_ms: durationMs,
     cmdline_seen: cmdline,
     net: ctx.headerLog && ctx.headerLog.length ? ctx.headerLog[ctx.headerLog.length - 1] : null,
@@ -432,6 +469,8 @@ async function runOnce(ctx, scenario, repeatIdx) {
   return {
     scenario: scenario.name,
     repeat: repeatIdx,
+    env_mode: opt.envExtras ? 'extras' : 'commandline',
+    env_id: envId || null,
     overall_hash: result.overall_hash,
     hashes: result.hashes || {},
     errors: Object.fromEntries(Object.entries(result).filter(([, v]) => v && v.error).map(([k, v]) => [k, String(v.error)])),

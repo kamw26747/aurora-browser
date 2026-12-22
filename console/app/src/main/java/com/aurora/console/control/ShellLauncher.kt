@@ -25,8 +25,15 @@ import com.aurora.console.model.FingerprintProfile
  *     best-effort `killBackgroundProcesses` 杀掉内核后台进程,并用 `NEW_TASK|CLEAR_TASK`
  *     重建任务;若内核正在前台杀不掉,会提示先退出再启动,而不是假装切换成功。
  *
+ * R2(内核补丁 0030)起同时传 `aurora.envId` + `aurora.envSwitches`(与 `commandLineArgs` 同值的
+ * `String[]`):新内核在 `ContentShellActivity` 里把清单写到**内核自己**的
+ * `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches` 并追加
+ * `--user-data-dir=<envId>/profile`,实现每环境独立持久 Profile(旧内核忽略未知 extra,
+ * 仍走 `commandLineArgs` 的 M1 行为)。清单文本仍由 Console 的 `EnvWriter` 先写一份(便于
+ * 诊断与 ProfileStore.save 的一致性),内核侧按 extra 落地自己的副本。
+ *
  * 正式 Core 壳(M2:同签名 AIDL、多 Profile 并行、`aurora-env.switches` 经 StoragePartition
- * 路径生效)不走这里 —— 这条桥只用于 M1 的 `content_shell_apk` 验证形态。
+ * 路径生效)不走这里 —— 这条桥用于 `content_shell_apk` 验证/过渡形态。
  */
 class ShellLauncher(
     private val context: Context,
@@ -37,6 +44,10 @@ class ShellLauncher(
         const val SHELL_PACKAGE = "org.chromium.content_shell_apk"
         const val SHELL_ACTIVITY = "org.chromium.content_shell_apk.ContentShellActivity"
         const val EXTRA_COMMAND_LINE_ARGS = "commandLineArgs"
+        /** 0030 契约:环境 ID(内核用它建 `<filesDir>/AuroraEnvs/<envId>/profile`)。 */
+        const val EXTRA_ENV_ID = "aurora.envId"
+        /** 0030 契约:环境开关清单的 `String[]`(与 [EXTRA_COMMAND_LINE_ARGS] 同格式)。 */
+        const val EXTRA_ENV_SWITCHES = "aurora.envSwitches"
         const val DEFAULT_URL = "about:blank"
 
         /**
@@ -89,7 +100,11 @@ class ShellLauncher(
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setClassName(SHELL_PACKAGE, SHELL_ACTIVITY)
             data = Uri.parse(url?.takeIf { it.isNotBlank() } ?: DEFAULT_URL)
+            // 旧内核只读 commandLineArgs(M1);0030 内核读 aurora.* 并把清单落到自己的
+            // filesDir + 用 --user-data-dir 指向每环境 profile。
             putExtra(EXTRA_COMMAND_LINE_ARGS, args)
+            putExtra(EXTRA_ENV_ID, profile.envId)
+            putExtra(EXTRA_ENV_SWITCHES, args)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         }
         return runCatching {

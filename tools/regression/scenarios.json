@@ -5,6 +5,7 @@
   "scenarios": [
     {
       "name": "A-pixel8-android15",
+      "envId": "env_r2_pixel8_a",
       "note": "环境 A:Pixel 8 Pro / Android 15 / 新加坡时区",
       "switches": [
         "--fingerprint=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -33,6 +34,7 @@
     },
     {
       "name": "B-pixel9-android14",
+      "envId": "env_r2_pixel9_b",
       "note": "环境 B:Pixel 9 / Android 14 / 东京时区,全部开关与 A 不同",
       "switches": [
         "--fingerprint=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",

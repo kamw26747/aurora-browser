@@ -131,6 +131,25 @@ node tools/regression/device-regress.mjs \
   - `threads`:主线程/iframe/Worker 读数一致(现状全一致,含 OffscreenCanvas 画布噪声)。
   - `--clear-data` 开始前 `pm clear` 目标包(做持久化/隔离对比时需要干净起点);
     `--settle-ms <ms>` 采集后停留再 force-stop(排查 cookie 落盘/定时 flush 时用)。
+- **R2 验收(内核 0030,`--env-extras`)**:
+  - `--env-extras`:环境开关走 Intent extra `aurora.envSwitches` + `aurora.envId`,内核
+    `ContentShellActivity` 把它们写到**内核自己**的 `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches`
+    并追加 `--user-data-dir=<envId>/profile`;只有白名单外的调试开关(devtools 端口)走
+    `commandLineArgs`。不传该选项时仍是 M1 的命令行全量直传(默认,保证旧路径可回归)。
+  - `scenarios.json` 给每个场景固定 `envId`(A=`env_r2_pixel8_a`、B=`env_r2_pixel9_b`):
+    同环境跨冷重启复用同一 Profile 目录(验持久化),A/B 落到不同目录(验隔离)。
+  - 典型命令(先干净起点,四轮 A1,A2,B1,B2):
+    ```bash
+    node tools/regression/device-regress.mjs --serial 127.0.0.1:5555 \
+      --apk aurora-core-x64.apk --out /tmp/device-out-r2 --clear-data --env-extras \
+      --repeat 2 --no-screenshot
+    python3 tools/regression/compare.py --strict-isolation --labels A1,A2,B1,B2 \
+      /tmp/device-out-r2/A-pixel8-android15.1.json /tmp/device-out-r2/A-pixel8-android15.2.json \
+      /tmp/device-out-r2/B-pixel9-android14.1.json /tmp/device-out-r2/B-pixel9-android14.2.json
+    ```
+  - 判定要点:同环境冷重启 `cookie`/`localStorage`/`idb` 三个都读回;`--strict-isolation`
+    下 A→B 无泄漏;`cmdline_seen` 含 `--user-data-dir=.../AuroraEnvs/<envId>/profile`
+    (内核启动日志 `Aurora: env=... switches=... profile=...` 可用 `adb logcat -s ContentShellActivity` 看)。
 - **R1 实测现状(31 补丁 x64 包,ReDroid)**:
   - `Sec-CH-UA-*` 请求头恒为空的原因已查明:content_shell 的 `ShellBrowserContext` 从未
     `SetClientHintsControllerDelegate`,`GetClientHintsControllerDelegate()` 返回 nullptr,
