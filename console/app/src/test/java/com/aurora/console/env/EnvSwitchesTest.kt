@@ -44,10 +44,21 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-hardware-concurrency=9" in lines)
         assertTrue("--timezone=Asia/Singapore" in lines)
         assertTrue("--fingerprint-webrtc-policy=disable_non_proxied_udp" in lines)
-        // 0020 网络出口:模板默认 socks5 代理 + DoH + QUIC 关闭
-        assertTrue("--fingerprint-proxy=socks5://proxy-sg-01.example.net:1080" in lines)
-        assertTrue("--fingerprint-doh-template=https://dns.example.net/dns-query" in lines)
+        // 0020 网络出口:模板默认直连(不出代理/DoH 开关,避免占位主机把真机网络打死),
+        // QUIC 默认关闭仍下发
+        assertTrue(lines.none { it.startsWith("--fingerprint-proxy") })
+        assertTrue(lines.none { it.startsWith("--fingerprint-doh-template") })
         assertTrue("--fingerprint-disable-quic" in lines)
+        // 显式配置真实代理/DoH 时才出对应开关
+        val withNet = phone().copy(
+            network = phone().network.copy(
+                proxyType = "socks5", proxyHost = "10.0.0.1", proxyPort = 1080,
+                doh = "https://dns.example/dns-query",
+            )
+        )
+        val netLines = switchLines(EnvSwitches.render(withNet, seed))
+        assertTrue("--fingerprint-proxy=socks5://10.0.0.1:1080" in netLines)
+        assertTrue("--fingerprint-doh-template=https://dns.example/dns-query" in netLines)
         assertTrue("--fingerprinting-canvas-image-data-noise" in lines)
         assertTrue("--fingerprinting-canvas-measuretext-noise" in lines)
         // 0021 媒体设备枚举伪装:PHONE 模板是 virtual 摄像头+麦克风,count=2 上限

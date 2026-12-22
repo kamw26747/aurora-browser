@@ -58,12 +58,15 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
         ),
         noise = NoiseSettings(),
         media = MediaSettings(camera = "virtual:file", microphone = "virtual:silence", deviceCount = 2),
+        // 模板默认直连(不设代理/DoH):example.net 占位主机在真机上不可达,
+        // 会被 0020 强制成"所有请求走死代理 + DoH 解析失败",浏览器打开就白屏。
+        // 需要出口隔离的环境请在编辑页填真实代理/DoH。
         network = NetworkSettings(
-            proxyType = "socks5",
-            proxyHost = "proxy-sg-01.example.net",
-            proxyPort = 1080,
-            proxyAuthRef = "vault://proxy/sg-01",
-            doh = "https://dns.example.net/dns-query",
+            proxyType = "",
+            proxyHost = "",
+            proxyPort = 0,
+            proxyAuthRef = null,
+            doh = null,
         ),
         revision = 1,
     )
@@ -97,12 +100,15 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
         ),
         noise = NoiseSettings(),
         media = MediaSettings(camera = "none", microphone = "virtual:silence", deviceCount = 1),
+        // 模板默认直连(不设代理/DoH):example.net 占位主机在真机上不可达,
+        // 会被 0020 强制成"所有请求走死代理 + DoH 解析失败",浏览器打开就白屏。
+        // 需要出口隔离的环境请在编辑页填真实代理/DoH。
         network = NetworkSettings(
-            proxyType = "http",
-            proxyHost = "proxy-jp-02.example.net",
-            proxyPort = 8080,
-            proxyAuthRef = "vault://proxy/jp-02",
-            doh = "https://dns.example.net/dns-query",
+            proxyType = "",
+            proxyHost = "",
+            proxyPort = 0,
+            proxyAuthRef = null,
+            doh = null,
         ),
         revision = 1,
     )
@@ -138,12 +144,15 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
         ),
         noise = NoiseSettings(),
         media = MediaSettings(),
+        // 模板默认直连(不设代理/DoH):example.net 占位主机在真机上不可达,
+        // 会被 0020 强制成"所有请求走死代理 + DoH 解析失败",浏览器打开就白屏。
+        // 需要出口隔离的环境请在编辑页填真实代理/DoH。
         network = NetworkSettings(
-            proxyType = "socks5",
-            proxyHost = "proxy-us-01.example.net",
-            proxyPort = 1080,
-            proxyAuthRef = "vault://proxy/us-01",
-            doh = "https://dns.example.net/dns-query",
+            proxyType = "",
+            proxyHost = "",
+            proxyPort = 0,
+            proxyAuthRef = null,
+            doh = null,
         ),
         revision = 1,
     )

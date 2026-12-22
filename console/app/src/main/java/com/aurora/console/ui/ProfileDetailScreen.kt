@@ -219,8 +219,12 @@ fun ProfileDetailScreen(
                     SectionCard(title = "网络") {
                         InfoRow(
                             "代理",
-                            "${net.proxyType}://${net.proxyHost}:${net.proxyPort}",
-                            mono = true,
+                            if (net.proxyType.isBlank() || net.proxyHost.isBlank()) {
+                                "直连"
+                            } else {
+                                "${net.proxyType}://${net.proxyHost}:${net.proxyPort}"
+                            },
+                            mono = net.proxyType.isNotBlank() && net.proxyHost.isNotBlank(),
                         )
                         InfoRow("认证引用", net.proxyAuthRef ?: "—", mono = true)
                         InfoRow("DoH", net.doh ?: "—", mono = true)
