@@ -267,23 +267,26 @@ def main() -> int:
             pa2 = runs[a2].get("persistence") or {}
             pb = runs[b].get("persistence") or {}
             before_a2 = pa2.get("before") or {}
-            same = any(before_a2.get(k) == pa1.get("nonce") for k in ("cookie", "localStorage", "idb"))
+            got = {k: before_a2.get(k) == pa1.get("nonce") for k in ("cookie", "localStorage", "idb")}
+            # 默认(报告模式)任一读回即可;--strict-isolation(R2 验收)要求三项全部读回。
+            same = all(got.values()) if args.strict_isolation else any(got.values())
+            tail = " (严格:三项全读回)" if args.strict_isolation else ""
             print(f"  同环境冷重启读回({a1}->{a2}): {'PASS' if same else 'FAIL'}"
-                  f"  next={ {k: before_a2.get(k) == pa1.get('nonce') for k in ('cookie', 'localStorage', 'idb')} }")
+                  f"  next={got}{tail}")
             if not same:
                 fails.append("同环境冷重启后 cookie/localStorage/IndexedDB 未读回上一轮标记")
             before_b = pb.get("before") or {}
             a_nonces = {pa1.get("nonce"), pa2.get("nonce")} - {None}
             leaked = [k for k in ("cookie", "localStorage", "idb") if before_b.get(k) in a_nonces]
             if leaked:
-                print(f"  跨环境隔离({a1}/{a2}->{b}): 泄漏 {leaked} —— M1 共用 content_shell 目录,预期在 R2 修复")
+                print(f"  跨环境隔离({a1}/{a2}->{b}): 泄漏 {leaked}")
                 if args.strict_isolation:
                     fails.append("跨环境读回了上一环境的存储标记")
             else:
                 print(f"  跨环境隔离({a1}/{a2}->{b}): PASS(无泄漏)")
-            if not before_a2.get("cookie") and not before_b.get("cookie"):
-                print("  注: cookie 未跨冷启动保留(force-stop 后丢失;localStorage/IndexedDB 正常)——"
-                      "content_shell 现状,记入 R2 验收风险")
+            if not got.get("cookie"):
+                print("  注: cookie 未跨冷启动保留 —— Chromium SQLitePersistentCookieStore 每 30s 批量提交,"
+                      "force-stop(SIGKILL) 会丢未提交窗口;验收持久化请加 --settle-ms 32000")
         print()
 
     if any(r.get("threads") for r in runs.values()):

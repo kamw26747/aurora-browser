@@ -314,19 +314,29 @@ async function runOnce(ctx, scenario, repeatIdx) {
       if (String(a).includes(',')) throw new Error(`开关不能含逗号(--esa 分隔符): ${a}`);
     }
   };
-  // --env-extras:走 0030 契约——环境开关放 aurora.envSwitches(内核写清单 +
-  // --user-data-dir=<envDir>/profile),只有白名单外的调试开关(devtools 端口)
-  // 放 commandLineArgs。默认仍走 M1 的 commandLineArgs 全量直传。
+  // --env-extras:走 0030 契约——指纹开关放 aurora.envSwitches(内核写清单 +
+  // --user-data-dir=<envDir>/profile),其余开关(devtools 端口、测试夹具如
+  // --use-fake-device-for-media-stream)放 commandLineArgs。默认仍走 M1 的
+  // commandLineArgs 全量直传。
+  // 注意:内核 0028 的 kAllowedEnvSwitches 只收指纹开关,夹具开关进清单会被
+  // 白名单丢弃(浏览器进程的 media 代码看不到 fake 开关),所以必须走命令行。
+  const isEnvSwitch = (a) => {
+    const s = String(a);
+    return (
+      s.startsWith('--fingerprint') ||
+      s.startsWith('--fingerprinting-') ||
+      s === '--disable-spoofing' ||
+      s.startsWith('--timezone=')
+    );
+  };
   let envId = '';
   if (opt.envExtras) {
     envId = scenario.envId || `env_${String(scenario.name).replace(/[^A-Za-z0-9]/g, '_')}`;
     const debugSwitches = injected.slice();
     const envSwitches = (scenario.switches || []).filter((a) => {
-      if (String(a).startsWith('--remote-debugging-port')) {
-        debugSwitches.push(a);
-        return false;
-      }
-      return true;
+      if (isEnvSwitch(a)) return true;
+      debugSwitches.push(a);
+      return false;
     });
     rejectComma(envSwitches);
     rejectComma(debugSwitches);

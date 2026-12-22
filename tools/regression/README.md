@@ -132,24 +132,41 @@ node tools/regression/device-regress.mjs \
   - `--clear-data` 开始前 `pm clear` 目标包(做持久化/隔离对比时需要干净起点);
     `--settle-ms <ms>` 采集后停留再 force-stop(排查 cookie 落盘/定时 flush 时用)。
 - **R2 验收(内核 0030,`--env-extras`)**:
-  - `--env-extras`:环境开关走 Intent extra `aurora.envSwitches` + `aurora.envId`,内核
+  - `--env-extras`:指纹开关走 Intent extra `aurora.envSwitches` + `aurora.envId`,内核
     `ContentShellActivity` 把它们写到**内核自己**的 `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches`
-    并追加 `--user-data-dir=<envId>/profile`;只有白名单外的调试开关(devtools 端口)走
-    `commandLineArgs`。不传该选项时仍是 M1 的命令行全量直传(默认,保证旧路径可回归)。
+    并追加 `--user-data-dir=<envId>/profile`;**非指纹开关**(devtools 端口、测试夹具
+    `--use-fake-device-for-media-stream`/`--use-fake-ui-for-media-stream`)走 `commandLineArgs`
+    ——内核 0028 的 `kAllowedEnvSwitches` 只收指纹开关,夹具开关放进清单会被白名单丢弃
+    (media 段会退化成真实设备枚举)。不传该选项时仍是 M1 的命令行全量直传(默认,保证旧路径可回归)。
   - `scenarios.json` 给每个场景固定 `envId`(A=`env_r2_pixel8_a`、B=`env_r2_pixel9_b`):
     同环境跨冷重启复用同一 Profile 目录(验持久化),A/B 落到不同目录(验隔离)。
-  - 典型命令(先干净起点,四轮 A1,A2,B1,B2):
+  - 典型命令(先干净起点,四轮 A1,A2,B1,B2;注意 `--settle-ms 32000` 见下):
     ```bash
     node tools/regression/device-regress.mjs --serial 127.0.0.1:5555 \
       --apk aurora-core-x64.apk --out /tmp/device-out-r2 --clear-data --env-extras \
-      --repeat 2 --no-screenshot
-    python3 tools/regression/compare.py --strict-isolation --labels A1,A2,B1,B2 \
+      --repeat 2 --settle-ms 32000 --no-screenshot
+    python3 tools/regression/compare.py --strict-isolation --labels A1,A2,B \
       /tmp/device-out-r2/A-pixel8-android15.1.json /tmp/device-out-r2/A-pixel8-android15.2.json \
-      /tmp/device-out-r2/B-pixel9-android14.1.json /tmp/device-out-r2/B-pixel9-android14.2.json
+      /tmp/device-out-r2/B-pixel9-android14.1.json
     ```
-  - 判定要点:同环境冷重启 `cookie`/`localStorage`/`idb` 三个都读回;`--strict-isolation`
-    下 A→B 无泄漏;`cmdline_seen` 含 `--user-data-dir=.../AuroraEnvs/<envId>/profile`
-    (内核启动日志 `Aurora: env=... switches=... profile=...` 可用 `adb logcat -s ContentShellActivity` 看)。
+    (`compare.py` 取 3 个文件:`A1,A2` 同环境 + `B` 另一环境;B 的第二轮重复性看 regress 汇总)
+  - 判定要点:同环境冷重启 `cookie`/`localStorage`/`idb` 三个都读回(`--strict-isolation` 下
+    要求三项全读回,缺一即 FAIL);A→B 无泄漏;`--settle-ms` 不能省:
+    - Chromium `SQLitePersistentCookieStore` **每 30 秒批量提交**一次(`kCommitInterval=30s`),
+      `am force-stop` 是 SIGKILL,会丢掉未提交窗口内的 cookie 写;停留 ≥32 秒才落盘
+      (实测:5 秒后 `Cookies` 表仍为空,32 秒后出现 `aurora_persist` 行,`is_persistent=1`)。
+    - `localStorage` leveldb 也有秒级提交延迟(5 秒停留即可,32 秒更稳)。
+    - 这是 Chromium 自身行为(正常退出/后台 flush 才即时);Console 切换环境用 force-stop 时
+      最近 ≤30s 的 cookie 变更会丢,记入产品限制(后续可在切环境前优雅退出或缩短提交间隔)。
+- **R2 实测结论(32 补丁 x64 包,ReDroid;`--env-extras --clear-data --repeat 2 --settle-ms 32000`)**:
+  - 同环境冷重启三项全读回(A1→A2 cookie/localStorage/idb 均为 A1 nonce),A→B 零泄漏;
+  - 文本输出新基线 hash:A=`50686e49`×2、B=`28fb6569`×2(12 段中 9 段环境差异;与 R1 基线
+    `b03bafea`/`9bf8da58` 只差 `env.media.reducedMotion` 与 `geometry.g2`,前者是 ReDroid
+    容器重建后系统设置重置、后者是内联 span 字体度量量化差异,均与清单通道无关);
+  - `cmdline_seen` 在未 root 的设备上只能读到进程名(读 `/proc/<pid>/cmdline` 需要 `adb root`);
+    验 0030 是否生效直接看设备 `files/AuroraEnvs/<envId>/profile/` 下的 `Network/Cookies`、
+    `LocalStorage`、`IndexedDB` 是否各自独立,或 `adb logcat -s ContentShellActivity` 看
+    `Aurora: env=... switches=... profile=...`。
 - **R1 实测现状(31 补丁 x64 包,ReDroid)**:
   - `Sec-CH-UA-*` 请求头恒为空的原因已查明:content_shell 的 `ShellBrowserContext` 从未
     `SetClientHintsControllerDelegate`,`GetClientHintsControllerDelegate()` 返回 nullptr,
