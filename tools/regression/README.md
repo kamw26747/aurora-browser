@@ -237,3 +237,30 @@ adb install -r dist/aurora-core-arm64.apk
   两次冷启动一致、不同环境不同)与补丁行为验证有效。
 - 首次启动后建议关掉系统动画(减少软件渲染开销):
   `adb shell settings put global window_animation_scale 0`(另两个 `*_animation_scale` 同理)。
+
+## 并行环境槽(0034)手动验证
+
+0034 起内核 manifest 有 `AuroraEnv0Activity` / `AuroraEnv1Activity`(独立进程 `:env0`/`:env1`、
+独立 taskAffinity)。两个环境可同时在两个槽里存活,互不可见;`STOP_ENV` 只结束指定槽。
+
+```bash
+# 槽 0 启环境 A(用 scenarios.json 里的开关,逗号分隔 --esa;值里不要有逗号)
+adb shell am start -n org.chromium.content_shell_apk/.AuroraEnv0Activity \
+  -a android.intent.action.VIEW -d 'http://localhost:8099/report?env=A&nonce=A1' \
+  --es aurora.envId env_r2_pixel8_a --esa aurora.envSwitches "$(paste -sd, <<< "$SWITCHES_A")"
+# 不 force-stop,直接在槽 1 启环境 B
+adb shell am start -n org.chromium.content_shell_apk/.AuroraEnv1Activity \
+  -a android.intent.action.VIEW -d 'http://localhost:8099/report?env=B&nonce=B1' \
+  --es aurora.envId env_r2_pixel9_b --esa aurora.envSwitches "$(paste -sd, <<< "$SWITCHES_B")"
+
+adb shell 'ps -A | grep content_shell'      # 期望 :env0 与 :env1 两个浏览器进程 + 各自 sandboxed renderer
+
+# 只停止槽 1(槽 0 继续存活)
+adb shell am start -n org.chromium.content_shell_apk/.AuroraEnv1Activity \
+  -a org.aurora.action.STOP_ENV
+```
+
+验收点(2026-12-22 x64 37 补丁包实测):两槽同 URL 各自写 cookie/localStorage 后复访互不可见;
+UA/Accept-Language/时区/语言随所在进程各自正确;`STOP_ENV` 只结束目标槽;同槽直接换 envId 会
+结束旧进程且不加载新页,再启动得到全新环境;老入口 `ContentShellActivity`(主进程)仍兼容。
+注意:停止/换环境走 `killProcess(SIGKILL)`,最近 ≤30s 的 cookie 变更可能未落盘。
