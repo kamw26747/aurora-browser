@@ -152,7 +152,14 @@ class ShellLauncher(
     ): Boolean {
         val slot = clampSlot(profile.slot)
         val owner = slotOwner(slot)
-        if (owner != null && owner != profile.envId) {
+        if (owner == profile.envId) {
+            // 同槽同环境:直接复用(singleTask → onNewIntent 只重新加载 URL)。
+            return startSlotActivity(slot, profile, args, url)
+        }
+        // 同槽换环境,或 owner 未知(Console 数据被清 / 首次启动但该槽可能残留旧内核进程):
+        // 都先显式发停止动作再延迟启动 —— 残留进程若带别的 envId,内核的"换环境结束进程"
+        // 逻辑会把第一次启动吃掉,表现为点启动后任务黑屏/空包。
+        run {
             sendStopToSlot(slot)
             slotPrefs.edit().remove("owner_$slot").apply()
             val handler = Handler(Looper.getMainLooper())
@@ -170,7 +177,6 @@ class ShellLauncher(
             )
             return true
         }
-        return startSlotActivity(slot, profile, args, url)
     }
 
     private fun startSlotActivity(

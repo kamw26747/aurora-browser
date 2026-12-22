@@ -37,7 +37,12 @@ class SelfTestServer(
         private const val MAX_BODY = 256 * 1024
         private const val KEY_PORT = "selftest_port"
 
-        /** 自检页(自包含单文件,不引外部资源;样式用系统字体与安全色)。 */
+        /**
+         * 自检页(自包含单文件,不引外部资源;样式用系统字体与安全色)。
+         *
+         * 首帧即渲染全部卡片(同步字段+占位),异步 UA-CH 高熵值回来后只改文本不增删节点,
+         * 避免页面在进入瞬间"闪一下/布局跳变"。
+         */
         private val PAGE_TEMPLATE = """
 <!doctype html>
 <html lang="zh-CN">
@@ -50,10 +55,11 @@ class SelfTestServer(
   body { margin:0; padding:14px 16px 40px; font:14px/1.55 -apple-system, "Noto Sans CJK SC", sans-serif;
          background:#f6f7f9; color:#16181d; }
   h1 { font-size:18px; margin:4px 0 2px; }
-  #state { font-size:13px; color:#5a6070; margin-bottom:10px; }
+  #state { font-size:13px; color:#5a6070; margin-bottom:10px; min-height:1.55em; }
   .card { background:#fff; border:1px solid #e2e5ea; border-radius:10px; padding:10px 12px; margin-bottom:10px; }
   .k { font-size:12px; color:#6b7280; margin-bottom:2px; }
   .v { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:13px; word-break:break-all; white-space:pre-wrap; }
+  .v.pending { min-height:3.1em; }
   button { margin-top:4px; padding:8px 14px; font-size:14px; border-radius:8px;
            border:1px solid #c8ccd4; background:#fff; color:#16181d; }
   @media (prefers-color-scheme: dark) {
@@ -76,20 +82,41 @@ class SelfTestServer(
   var stateEl = document.getElementById('state');
   var rowsEl = document.getElementById('rows');
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-  function add(label, value) {
-    var d = document.createElement('div');
-    d.className = 'card';
-    d.innerHTML = '<div class="k">' + esc(label) + '</div><div class="v">' + esc(value) + '</div>';
-    rowsEl.appendChild(d);
-  }
+  var ROWS = [
+    ['ua', 'User-Agent'],
+    ['platform', 'Platform'],
+    ['lang', '语言 language / languages'],
+    ['intl', 'Intl 默认 locale'],
+    ['tz', '时区 / 偏移'],
+    ['screen', '屏幕 / DPR'],
+    ['cpu', 'CPU 核心 / 内存 / 触点'],
+    ['gpu', 'GPU 厂商 / 渲染器'],
+    ['uaBrands', 'UA-CH 品牌', true],
+    ['uaModel', 'UA-CH 机型 / 系统版本', true],
+    ['uaForm', 'UA-CH 形态 / mobile / 架构', true]
+  ];
+  var cells = {};
+  ROWS.forEach(function (r) {
+    var card = document.createElement('div');
+    card.className = 'card';
+    var k = document.createElement('div');
+    k.className = 'k';
+    k.textContent = r[1];
+    var v = document.createElement('div');
+    v.className = 'v' + (r[2] ? ' pending' : '');
+    v.textContent = '—';
+    card.appendChild(k);
+    card.appendChild(v);
+    rowsEl.appendChild(card);
+    cells[r[0]] = v;
+  });
+
   function joinBrands(list) {
     return (list || []).map(function (b) { return b.brand + ' ' + b.version; }).join(' / ');
   }
 
-  async function collect() {
+  // 同步可读的字段(首帧即可填满,不等待任何异步 API)。
+  function collectSync() {
     var d = {
       envId: ENV,
       ua: navigator.userAgent,
@@ -117,38 +144,48 @@ class SelfTestServer(
         d.gpuRenderer = '';
       }
     } catch (e) { d.gpuVendor = 'err ' + e; }
-    try {
-      if (navigator.userAgentData) {
-        d.uaMobile = navigator.userAgentData.mobile;
-        var brands = joinBrands(navigator.userAgentData.brands);
-        var h = await navigator.userAgentData.getHighEntropyValues([
-          'model', 'platformVersion', 'fullVersionList', 'formFactors', 'architecture', 'bitness'
-        ]);
-        d.uaBrands = joinBrands(h.fullVersionList) || brands;
-        d.uaModel = h.model || '';
-        d.uaPlatformVersion = h.platformVersion || '';
-        d.uaFormFactors = (h.formFactors || []).join(',');
-        d.uaArch = (h.architecture || '') + ' ' + (h.bitness || '');
-      } else {
-        d.uaBrands = 'navigator.userAgentData 不可用';
-      }
-    } catch (e) { d.uaBrands = 'err ' + e; }
+    if (navigator.userAgentData) {
+      d.uaMobile = navigator.userAgentData.mobile;
+      d.uaBrands = joinBrands(navigator.userAgentData.brands);
+      d.uaModel = '';
+      d.uaPlatformVersion = '';
+      d.uaFormFactors = '';
+      d.uaArch = '';
+    } else {
+      d.uaBrands = 'navigator.userAgentData 不可用';
+    }
     return d;
   }
 
+  async function fillUaCh(d) {
+    if (!navigator.userAgentData) return;
+    try {
+      var h = await navigator.userAgentData.getHighEntropyValues([
+        'model', 'platformVersion', 'fullVersionList', 'formFactors', 'architecture', 'bitness'
+      ]);
+      d.uaBrands = joinBrands(h.fullVersionList) || d.uaBrands;
+      d.uaModel = h.model || '';
+      d.uaPlatformVersion = h.platformVersion || '';
+      d.uaFormFactors = (h.formFactors || []).join(',');
+      d.uaArch = (h.architecture || '') + ' ' + (h.bitness || '');
+      render(d);
+    } catch (e) {
+      cells.uaBrands.textContent = d.uaBrands + ' (高熵值读取失败: ' + e + ')';
+    }
+  }
+
   function render(d) {
-    rowsEl.innerHTML = '';
-    add('User-Agent', d.ua);
-    add('Platform', d.platform);
-    add('语言 language / languages', d.lang + ' / ' + (d.langs || []).join(', '));
-    add('Intl 默认 locale', d.intl);
-    add('时区 / 偏移', d.tz + ' / ' + d.offset + ' 分钟');
-    add('屏幕 / DPR', d.screen + ' @ ' + d.dpr);
-    add('CPU 核心 / 内存 / 触点', d.cores + ' 核 / ' + d.mem + ' GB / ' + d.touch);
-    add('GPU 厂商 / 渲染器', (d.gpuVendor || '') + ' | ' + (d.gpuRenderer || ''));
-    add('UA-CH 品牌', d.uaBrands);
-    add('UA-CH 机型 / 系统版本', (d.uaModel || '—') + ' / ' + (d.uaPlatformVersion || '—'));
-    add('UA-CH 形态 / mobile / 架构', (d.uaFormFactors || '—') + ' · mobile=' + d.uaMobile + ' · ' + (d.uaArch || ''));
+    cells.ua.textContent = d.ua;
+    cells.platform.textContent = d.platform;
+    cells.lang.textContent = d.lang + ' / ' + (d.langs || []).join(', ');
+    cells.intl.textContent = d.intl;
+    cells.tz.textContent = d.tz + ' / ' + d.offset + ' 分钟';
+    cells.screen.textContent = d.screen + ' @ ' + d.dpr;
+    cells.cpu.textContent = d.cores + ' 核 / ' + d.mem + ' GB / ' + d.touch;
+    cells.gpu.textContent = (d.gpuVendor || '') + ' | ' + (d.gpuRenderer || '');
+    cells.uaBrands.textContent = d.uaBrands || '—';
+    cells.uaModel.textContent = (d.uaModel || '—') + ' / ' + (d.uaPlatformVersion || '—');
+    cells.uaForm.textContent = (d.uaFormFactors || '—') + ' · mobile=' + d.uaMobile + ' · ' + (d.uaArch || '');
   }
 
   async function report(d) {
@@ -174,8 +211,9 @@ class SelfTestServer(
 
   async function run() {
     stateEl.textContent = '正在采集…';
-    var d = await collect();
-    render(d);
+    var d = collectSync();
+    render(d);            // 首帧即完整卡片(UA-CH 字段为占位,高度已预留)
+    await fillUaCh(d);    // 只更新文本,不增删节点
     await report(d);
   }
 
