@@ -264,3 +264,11 @@ adb shell am start -n org.chromium.content_shell_apk/.AuroraEnv1Activity \
 UA/Accept-Language/时区/语言随所在进程各自正确;`STOP_ENV` 只结束目标槽;同槽直接换 envId 会
 结束旧进程且不加载新页,再启动得到全新环境;老入口 `ContentShellActivity`(主进程)仍兼容。
 注意:停止/换环境走 `killProcess(SIGKILL)`,最近 ≤30s 的 cookie 变更可能未落盘。
+
+
+## Console 自检页(0.3.0,无 root 验证)
+
+Console 0.3.0 起,点「启动环境」会把内核窗口指向 Console 进程内的 127.0.0.1 临时 HTTP 自检页;
+内核里的页面采集 UA / UA-CH / 语言 / 时区 / 屏幕 / GPU 并回报 Console,详情页状态从
+「启动中…」变为「已启动 · 自检通过」并列出实际读数。设置页可关闭「启动时打开指纹自检页」。
+自检页与回报只在本机回环,不访问外网;不需要 adb/root。

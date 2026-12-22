@@ -1,8 +1,11 @@
 package com.aurora.console.ui
 
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +29,9 @@ sealed interface Screen {
     data object Settings : Screen
 }
 
+private fun profileNameOf(store: ProfileStore, envId: String): String =
+    store.list().firstOrNull { it.envId == envId }?.name ?: envId
+
 @Composable
 fun AuroraApp(store: ProfileStore, control: ControlClient) {
     val context = LocalContext.current
@@ -33,7 +39,10 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     var coreInstalled by remember { mutableStateOf(control.isCoreInstalled()) }
     var shellInstalled by remember { mutableStateOf(control.isShellInstalled()) }
     var canLaunch by remember { mutableStateOf(control.canLaunch()) }
+    var launchRecords by remember { mutableStateOf(control.records()) }
+    var selfTestEnabled by remember { mutableStateOf(control.selfTestEnabled()) }
     val stack = remember { mutableStateListOf<Screen>(Screen.List) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     fun reload() {
         profiles = store.list()
@@ -54,13 +63,36 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
+    // 自检页回报来自本机 HTTP 服务的后台线程:切主线程刷新启动记录(状态/读数)
+    DisposableEffect(control) {
+        control.reportListener = { envId ->
+            mainHandler.post {
+                launchRecords = control.records()
+                toast(profileNameOf(store, envId) + " 自检已回报,内核已按该环境运行")
+            }
+        }
+        onDispose { control.reportListener = null }
+    }
+
     fun launch(profile: FingerprintProfile) {
         // launch() 内部对"未安装 / 启动失败"已经给 Toast,这里只报成功路径
-        if (control.launch(profile)) toast("已交给内核启动:${profile.name}")
+        if (control.launch(profile)) {
+            launchRecords = control.records()
+            toast(
+                if (control.selfTestEnabled()) {
+                    "已请求启动:${profile.name} · 内核窗口将打开自检页"
+                } else {
+                    "已请求启动:${profile.name}"
+                },
+            )
+        }
     }
 
     fun stop(profile: FingerprintProfile) {
-        if (control.stop(profile)) toast("已停止环境:${profile.name}")
+        if (control.stop(profile)) {
+            launchRecords = control.records()
+            toast("已停止环境:${profile.name}")
+        }
     }
 
     fun launchAll(targets: List<FingerprintProfile>) {
@@ -78,6 +110,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                 return
             }
             picked.forEach { control.launch(it) }
+            launchRecords = control.records()
             toast("已请求启动 ${picked.size} 个环境(各占一个并行槽)")
             if (targets.size > picked.size) {
                 toast("并行槽只有 2 个,另外 ${targets.size - picked.size} 个环境未启动")
@@ -85,6 +118,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
             return
         }
         targets.forEach { control.launch(it) }
+        launchRecords = control.records()
         toast("已请求启动 ${targets.size} 个环境")
     }
 
@@ -154,6 +188,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                         profile = profile,
                         canLaunch = canLaunch,
                         issues = emptyList(),
+                        record = launchRecords[profile.envId],
                         onBack = { pop() },
                         onEdit = { push(Screen.Edit(envId = profile.envId)) },
                         onDuplicate = { duplicate(profile) },
@@ -190,6 +225,11 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                 shellInstalled = shellInstalled,
                 profileCount = profiles.size,
                 usageBytes = store.usageBytes(),
+                selfTestEnabled = selfTestEnabled,
+                onSelfTestChange = {
+                    selfTestEnabled = it
+                    control.setSelfTestEnabled(it)
+                },
                 onBack = { pop() },
             )
         }

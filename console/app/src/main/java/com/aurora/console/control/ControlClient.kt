@@ -2,20 +2,25 @@ package com.aurora.console.control
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.widget.Toast
 import com.aurora.console.model.FingerprintProfile
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * 与 Aurora Core(Chromium fork APK)的契约骨架。
+ * 与 Aurora Core(Chromium fork APK)的契约骨架 + M1 内核启动桥。
  *
  * 阶段 0(当前):通过显式 Intent 启动 Core 的浏览器 Activity,把 envId 与配置 JSON 传给 Core;
  * 阶段 1:替换为同签名 AIDL 绑定(launch / stop / listActive / version),并校验调用方签名。
  *
- * Core 侧约定(见 docs/02 §4.1、§5.2):
- *   - action  : com.aurora.core.action.LAUNCH_ENV
- *   - extras  : aurora.env_id (String), aurora.profile_json (String), aurora.config_version (Int)
- *   - 若 Core 未安装或 schema_version 高于其支持版本,这里只提示,不静默降级。
+ * M1 启动桥(内核包 `org.chromium.content_shell_apk` 已安装时):直接启对应 Activity 并把环境
+ * 清单作为 `commandLineArgs`/`aurora.envSwitches` 注入。0034 起内核支持并行槽,按 `profile.slot`
+ * 启 `AuroraEnv0Activity`/`AuroraEnv1Activity`。
+ *
+ * R3 可观测性(本文件):启动时默认把内核窗口指向 Console 本机的自检页
+ * (`SelfTestServer`,`http://127.0.0.1:<port>/selftest?env=<envId>`);内核里运行的页面采集
+ * UA / UA-CH / 语言 / 时区 / 屏幕 / GPU 等读数并 POST 回 Console。收到回报 = 内核确实按这份
+ * 清单跑起来了,详情页据此显示「已启动 · 自检通过」与实时读数(不再是写死的"未启动")。
  */
 class ControlClient(
     private val context: Context,
@@ -28,7 +33,21 @@ class ControlClient(
         const val EXTRA_ENV_ID = "aurora.env_id"
         const val EXTRA_PROFILE_JSON = "aurora.profile_json"
         const val EXTRA_CONFIG_VERSION = "aurora.config_version"
+
+        private const val PREFS = "aurora_console_launch"
+        private const val KEY_SELF_TEST = "selftest_enabled"
+        private const val REC_PREFIX = "rec_"
     }
+
+    private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    private val selfTest: SelfTestServer by lazy {
+        SelfTestServer { envId, report -> handleReport(envId, report) }
+    }
+
+    /** 自检页回报到达(后台线程);宿主收到后自行切主线程刷新 UI。 */
+    @Volatile
+    var reportListener: ((String) -> Unit)? = null
 
     fun isCoreInstalled(): Boolean = runCatching {
         @Suppress("DEPRECATION")
@@ -42,7 +61,14 @@ class ControlClient(
     /** 0034:内核是否支持并行环境槽(装了 0034+ 内核包才有 AuroraEnv*Activity)。 */
     fun supportsParallelSlots(): Boolean = shell.isInstalled() && shell.supportsEnvSlots()
 
-    /** 0034:停止某个环境(按 profile.slot 只结束该槽,另一个槽继续存活)。 */
+    /** 启动时是否把内核窗口指向本机自检页(默认开;关闭则沿用内核默认的 about:blank)。 */
+    fun selfTestEnabled(): Boolean = prefs.getBoolean(KEY_SELF_TEST, true)
+
+    fun setSelfTestEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SELF_TEST, enabled).apply()
+    }
+
+    /** 停止某个环境(按 profile.slot 只结束该槽,另一个槽继续存活),并清掉它的启动记录。 */
     fun stop(profile: FingerprintProfile): Boolean {
         if (!isShellInstalled()) return false
         if (!supportsParallelSlots()) {
@@ -53,7 +79,9 @@ class ControlClient(
             ).show()
             return false
         }
-        return shell.stopSlot(profile.slot)
+        val ok = shell.stopSlot(profile.slot)
+        if (ok) clearRecord(profile.envId)
+        return ok
     }
 
     /** Core 契约或 M1 启动桥至少有一条可用。 */
@@ -63,9 +91,19 @@ class ControlClient(
         if (!isCoreInstalled()) {
             // M1:Core 壳尚未落地,直接启 content_shell_apk 并把清单开关作为
             // commandLineArgs 注入(等价 am start --esa,手机无需 adb)。
-            if (shell.isInstalled()) return shell.launch(profile)
-            Toast.makeText(context, "未安装 Aurora Core,也未安装内核包", Toast.LENGTH_SHORT).show()
-            return false
+            if (!shell.isInstalled()) {
+                Toast.makeText(context, "未安装 Aurora Core,也未安装内核包", Toast.LENGTH_SHORT).show()
+                return false
+            }
+            val withSelfTest = selfTestEnabled()
+            val url = if (withSelfTest) {
+                runCatching { selfTest.urlFor(profile.envId) }.getOrNull()
+            } else {
+                null
+            }
+            val ok = shell.launch(profile, url)
+            if (ok) recordLaunch(profile, selfTest = url != null)
+            return ok
         }
         val intent = Intent(ACTION_LAUNCH_ENV).apply {
             setPackage(CORE_PACKAGE)
@@ -76,10 +114,81 @@ class ControlClient(
         }
         return runCatching {
             context.startActivity(intent)
+            recordLaunch(profile, selfTest = false)
             true
         }.getOrElse {
             Toast.makeText(context, "无法启动内核:${it.message}", Toast.LENGTH_LONG).show()
             false
         }
+    }
+
+    /** 读取全部环境的启动记录(envId → 记录)。 */
+    fun records(): Map<String, LaunchRecord> {
+        val out = LinkedHashMap<String, LaunchRecord>()
+        runCatching {
+            for ((k, v) in prefs.all) {
+                if (k.startsWith(REC_PREFIX) && v is String) {
+                    LaunchRecord.fromJson(v)?.let { out[it.envId] = it }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun recordLaunch(profile: FingerprintProfile, selfTest: Boolean) {
+        val now = System.currentTimeMillis()
+        clearSlotRecords(profile.slot, keepEnvId = profile.envId)
+        val rec = LaunchRecord(
+            envId = profile.envId,
+            launchedAt = now,
+            slot = profile.slot,
+            reportedAt = 0,
+            selfTest = selfTest,
+            summary = emptyMap(),
+        )
+        prefs.edit().putString(REC_PREFIX + profile.envId, rec.toJson()).apply()
+    }
+
+    private fun handleReport(envId: String, report: JSONObject) {
+        val summary = LinkedHashMap<String, String>()
+        val keys = report.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = report.opt(k)
+            if (v == null || v == JSONObject.NULL) continue
+            val text = when (v) {
+                is JSONArray -> (0 until v.length()).joinToString(", ") { v.optString(it) }
+                else -> v.toString()
+            }
+            if (text.isNotEmpty()) summary[k] = text
+        }
+        val existing = prefs.getString(REC_PREFIX + envId, null)
+            ?.let { LaunchRecord.fromJson(it) }
+        val now = System.currentTimeMillis()
+        val rec = LaunchRecord(
+            envId = envId,
+            launchedAt = existing?.launchedAt ?: now,
+            slot = existing?.slot ?: 0,
+            reportedAt = now,
+            selfTest = true,
+            summary = summary,
+        )
+        prefs.edit().putString(REC_PREFIX + envId, rec.toJson()).apply()
+        reportListener?.let { runCatching { it(envId) } }
+    }
+
+    private fun clearRecord(envId: String) {
+        prefs.edit().remove(REC_PREFIX + envId).apply()
+    }
+
+    /** 同槽换环境时清掉占着该槽的旧环境记录(与内核"同槽换环境必须换进程"一致)。 */
+    private fun clearSlotRecords(slot: Int, keepEnvId: String) {
+        val editor = prefs.edit()
+        for ((k, v) in prefs.all) {
+            if (!k.startsWith(REC_PREFIX) || v !is String) continue
+            val rec = LaunchRecord.fromJson(v) ?: continue
+            if (rec.envId != keepEnvId && rec.slot == slot) editor.remove(k)
+        }
+        editor.apply()
     }
 }

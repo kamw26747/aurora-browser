@@ -4,9 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -15,10 +17,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.aurora.console.ui.components.InfoRow
@@ -35,6 +39,8 @@ fun SettingsScreen(
     shellInstalled: Boolean,
     profileCount: Int,
     usageBytes: Long,
+    selfTestEnabled: Boolean,
+    onSelfTestChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(enabled = true) { onBack() }
@@ -71,6 +77,28 @@ fun SettingsScreen(
                 }
             }
             item {
+                SectionCard(title = "启动") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("启动时打开指纹自检页", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "内核窗口自动加载 Console 本机的自检页,并把 UA / UA-CH / 语言 / 时区等读数" +
+                                    "回报到环境详情。关闭后内核只打开空白页。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = selfTestEnabled,
+                            onCheckedChange = onSelfTestChange,
+                        )
+                    }
+                }
+            }
+            item {
                 SectionCard(title = "存储") {
                     InfoRow("环境数", profileCount.toString())
                     InfoRow("占用", formatBytes(usageBytes), mono = true)
@@ -85,7 +113,7 @@ fun SettingsScreen(
             }
             item {
                 SectionCard(title = "关于") {
-                    InfoRow("Console", "0.2.0")
+                    InfoRow("Console", "0.3.0")
                     InfoRow("许可证", "GPL-3.0-or-later")
                     InfoRow("第三方", "见仓库 THIRD_PARTY.md")
                 }
