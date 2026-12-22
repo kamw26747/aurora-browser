@@ -1,0 +1,101 @@
+From 003300330033003300330033003300330033003300330033003300330033 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:40:00 +0800
+Subject: [PATCH] 0033: 修 content_shell 浏览器进程 UA 串(999.0.0.0/平板带 Mobile)
+
+0032 只改了 components/embedder_support/user_agent_utils.cc 的
+GetProductAndVersion()/GetUserAgentInternal(),但 content_shell 的浏览器进程 UA
+由 ShellContentBrowserClient::GetUserAgent() 自己拼(不调用 embedder_support 的
+GetUserAgentInternal),写死 CONTENT_SHELL_MAJOR_VERSION = 999.0.0.0 并对
+kUseMobileUserAgent 无条件追加 " Mobile"。实测 34 补丁包:
+  navigator.userAgent / User-Agent 头仍是
+  Chrome/999.0.0.0 Mobile Safari(手机)和 Chrome/999.0.0.0 Mobile(平板),
+  而 UA-CH 已是 162.0.8228.27 / Tablet / mobile=false。
+修复:在 ShellContentBrowserClient::GetUserAgent() 里:
+- 有 --fingerprint-brand-version 时用其主版本拼 Chrome/<major>.0.0.0
+  (与 0032 同规则;缺失/非法保持原 999 值);
+- --fingerprint-form-factors=tablet|desktop 时不再追加 " Mobile"。
+(0032 在 embedder_support 的同类改动保留,供 chrome_public_apk 路径使用。)
+
+验证:x64 35 补丁包 ReDroid:手机 UA=Chrome/162.0.0.0 Mobile Safari,平板
+UA=Chrome/162.0.0.0 Safari(无 Mobile),UA-CH 不变;R2 持久化/隔离回归通过。
+
+---
+diff --git a/content/shell/browser/shell_content_browser_client.cc b/content/shell/browser/shell_content_browser_client.cc
+index 9451e2a..dd085f2 100644
+--- a/content/shell/browser/shell_content_browser_client.cc
++++ b/content/shell/browser/shell_content_browser_client.cc
+@@ -26,6 +26,7 @@
+ #include "base/path_service.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/threading/sequence_local_storage_slot.h"
+@@ -36,6 +37,7 @@
+ #include "components/custom_handlers/simple_protocol_handler_registry_factory.h"
+ #include "components/embedder_support/switches.h"
+ #include "components/embedder_support/user_agent_utils.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/metrics/client_info.h"
+ #include "components/metrics/metrics_service.h"
+ #include "components/network_hints/browser/simple_network_hints_handler_impl.h"
+@@ -741,12 +743,54 @@ std::string ShellContentBrowserClient::GetUserAgent() {
+     return custom_ua.value();
+   }
+ 
+-  std::string product =
+-      base::StringPrintf("Chrome/%s.0.0.0", CONTENT_SHELL_MAJOR_VERSION);
++  // Aurora(0033): content_shell 的 UA 串是在这里拼的(不走
++  // embedder_support::GetUserAgentInternal),原来写死
++  // CONTENT_SHELL_MAJOR_VERSION = 999.0.0.0,与 0004 换过的 UA-CH 版本
++  // (162.0.8228.27)对不上 → 站点一比对即判定假浏览器。这里用
++  // --fingerprint-brand-version 的主版本按 UA Reduction 拼 major.0.0.0;
++  // 开关缺失/非法时保持原值。
++  std::string product;
++  bool version_overridden = false;
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintBrandVersion)) {
++    const std::string brand_version = ungoogled::GetFingerprintSwitchValue(
++        switches::kFingerprintBrandVersion);
++    const size_t dot = brand_version.find('.');
++    const std::string major =
++        dot == std::string::npos ? brand_version : brand_version.substr(0, dot);
++    bool valid_major = !major.empty() && major.size() <= 4;
++    for (char c : major) {
++      if (c < '0' || c > '9') {
++        valid_major = false;
++        break;
++      }
++    }
++    if (valid_major) {
++      product = "Chrome/" + major + ".0.0.0";
++      version_overridden = true;
++    }
++  }
++  if (!version_overridden) {
++    product =
++        base::StringPrintf("Chrome/%s.0.0.0", CONTENT_SHELL_MAJOR_VERSION);
++  }
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           embedder_support::kUseMobileUserAgent)) {
+-    product += " Mobile";
++    // Aurora(0033): 平板/桌面形态(--fingerprint-form-factors=tablet|desktop)
++    // 的真实 Android Chrome UA 不带 " Mobile",与 0018b 的
++    // Sec-CH-UA-Mobile:?0 / formFactors=["Tablet"] 保持一致。
++    bool add_mobile = true;
++    if (ungoogled::HasFingerprintSwitch(switches::kFingerprintFormFactors)) {
++      const std::string form_factor = base::ToLowerASCII(
++          ungoogled::GetFingerprintSwitchValue(
++              switches::kFingerprintFormFactors));
++      if (form_factor == "tablet" || form_factor == "desktop") {
++        add_mobile = false;
++      }
++    }
++    if (add_mobile) {
++      product += " Mobile";
++    }
+   }
+ #endif
+ 
