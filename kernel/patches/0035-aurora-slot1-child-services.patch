@@ -1,0 +1,260 @@
+From 003500350035003500350035003500350035003500350035003500350035 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:40:00 +0800
+Subject: [PATCH] 0035: 并行槽 1 使用独立 privileged/GPU 子进程服务(修双槽 GPU 通道超时)
+
+修 0034 并行槽的真机/模拟器实测缺陷:两个槽同时存活时,槽 1 浏览器进程会 FATAL 崩溃:
+  content/browser/gpu/browser_gpu_channel_host_factory.cc:51
+  Timed out waiting for GPU channel
+表现为槽 1 窗口白屏转圈或黑屏、自检页不回报、Console 显示空包/未启动。
+
+根因(读上游 + logcat 实测确认):
+  content_shell 的 manifest 把 privileged 子进程声明成固定进程 :privileged_process0..4
+  (PrivilegedProcessService0..4),ChildConnectionAllocator(FixedSizeAllocatorImpl) 在每个
+  浏览器进程里都从 slot 0 开始分配;ChildProcessService.onBind 只支持单客户端(同一 binder
+  被多个客户端复用会串 I/O)。槽 0 先绑定了 :privileged_process0(GPU/utility 进程),槽 1
+  再分配同一个组件时 Android 直接把已有服务实例的 binder 给它 —— 槽 1 的 GPU 通道请求发到
+  槽 0 的 GPU 进程却收不到响应,约 30s 后 FATAL 退出。渲染进程不受影响是因为
+  SandboxedProcessService 是 isolatedProcess,每次 bindIsolatedService(instanceName) 都得到
+  独立隔离进程(实测 u0_i0/u0_i1)。
+
+改动:
+1) 新增 7 个槽 1 专用子进程服务类(content_shell_apk 包,均直接继承上游基类):
+   AuroraEnv1PrivilegedProcessService0..4 extends PrivilegedProcessService
+   AuroraEnv1SandboxedGpuProcessService0..1 extends SandboxedGpuProcessService
+   (上游 content_public_android_java 已编译 PrivilegedProcessService0..9 /
+   SandboxedGpuProcessService0..1,这里只是复用其基类并在本 APK 里新声明类名。)
+2) AndroidManifest.xml.jinja2 声明上述服务为独立进程 :env1_privileged_process0..4、
+   :env1_sandboxed_gpu_process0..1,不导出。
+3) ChildProcessCreationParamsImpl: getPrivilegedServicesName() /
+   getSandboxedGpuServicesName() 在进程名为 `:env1` 时返回槽 1 的类名前缀,其余进程保持
+   上游行为不变(ContentShellActivity 主进程、槽 0 `:env0` 仍用 PrivilegedProcessService0..4)。
+4) content/shell/android/BUILD.gn: 7 个新 Java 类加入 content_shell_apk_java 显式 sources。
+
+说明:
+- 槽 0 与主进程(老入口)共用上游服务槽是安全的:它们不会同时存活(Console 同槽切换会先
+  STOP_ENV 结束旧进程;老入口与槽 0 并发属未支持用法)。
+- 只覆盖现有 2 个环境槽;若以后扩到 2 个以上槽,按同样模式给每个槽加服务类前缀。
+
+验证(待 x64 构建):ReDroid 上槽 0(手机)+槽 1(桌面)同时启动自检页,两个槽各自回报、
+两个 :envN 进程各有自己的 :envN_privileged_process0 与 renderer,无 GPU channel FATAL;
+槽 0 停止后槽 1 仍可刷新自检页。
+diff --git a/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java b/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java
+index 92ecfa5..9b4ce95 100644
+--- a/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java
++++ b/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java
+@@ -97,11 +97,30 @@ public class ChildProcessCreationParamsImpl {
+         return extras.getInt(EXTRA_LIBRARY_PROCESS_TYPE, LibraryProcessType.PROCESS_CHILD);
+     }
+ 
++    /**
++     * Aurora(0035): 并行环境槽 —— 判断当前浏览器进程是否为槽 1({@code <pkg>:env1})。
++     *
++     * <p>content_shell 的上游 privileged 服务是固定进程名 {@code :privileged_process0..4},
++     * 同一时刻只能被一个浏览器进程绑定(ChildProcessService 单客户端);两个槽并行时,槽 1 会
++     * 复用槽 0 的 GPU 进程并最终 FATAL: Timed out waiting for GPU channel。这里让槽 1 选用
++     * 自己的一组服务类(manifest 里声明为独立进程 {@code :env1_privileged_processN})。
++     */
++    private static boolean isAuroraEnv1Process() {
++        String processName = ContextUtils.getProcessName();
++        return processName != null && processName.endsWith(":env1");
++    }
++
+     public static String getPrivilegedServicesName() {
++        if (isAuroraEnv1Process()) {
++            return "org.chromium.content_shell_apk.AuroraEnv1PrivilegedProcessService";
++        }
+         return PRIVILEGED_SERVICES_NAME;
+     }
+ 
+     public static String getSandboxedGpuServicesName() {
++        if (isAuroraEnv1Process()) {
++            return "org.chromium.content_shell_apk.AuroraEnv1SandboxedGpuProcessService";
++        }
+         return SANDBOXED_GPU_SERVICES_NAME;
+     }
+ 
+diff --git a/content/shell/android/BUILD.gn b/content/shell/android/BUILD.gn
+index 60609b0..e70faf0 100644
+--- a/content/shell/android/BUILD.gn
++++ b/content/shell/android/BUILD.gn
+@@ -161,6 +161,13 @@ android_library("content_shell_apk_java") {
+   sources = [
+     "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv0Activity.java",
+     "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1Activity.java",
++    "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService0.java",
++    "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService1.java",
++    "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService2.java",
++    "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService3.java",
++    "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService4.java",
++    "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService0.java",
++    "shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService1.java",
+     "shell_apk/src/org/chromium/content_shell_apk/ChildProcessLauncherTestUtils.java",
+     "shell_apk/src/org/chromium/content_shell_apk/ContentShellActivity.java",
+     "shell_apk/src/org/chromium/content_shell_apk/ContentShellApplication.java",
+diff --git a/content/shell/android/shell_apk/AndroidManifest.xml.jinja2 b/content/shell/android/shell_apk/AndroidManifest.xml.jinja2
+index 47f807a..3d62656 100644
+--- a/content/shell/android/shell_apk/AndroidManifest.xml.jinja2
++++ b/content/shell/android/shell_apk/AndroidManifest.xml.jinja2
+@@ -121,6 +121,20 @@ found in the LICENSE file.
+                  {% endif %}
+                  android:exported="false" />
+         {% endfor %}
++        <!-- Aurora(0035): 槽 1(:env1 进程)专用的 privileged / sandboxed-GPU 子进程服务。
++             上游的 PrivilegedProcessService0..4 是固定进程 :privileged_process0..4,同一时刻只能
++             被一个浏览器进程绑定;槽 1 必须用独立进程组,否则两个槽并行时第二个进程拿不到 GPU
++             通道(browser_gpu_channel_host_factory.cc: Timed out waiting for GPU channel)。 -->
++        {% for i in range(5) %}
++        <service android:name="org.chromium.content_shell_apk.AuroraEnv1PrivilegedProcessService{{ i }}"
++                 android:process=":env1_privileged_process{{ i }}"
++                 android:exported="false" />
++        {% endfor %}
++        {% for i in range(2) %}
++        <service android:name="org.chromium.content_shell_apk.AuroraEnv1SandboxedGpuProcessService{{ i }}"
++                 android:process=":env1_sandboxed_gpu_process{{ i }}"
++                 android:exported="false" />
++        {% endfor %}
+         <meta-data android:name="org.chromium.content.browser.SMART_CLIP_PROVIDER"
+                    android:value="org.chromium.content.browser.SmartClipProvider" />
+ 
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService0.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService0.java
+new file mode 100644
+index 0000000..00c57d6
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService0.java
+@@ -0,0 +1,15 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++import org.chromium.content.app.PrivilegedProcessService;
++
++/**
++ * Aurora(0035): 并行环境槽 1({@code :env1} 进程)专用的 privileged 子进程服务槽 0。
++ *
++ * <p>槽 0 沿用上游 {@code org.chromium.content.app.PrivilegedProcessService0..4};槽 1 必须用
++ * 一组独立进程,否则两个浏览器进程会绑定到同一个 {@code :privileged_process0}(GPU/utility
++ * 服务只支持单客户端),第二个进程会 FATAL: Timed out waiting for GPU channel。
++ */
++public class AuroraEnv1PrivilegedProcessService0 extends PrivilegedProcessService {}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService1.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService1.java
+new file mode 100644
+index 0000000..1a507cd
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService1.java
+@@ -0,0 +1,15 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++import org.chromium.content.app.PrivilegedProcessService;
++
++/**
++ * Aurora(0035): 并行环境槽 1({@code :env1} 进程)专用的 privileged 子进程服务槽 1。
++ *
++ * <p>槽 0 沿用上游 {@code org.chromium.content.app.PrivilegedProcessService0..4};槽 1 必须用
++ * 一组独立进程,否则两个浏览器进程会绑定到同一个 {@code :privileged_process0}(GPU/utility
++ * 服务只支持单客户端),第二个进程会 FATAL: Timed out waiting for GPU channel。
++ */
++public class AuroraEnv1PrivilegedProcessService1 extends PrivilegedProcessService {}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService2.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService2.java
+new file mode 100644
+index 0000000..c686fbd
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService2.java
+@@ -0,0 +1,15 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++import org.chromium.content.app.PrivilegedProcessService;
++
++/**
++ * Aurora(0035): 并行环境槽 1({@code :env1} 进程)专用的 privileged 子进程服务槽 2。
++ *
++ * <p>槽 0 沿用上游 {@code org.chromium.content.app.PrivilegedProcessService0..4};槽 1 必须用
++ * 一组独立进程,否则两个浏览器进程会绑定到同一个 {@code :privileged_process0}(GPU/utility
++ * 服务只支持单客户端),第二个进程会 FATAL: Timed out waiting for GPU channel。
++ */
++public class AuroraEnv1PrivilegedProcessService2 extends PrivilegedProcessService {}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService3.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService3.java
+new file mode 100644
+index 0000000..58971eb
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService3.java
+@@ -0,0 +1,15 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++import org.chromium.content.app.PrivilegedProcessService;
++
++/**
++ * Aurora(0035): 并行环境槽 1({@code :env1} 进程)专用的 privileged 子进程服务槽 3。
++ *
++ * <p>槽 0 沿用上游 {@code org.chromium.content.app.PrivilegedProcessService0..4};槽 1 必须用
++ * 一组独立进程,否则两个浏览器进程会绑定到同一个 {@code :privileged_process0}(GPU/utility
++ * 服务只支持单客户端),第二个进程会 FATAL: Timed out waiting for GPU channel。
++ */
++public class AuroraEnv1PrivilegedProcessService3 extends PrivilegedProcessService {}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService4.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService4.java
+new file mode 100644
+index 0000000..589dc35
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1PrivilegedProcessService4.java
+@@ -0,0 +1,15 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++import org.chromium.content.app.PrivilegedProcessService;
++
++/**
++ * Aurora(0035): 并行环境槽 1({@code :env1} 进程)专用的 privileged 子进程服务槽 4。
++ *
++ * <p>槽 0 沿用上游 {@code org.chromium.content.app.PrivilegedProcessService0..4};槽 1 必须用
++ * 一组独立进程,否则两个浏览器进程会绑定到同一个 {@code :privileged_process0}(GPU/utility
++ * 服务只支持单客户端),第二个进程会 FATAL: Timed out waiting for GPU channel。
++ */
++public class AuroraEnv1PrivilegedProcessService4 extends PrivilegedProcessService {}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService0.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService0.java
+new file mode 100644
+index 0000000..547d054
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService0.java
+@@ -0,0 +1,12 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++import org.chromium.content.app.SandboxedGpuProcessService;
++
++/**
++ * Aurora(0035): 并行环境槽 1({@code :env1} 进程)专用的 sandboxed GPU 服务槽 0,与槽 0 的
++ * {@code SandboxedGpuProcessService0/1} 分开进程。
++ */
++public class AuroraEnv1SandboxedGpuProcessService0 extends SandboxedGpuProcessService {}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService1.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService1.java
+new file mode 100644
+index 0000000..c2dbd75
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1SandboxedGpuProcessService1.java
+@@ -0,0 +1,12 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++import org.chromium.content.app.SandboxedGpuProcessService;
++
++/**
++ * Aurora(0035): 并行环境槽 1({@code :env1} 进程)专用的 sandboxed GPU 服务槽 1,与槽 0 的
++ * {@code SandboxedGpuProcessService0/1} 分开进程。
++ */
++public class AuroraEnv1SandboxedGpuProcessService1 extends SandboxedGpuProcessService {}

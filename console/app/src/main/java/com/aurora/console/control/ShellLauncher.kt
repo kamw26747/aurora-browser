@@ -64,7 +64,9 @@ class ShellLauncher(
         /** 并行槽数量(与内核 manifest 的 AuroraEnv*Activity 数量一致)。 */
         const val MAX_SLOTS = 2
         /** 同槽换环境:发停止动作后等内核进程退出的时间。 */
-        const val SLOT_SWITCH_DELAY_MS = 350L
+        const val SLOT_SWITCH_DELAY_MS = 400L
+        /** 同槽换环境:停止后第一次启动可能撞上"临时拉起的停止进程"而被吃掉,补发一次启动。 */
+        const val SLOT_CONFIRM_DELAY_MS = 1200L
         const val DEFAULT_URL = "about:blank"
 
         private const val SLOT_PREFS = "aurora_console_slots"
@@ -153,9 +155,18 @@ class ShellLauncher(
         if (owner != null && owner != profile.envId) {
             sendStopToSlot(slot)
             slotPrefs.edit().remove("owner_$slot").apply()
-            Handler(Looper.getMainLooper()).postDelayed(
+            val handler = Handler(Looper.getMainLooper())
+            handler.postDelayed(
                 { startSlotActivity(slot, profile, args, url) },
                 SLOT_SWITCH_DELAY_MS,
+            )
+            // 真机上若该槽的旧进程其实已被系统回收,STOP_ENV 会临时拉起一个空进程再自杀,
+            // 第一次启动可能正好落在这个过渡进程上(内核按"换环境"把进程结束掉,新环境没起来,
+            // 表现为任务黑屏/空包)。补发一次启动:若第一次已成功,同 envId 的 onNewIntent
+            // 只是重新加载同一个自检页;若第一次被吃掉,这次会在全新进程里真正拉起环境。
+            handler.postDelayed(
+                { startSlotActivity(slot, profile, args, url) },
+                SLOT_SWITCH_DELAY_MS + SLOT_CONFIRM_DELAY_MS,
             )
             return true
         }

@@ -65,13 +65,13 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
 
     // 自检页回报来自本机 HTTP 服务的后台线程:切主线程刷新启动记录(状态/读数)
     DisposableEffect(control) {
-        control.reportListener = { envId ->
+        ControlClient.reportListener = { envId ->
             mainHandler.post {
                 launchRecords = control.records()
                 toast(profileNameOf(store, envId) + " 自检已回报,内核已按该环境运行")
             }
         }
-        onDispose { control.reportListener = null }
+        onDispose { ControlClient.reportListener = null }
     }
 
     fun launch(profile: FingerprintProfile) {

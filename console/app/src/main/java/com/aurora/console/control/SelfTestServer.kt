@@ -1,7 +1,9 @@
 package com.aurora.console.control
 
+import android.content.Context
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -14,14 +16,26 @@ import java.net.URLEncoder
  * 页面在**内核自己的进程**里采集 UA / UA-CH / 语言 / 时区 / 屏幕 / GPU 等实时读数,
  * 再 POST 回 `/report`。Console 收到回报就证明:内核确实按这份环境清单跑起来了。
  *
- * 只监听回环地址,无外部网络暴露;ServerSocket 用 0 号端口由内核分配,进程退出即失效。
+ * 可靠性(0.3.1):
+ *  - 服务跑在 [SelfTestService] 前台服务里(Console 退到后台/切换任务时进程不被冻结);
+ *  - 监听端口持久化到 SharedPreferences,Console 进程被回收重启后优先重新绑定同一端口,
+ *    已打开的内核窗口刷新/重载仍能命中;
+ *  - accept 循环对瞬态错误不退出,避免"端口还在监听但没人 accept"导致页面永远转圈(白屏);
+ *  - 提供 `/ping` 与 `/favicon.ico` 应答;页面回报失败会自动重试。
+ *
+ * 只监听回环地址,无外部网络暴露;ServerSocket 端口优先复用上次端口,失败时由内核分配。
  */
 class SelfTestServer(
+    context: Context,
     private val onReport: (envId: String, report: JSONObject) -> Unit,
 ) {
 
+    private val prefs = context.applicationContext
+        .getSharedPreferences("aurora_console_launch", Context.MODE_PRIVATE)
+
     companion object {
         private const val MAX_BODY = 256 * 1024
+        private const val KEY_PORT = "selftest_port"
 
         /** 自检页(自包含单文件,不引外部资源;样式用系统字体与安全色)。 */
         private val PAGE_TEMPLATE = """
@@ -137,20 +151,32 @@ class SelfTestServer(
     add('UA-CH 形态 / mobile / 架构', (d.uaFormFactors || '—') + ' · mobile=' + d.uaMobile + ' · ' + (d.uaArch || ''));
   }
 
+  async function report(d) {
+    var lastErr = null;
+    for (var i = 0; i < 4; i++) {
+      try {
+        var res = await fetch('/report?env=' + encodeURIComponent(ENV), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(d)
+        });
+        if (res.ok) {
+          stateEl.textContent = '已回报 Aurora Console,可以切回 Console 查看自检结果';
+          return;
+        }
+        lastErr = 'HTTP ' + res.status;
+      } catch (e) { lastErr = String(e); }
+      stateEl.textContent = '回报失败,重试中… (' + lastErr + ')';
+      await new Promise(function (r) { setTimeout(r, 1500); });
+    }
+    stateEl.textContent = '回报失败: ' + lastErr + ' — 请回 Console 确认应用仍在运行后点「重新采集」';
+  }
+
   async function run() {
     stateEl.textContent = '正在采集…';
     var d = await collect();
     render(d);
-    try {
-      var res = await fetch('/report?env=' + encodeURIComponent(ENV), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(d)
-      });
-      stateEl.textContent = res.ok ? '已回报 Aurora Console，可以切回 Console 查看自检结果' : '回报失败: HTTP ' + res.status;
-    } catch (e) {
-      stateEl.textContent = '回报失败: ' + e;
-    }
+    await report(d);
   }
 
   document.getElementById('again').addEventListener('click', run);
@@ -176,17 +202,33 @@ class SelfTestServer(
     @Volatile
     private var running: Boolean = false
 
-    /** 启动(幂等)并返回监听端口。 */
+    @Volatile
+    private var acceptThread: Thread? = null
+
+    /** 启动(幂等)并返回监听端口;端口已失效/线程死亡时会自动重建。 */
     @Synchronized
     fun ensureStarted(): Int {
-        if (running && port > 0) return port
-        val ss = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        if (running && port > 0 && acceptThread?.isAlive == true) return port
+        closeQuietly()
+        val preferred = prefs.getInt(KEY_PORT, 0)
+        val ss = bind(preferred) ?: bind(0)
+            ?: throw IOException("无法绑定 127.0.0.1 回环端口")
         serverSocket = ss
         port = ss.localPort
         running = true
-        Thread({ acceptLoop(ss) }, "aurora-selftest").apply { isDaemon = true }.start()
+        if (ss.localPort != preferred) {
+            prefs.edit().putInt(KEY_PORT, port).apply()
+        }
+        acceptThread = Thread({ acceptLoop(ss) }, "aurora-selftest").apply {
+            isDaemon = true
+            start()
+        }
         return port
     }
+
+    private fun bind(p: Int): ServerSocket? = runCatching {
+        ServerSocket(p, 32, InetAddress.getByName("127.0.0.1"))
+    }.getOrNull()
 
     /** 某个环境的自检页地址(自动启动服务)。 */
     fun urlFor(envId: String): String {
@@ -197,19 +239,46 @@ class SelfTestServer(
     @Synchronized
     fun stop() {
         running = false
+        closeQuietly()
+    }
+
+    private fun closeQuietly() {
         runCatching { serverSocket?.close() }
         serverSocket = null
         port = 0
+        acceptThread = null
     }
 
     private fun acceptLoop(ss: ServerSocket) {
-        while (running) {
+        while (running && !ss.isClosed) {
             val socket = try {
                 ss.accept()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (!running || ss.isClosed) break
+                // 瞬态错误(如 EMFILE)不能让整个自检服务永久停摆:
+                // 否则端口仍在监听但没人 accept,内核页面会一直转圈(白屏)。
+                sleepQuietly(30)
+                continue
+            }
+            if (!running) {
+                runCatching { socket.close() }
                 break
             }
-            Thread({ handle(socket) }, "aurora-selftest-conn").apply { isDaemon = true }.start()
+            try {
+                Thread({ handle(socket) }, "aurora-selftest-conn").apply {
+                    isDaemon = true
+                    start()
+                }
+            } catch (_: Throwable) {
+                runCatching { socket.close() }
+            }
+        }
+    }
+
+    private fun sleepQuietly(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
         }
     }
 
@@ -222,6 +291,7 @@ class SelfTestServer(
             val requestLine = lines.firstOrNull().orEmpty().split(" ")
             val method = requestLine.getOrNull(0).orEmpty()
             val target = requestLine.getOrNull(1).orEmpty()
+            val path = target.substringBefore('?')
             val headers = HashMap<String, String>()
             for (line in lines.drop(1)) {
                 val i = line.indexOf(':')
@@ -247,7 +317,18 @@ class SelfTestServer(
                     )
                 }
 
-                method == "GET" && target.startsWith("/selftest") -> {
+                method == "GET" && path == "/ping" -> {
+                    respond(
+                        out, "200 OK", "text/plain; charset=utf-8",
+                        "ok".toByteArray(Charsets.UTF_8),
+                    )
+                }
+
+                method == "GET" && path == "/favicon.ico" -> {
+                    respond(out, "204 No Content", "text/plain; charset=utf-8", ByteArray(0))
+                }
+
+                method == "GET" && path == "/selftest" -> {
                     val envId = queryParam(target, "env").orEmpty()
                     val html = buildPage(envId).toByteArray(Charsets.UTF_8)
                     respond(out, "200 OK", "text/html; charset=utf-8", html)
@@ -322,5 +403,30 @@ class SelfTestServer(
             }
         }
         return null
+    }
+}
+
+/**
+ * 进程级自检服务宿主:ControlClient(取 URL)与 SelfTestService(前台保活)共用同一个实例。
+ * `sink` 由前台服务安装,指向 [ControlClient.applyReport];即使 Activity 不在,
+ * 自检回报仍会落盘到 SharedPreferences。
+ */
+object SelfTestHost {
+    @Volatile
+    private var instance: SelfTestServer? = null
+
+    @Volatile
+    private var sink: ((String, JSONObject) -> Unit)? = null
+
+    @Synchronized
+    fun server(context: Context): SelfTestServer {
+        instance?.let { return it }
+        val app = context.applicationContext
+        return SelfTestServer(app) { envId, report -> sink?.invoke(envId, report) }
+            .also { instance = it }
+    }
+
+    fun setSink(sink: ((String, JSONObject) -> Unit)?) {
+        this.sink = sink
     }
 }

@@ -37,17 +37,47 @@ class ControlClient(
         private const val PREFS = "aurora_console_launch"
         private const val KEY_SELF_TEST = "selftest_enabled"
         private const val REC_PREFIX = "rec_"
+
+        /** 自检回报到达(后台线程);宿主(AuroraApp)设它刷新 UI。静态持有:进程重启后服务也能用。 */
+        @Volatile
+        var reportListener: ((String) -> Unit)? = null
+
+        /** 把一次自检回报合并进启动记录(落盘,不依赖 Activity 是否存在)。 */
+        fun applyReport(context: Context, envId: String, report: JSONObject) {
+            val prefs = context.applicationContext
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val summary = LinkedHashMap<String, String>()
+            val keys = report.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = report.opt(k)
+                if (v == null || v == JSONObject.NULL) continue
+                val text = when (v) {
+                    is JSONArray -> (0 until v.length()).joinToString(", ") { v.optString(it) }
+                    else -> v.toString()
+                }
+                if (text.isNotEmpty()) summary[k] = text
+            }
+            val existing = prefs.getString(REC_PREFIX + envId, null)
+                ?.let { LaunchRecord.fromJson(it) }
+            val now = System.currentTimeMillis()
+            val rec = LaunchRecord(
+                envId = envId,
+                launchedAt = existing?.launchedAt ?: now,
+                slot = existing?.slot ?: 0,
+                reportedAt = now,
+                selfTest = true,
+                summary = summary,
+            )
+            prefs.edit().putString(REC_PREFIX + envId, rec.toJson()).apply()
+            runCatching { reportListener?.invoke(envId) }
+        }
     }
 
     private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
-    private val selfTest: SelfTestServer by lazy {
-        SelfTestServer { envId, report -> handleReport(envId, report) }
-    }
-
-    /** 自检页回报到达(后台线程);宿主收到后自行切主线程刷新 UI。 */
-    @Volatile
-    var reportListener: ((String) -> Unit)? = null
+    private val selfTest: SelfTestServer
+        get() = SelfTestHost.server(context)
 
     fun isCoreInstalled(): Boolean = runCatching {
         @Suppress("DEPRECATION")
@@ -80,7 +110,10 @@ class ControlClient(
             return false
         }
         val ok = shell.stopSlot(profile.slot)
-        if (ok) clearRecord(profile.envId)
+        if (ok) {
+            clearRecord(profile.envId)
+            if (records().isEmpty()) SelfTestService.stop(context)
+        }
         return ok
     }
 
@@ -97,7 +130,11 @@ class ControlClient(
             }
             val withSelfTest = selfTestEnabled()
             val url = if (withSelfTest) {
-                runCatching { selfTest.urlFor(profile.envId) }.getOrNull()
+                runCatching {
+                    // 前台服务把 Console 进程稳住并拉起回环服务,再取 URL(端口复用上次的)。
+                    SelfTestService.ensureRunning(context)
+                    selfTest.urlFor(profile.envId)
+                }.getOrNull()
             } else {
                 null
             }
@@ -147,34 +184,6 @@ class ControlClient(
             summary = emptyMap(),
         )
         prefs.edit().putString(REC_PREFIX + profile.envId, rec.toJson()).apply()
-    }
-
-    private fun handleReport(envId: String, report: JSONObject) {
-        val summary = LinkedHashMap<String, String>()
-        val keys = report.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = report.opt(k)
-            if (v == null || v == JSONObject.NULL) continue
-            val text = when (v) {
-                is JSONArray -> (0 until v.length()).joinToString(", ") { v.optString(it) }
-                else -> v.toString()
-            }
-            if (text.isNotEmpty()) summary[k] = text
-        }
-        val existing = prefs.getString(REC_PREFIX + envId, null)
-            ?.let { LaunchRecord.fromJson(it) }
-        val now = System.currentTimeMillis()
-        val rec = LaunchRecord(
-            envId = envId,
-            launchedAt = existing?.launchedAt ?: now,
-            slot = existing?.slot ?: 0,
-            reportedAt = now,
-            selfTest = true,
-            summary = summary,
-        )
-        prefs.edit().putString(REC_PREFIX + envId, rec.toJson()).apply()
-        reportListener?.let { runCatching { it(envId) } }
     }
 
     private fun clearRecord(envId: String) {

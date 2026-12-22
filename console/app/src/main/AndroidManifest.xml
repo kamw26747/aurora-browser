@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- M1 启动桥:启动 content_shell 前结束后台进程,确保命令行参数被重新读取。 -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- 0.3.1:内核自检页 HTTP 服务的前台保活(Console 退后台时不被冻结/回收)。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- Android 11+ 包可见性:查询 Core 与 M1 内核包(content_shell_apk)是否安装。 -->
     <queries>
@@ -33,6 +36,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 0.3.1:自检页回环服务保活。specialUse:本机内核自检页投递(非导航/通话/定位等受限类型)。 -->
+        <service
+            android:name=".control.SelfTestService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local loopback self-test page provider for the Aurora browser kernel" />
+        </service>
 
         <!-- 阶段 1:与 Aurora Core 同签名的 AIDL 服务绑定由 Core 侧声明,Console 作为客户端接入。 -->
     </application>
