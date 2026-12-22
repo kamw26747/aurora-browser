@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-store">
+<title>Aurora 环境自测页</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 16px;
+    font: 15px/1.55 -apple-system, "Segoe UI", Roboto, "Noto Sans CJK SC", "PingFang SC", sans-serif;
+    background: #f6f7f9; color: #1c1f23;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #14161a; color: #e6e8ec; }
+    .card { background: #1e2228 !important; border-color: #2c313a !important; }
+    .muted { color: #98a2b3 !important; }
+    code { background: #262b33 !important; }
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .muted { color: #5b6472; font-size: 13px; }
+  .card {
+    background: #fff; border: 1px solid #dde1e7; border-radius: 12px;
+    padding: 14px 16px; margin: 12px 0;
+  }
+  .verdict { font-size: 17px; font-weight: 600; margin-bottom: 8px; }
+  .ok { color: #0a7d32; }
+  .bad { color: #b3261e; }
+  .warn { color: #9a6700; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+  .row span:last-child { text-align: right; word-break: break-all; }
+  code {
+    background: #eef1f5; border-radius: 6px; padding: 1px 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+  .advice { border-left: 4px solid #3b82f6; padding: 8px 12px; margin-top: 10px; }
+  ol { margin: 8px 0 0; padding-left: 20px; }
+  li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1>Aurora 环境自测页</h1>
+<div class="muted">chromium 162 / content_shell · 页面不依赖网络脚本,所有结果本地计算</div>
+
+<div class="card" id="verdictCard">
+  <div class="verdict" id="verdict">正在读取本环境的存储…</div>
+  <div id="prevRows"></div>
+  <div class="advice" id="advice"></div>
+</div>
+
+<div class="card">
+  <div class="verdict" style="font-size:15px">当前环境信息</div>
+  <div class="row"><span>UA</span><span><code id="f-ua">…</code></span></div>
+  <div class="row"><span>platform</span><span><code id="f-platform">…</code></span></div>
+  <div class="row"><span>language / languages</span><span><code id="f-lang">…</code></span></div>
+  <div class="row"><span>时区</span><span><code id="f-tz">…</code></span></div>
+  <div class="row"><span>屏幕 / DPR</span><span><code id="f-screen">…</code></span></div>
+  <div class="row"><span>hardwareConcurrency</span><span><code id="f-hc">…</code></span></div>
+  <div class="row"><span>UA-CH platform</span><span><code id="f-uach">…</code></span></div>
+  <div class="row"><span>当前时间</span><span><code id="f-time">…</code></span></div>
+</div>
+
+<div class="card">
+  <div class="verdict" style="font-size:15px">怎么测</div>
+  <ol>
+    <li>在 Console 里从环境 A 启动,地址栏输入本页地址;<strong>等 30 秒以上</strong>(cookie 每 30 秒批量落盘),然后划掉/强杀内核。</li>
+    <li>再从 Console 启动<strong>同一个环境 A</strong>,重新打开本页:上面应显示「检测到上次留下的标记」,三项全 ✅ → 持久化通过。</li>
+    <li>从 Console 启动<strong>另一个环境 B</strong>,打开本页:应显示「该环境第一次访问」,且环境信息里的 UA/语言/时区等与 A 不同 → 隔离通过。</li>
+  </ol>
+</div>
+
+<script>
+(function () {
+  var KEY = 'aurora_smoke_nonce';
+  var SESSION_FLAG = 'aurora_smoke_written';
+
+  function newNonce() {
+    return 'p-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  }
+  function getCookie() {
+    var m = document.cookie.match(/(?:^|;\s*)aurora_smoke_nonce=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+  function setCookie(v) {
+    document.cookie = 'aurora_smoke_nonce=' + encodeURIComponent(v) +
+      '; max-age=31536000; path=/; SameSite=Lax';
+  }
+  function getLS() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
+  function setLS(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
+
+  function openDB() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open('aurora_smoke', 1);
+      req.onupgradeneeded = function () {
+        if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv');
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+  function idbGet() {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve) {
+        var tx = db.transaction('kv', 'readonly');
+        var r = tx.objectStore('kv').get(KEY);
+        r.onsuccess = function () { resolve(r.result || null); };
+        r.onerror = function () { resolve(null); };
+      });
+    }).catch(function () { return null; });
+  }
+  function idbPut(v) {
+    return openDB().then(function (db) {
+      return new Promise(function (resolve) {
+        var tx = db.transaction('kv', 'readwrite');
+        tx.objectStore('kv').put(v, KEY);
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { resolve(false); };
+      });
+    }).catch(function () { return false; });
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function renderEnvInfo() {
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) {}
+    document.getElementById('f-ua').textContent = navigator.userAgent;
+    document.getElementById('f-platform').textContent = navigator.platform || '(空)';
+    document.getElementById('f-lang').textContent =
+      (navigator.language || '(空)') + ' / ' + ((navigator.languages || []).join(', ') || '(空)');
+    document.getElementById('f-tz').textContent = tz || '(空)';
+    document.getElementById('f-screen').textContent =
+      screen.width + 'x' + screen.height + ' @' + (window.devicePixelRatio || 1);
+    document.getElementById('f-hc').textContent = String(navigator.hardwareConcurrency || '?');
+    document.getElementById('f-uach').textContent =
+      (navigator.userAgentData && navigator.userAgentData.platform) || '(空,content_shell 未接 ClientHints)';
+    document.getElementById('f-time').textContent =
+      new Date().toString() + ' / offset ' + new Date().getTimezoneOffset();
+  }
+
+  function row(label, val, ok) {
+    var mark = ok === null ? '' : (ok ? ' <span class="ok">✅</span>' : ' <span class="bad">❌</span>');
+    return '<div class="row"><span>' + esc(label) + '</span><span><code>' +
+      esc(val == null ? '(无)' : val) + '</code>' + mark + '</span></div>';
+  }
+
+  async function main() {
+    renderEnvInfo();
+    var prev = { cookie: getCookie(), ls: getLS(), idb: await idbGet() };
+    var sameSession = false;
+    try { sameSession = sessionStorage.getItem(SESSION_FLAG) === '1'; } catch (e) {}
+
+    var current;
+    if (sameSession) {
+      current = prev.cookie || prev.ls || prev.idb || newNonce();
+    } else {
+      current = newNonce();
+      setCookie(current);
+      setLS(current);
+      await idbPut(current);
+      try { sessionStorage.setItem(SESSION_FLAG, '1'); } catch (e) {}
+    }
+
+    var v = document.getElementById('verdict');
+    var rows = '';
+    var advice = '';
+
+    if (sameSession) {
+      v.className = 'verdict';
+      v.innerHTML = '本次会话已写入标记 <code>' + esc(current) + '</code>';
+      advice = '请停留 <strong>30 秒以上</strong>,然后强杀内核;再从 Console 启动同一环境重新打开本页查看持久化结果。';
+    } else {
+      var hasPrev = prev.cookie || prev.ls || prev.idb;
+      if (!hasPrev) {
+        v.className = 'verdict warn';
+        v.textContent = '该环境第一次访问(或数据已被清空)';
+        advice = '已写入本次标记 <code>' + esc(current) + '</code>。请停留 30 秒以上后强杀内核,再启动同一环境重新打开本页。';
+      } else {
+        var allSame = prev.cookie === prev.ls && prev.ls === prev.idb && prev.cookie != null;
+        v.className = 'verdict ' + (allSame ? 'ok' : 'bad');
+        v.textContent = allSame
+          ? '✅ 检测到上次留下的标记,三项一致 —— 持久化通过'
+          : '检测到上次留下的标记,但三项不一致';
+        rows += row('上次 cookie', prev.cookie, prev.cookie != null);
+        rows += row('上次 localStorage', prev.ls, prev.ls != null);
+        rows += row('上次 IndexedDB', prev.idb, prev.idb != null);
+        rows += row('本次新写入(待下次验证)', current, null);
+        advice = '若三项都 ✅ 且值相同:同环境持久化通过。' +
+          '若三项都是「(无)」:说明走的是全新 Profile(比如换了环境 B),属于隔离生效。' +
+          '若仅某一项缺失:请多停留一会儿再杀,并告诉我缺哪项。';
+      }
+    }
+    document.getElementById('prevRows').innerHTML = rows;
+    document.getElementById('advice').innerHTML = advice;
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', main);
+  } else {
+    main();
+  }
+})();
+</script>
+</body>
+</html>
