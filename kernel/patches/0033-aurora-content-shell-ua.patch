@@ -1,28 +1,33 @@
 From 003300330033003300330033003300330033003300330033003300330033 Mon Sep 17 00:00:00 2001
 From: Aurora Browser Authors <aurora@users.noreply.github.com>
-Date: Tue, 22 Dec 2026 15:40:00 +0800
-Subject: [PATCH] 0033: 修 content_shell 浏览器进程 UA 串(999.0.0.0/平板带 Mobile)
+Date: Tue, 22 Dec 2026 16:35:00 +0800
+Subject: [PATCH] 0033: 修 content_shell 浏览器进程 UA(读环境清单,非命令行)
 
 0032 只改了 components/embedder_support/user_agent_utils.cc 的
 GetProductAndVersion()/GetUserAgentInternal(),但 content_shell 的浏览器进程 UA
-由 ShellContentBrowserClient::GetUserAgent() 自己拼(不调用 embedder_support 的
-GetUserAgentInternal),写死 CONTENT_SHELL_MAJOR_VERSION = 999.0.0.0 并对
-kUseMobileUserAgent 无条件追加 " Mobile"。实测 34 补丁包:
-  navigator.userAgent / User-Agent 头仍是
-  Chrome/999.0.0.0 Mobile Safari(手机)和 Chrome/999.0.0.0 Mobile(平板),
-  而 UA-CH 已是 162.0.8228.27 / Tablet / mobile=false。
-修复:在 ShellContentBrowserClient::GetUserAgent() 里:
-- 有 --fingerprint-brand-version 时用其主版本拼 Chrome/<major>.0.0.0
-  (与 0032 同规则;缺失/非法保持原 999 值);
-- --fingerprint-form-factors=tablet|desktop 时不再追加 " Mobile"。
+由 ShellContentBrowserClient::GetUserAgent() 自己拼(不调用
+embedder_support::GetUserAgentInternal),写死 CONTENT_SHELL_MAJOR_VERSION =
+999.0.0.0 并对 kUseMobileUserAgent 无条件追加 " Mobile"。34 补丁实测:
+navigator.userAgent / User-Agent 头仍是 Chrome/999.0.0.0 Mobile(手机/平板都带
+Mobile),而 UA-CH 已是 162.0.8228.27 / Tablet / mobile=false。
+
+第一版 0033(改 ShellContentBrowserClient 但仍用 ungoogled::HasFingerprintSwitch
+读 CommandLine)也不生效:35 补丁包实测 UA 仍 999 —— 因为 R2(0030)起环境开关落在
+Profile 清单文件(<envId>/aurora-env.switches)里,--user-data-dir 指过去,浏览器
+进程 CommandLine 上没有这些开关(渲染进程是 0003 追加清单到命令行所以 UA-CH 生效;
+浏览器进程的 UA-CH/UA 头则由 GetUserAgentMetadata/GetUserAgent 走环境清单)。
+最终修复:GetUserAgent() 用 content::aurora::ReadEnvSwitchesForPartition(
+browser_context()->GetPath()) 读环境清单(找不到文件时 0028 会回退命令行,兼容
+M1 直传形态),取 fingerprint-brand-version 主版本拼 Chrome/<major>.0.0.0,
+fingerprint-form-factors=tablet|desktop 时不加 " Mobile"。
 (0032 在 embedder_support 的同类改动保留,供 chrome_public_apk 路径使用。)
 
-验证:x64 35 补丁包 ReDroid:手机 UA=Chrome/162.0.0.0 Mobile Safari,平板
+验证:x64 36 补丁包 ReDroid:手机 UA=Chrome/162.0.0.0 Mobile Safari、平板
 UA=Chrome/162.0.0.0 Safari(无 Mobile),UA-CH 不变;R2 持久化/隔离回归通过。
 
 ---
 diff --git a/content/shell/browser/shell_content_browser_client.cc b/content/shell/browser/shell_content_browser_client.cc
-index 9451e2a..dd085f2 100644
+index 9451e2a..5eff7e4 100644
 --- a/content/shell/browser/shell_content_browser_client.cc
 +++ b/content/shell/browser/shell_content_browser_client.cc
 @@ -26,6 +26,7 @@
@@ -33,15 +38,15 @@ index 9451e2a..dd085f2 100644
  #include "base/strings/stringprintf.h"
  #include "base/strings/utf_string_conversions.h"
  #include "base/threading/sequence_local_storage_slot.h"
-@@ -36,6 +37,7 @@
- #include "components/custom_handlers/simple_protocol_handler_registry_factory.h"
- #include "components/embedder_support/switches.h"
- #include "components/embedder_support/user_agent_utils.h"
-+#include "components/ungoogled/ungoogled_switches.h"
- #include "components/metrics/client_info.h"
- #include "components/metrics/metrics_service.h"
- #include "components/network_hints/browser/simple_network_hints_handler_impl.h"
-@@ -741,12 +743,54 @@ std::string ShellContentBrowserClient::GetUserAgent() {
+@@ -47,6 +48,7 @@
+ #include "components/prefs/scoped_user_pref_update.h"
+ #include "components/surface_embed/common/surface_embed.mojom.h"
+ #include "components/variations/service/variations_service.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/public/browser/client_certificate_delegate.h"
+ #include "content/public/browser/digital_identity_provider.h"
+ #include "content/public/browser/login_delegate.h"
+@@ -741,12 +743,66 @@ std::string ShellContentBrowserClient::GetUserAgent() {
      return custom_ua.value();
    }
  
@@ -50,14 +55,30 @@ index 9451e2a..dd085f2 100644
 +  // Aurora(0033): content_shell 的 UA 串是在这里拼的(不走
 +  // embedder_support::GetUserAgentInternal),原来写死
 +  // CONTENT_SHELL_MAJOR_VERSION = 999.0.0.0,与 0004 换过的 UA-CH 版本
-+  // (162.0.8228.27)对不上 → 站点一比对即判定假浏览器。这里用
-+  // --fingerprint-brand-version 的主版本按 UA Reduction 拼 major.0.0.0;
-+  // 开关缺失/非法时保持原值。
++  // (162.0.8228.27)对不上 → 站点一比对即判定假浏览器。这里从**环境开关清单**
++  // 读取 --fingerprint-brand-version / --fingerprint-form-factors。
++  // 注意不能读 CommandLine(也不走 ungoogled::HasFingerprintSwitch):R2 起
++  // 环境开关落在 Profile 清单文件里(0030),浏览器进程命令行上没有它们;
++  // ReadEnvSwitchesForPartition 会按 Profile 路径找到清单,找不到时回退到
++  // 命令行(M1 直传形态),两种形态都能拿到值。
++  std::string brand_version;
++  std::string form_factors;
++  if (browser_context()) {
++    const std::vector<std::pair<std::string, std::string>> env_switches =
++        content::aurora::ReadEnvSwitchesForPartition(
++            browser_context()->GetPath());
++    for (const auto& entry : env_switches) {
++      if (entry.first == "fingerprint-brand-version") {
++        brand_version = entry.second;
++      } else if (entry.first == "fingerprint-form-factors") {
++        form_factors = entry.second;
++      }
++    }
++  }
++
 +  std::string product;
 +  bool version_overridden = false;
-+  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintBrandVersion)) {
-+    const std::string brand_version = ungoogled::GetFingerprintSwitchValue(
-+        switches::kFingerprintBrandVersion);
++  if (!brand_version.empty()) {
 +    const size_t dot = brand_version.find('.');
 +    const std::string major =
 +        dot == std::string::npos ? brand_version : brand_version.substr(0, dot);
@@ -85,13 +106,9 @@ index 9451e2a..dd085f2 100644
 +    // 的真实 Android Chrome UA 不带 " Mobile",与 0018b 的
 +    // Sec-CH-UA-Mobile:?0 / formFactors=["Tablet"] 保持一致。
 +    bool add_mobile = true;
-+    if (ungoogled::HasFingerprintSwitch(switches::kFingerprintFormFactors)) {
-+      const std::string form_factor = base::ToLowerASCII(
-+          ungoogled::GetFingerprintSwitchValue(
-+              switches::kFingerprintFormFactors));
-+      if (form_factor == "tablet" || form_factor == "desktop") {
-+        add_mobile = false;
-+      }
++    const std::string form_factor = base::ToLowerASCII(form_factors);
++    if (form_factor == "tablet" || form_factor == "desktop") {
++      add_mobile = false;
 +    }
 +    if (add_mobile) {
 +      product += " Mobile";
