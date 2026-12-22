@@ -15,6 +15,8 @@ data class FingerprintProfile(
     val schemaVersion: Int = 1,
     val envId: String,
     val name: String,
+    /** 0034: 并行环境槽位(0/1)。同槽同一时刻只能有一个环境;不同槽可同时存活。 */
+    val slot: Int = 0,
     val notes: String? = null,
     val group: String? = null,
     val tags: List<String> = emptyList(),
@@ -30,6 +32,7 @@ data class FingerprintProfile(
         put("schema_version", schemaVersion)
         put("env_id", envId)
         put("name", name)
+        put("env_slot", slot)
         notes?.let { put("notes", it) }
         group?.let { put("group", it) }
         put("tags", JSONArray(tags))
@@ -46,6 +49,7 @@ data class FingerprintProfile(
             schemaVersion = o.optInt("schema_version", 1),
             envId = o.getString("env_id"),
             name = o.getString("name"),
+            slot = o.optInt("env_slot", 0),
             notes = o.optStringOrNull("notes"),
             group = o.optStringOrNull("group"),
             tags = o.optJSONArray("tags")?.let { arr ->

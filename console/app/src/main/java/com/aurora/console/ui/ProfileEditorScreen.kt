@@ -140,6 +140,7 @@ fun ProfileEditorScreen(
                                         // 换模板只换字段,envId 不动
                                         template = kind
                                         draft = templateProfile(kind, draft.envId, draft.name)
+                                            .copy(slot = draft.slot)
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                             ) {
@@ -160,6 +161,14 @@ fun ProfileEditorScreen(
                         value = draft.name,
                         onValueChange = { draft = draft.copy(name = it) },
                         error = errors["name"],
+                    )
+                    // 0034: 并行槽位 —— 不同槽可同时运行(各占一个内核进程/任务卡片),
+                    // 同槽同一时刻只能有一个环境(启动新环境会替换槽内旧环境)。
+                    ChipRow(
+                        label = "并行槽位(支持 2 个环境同时运行)",
+                        options = listOf("0" to "槽 0", "1" to "槽 1"),
+                        selected = draft.slot.toString(),
+                        onSelect = { draft = draft.copy(slot = it.toIntOrNull() ?: 0) },
                     )
                     ChipRow(
                         label = "类别",

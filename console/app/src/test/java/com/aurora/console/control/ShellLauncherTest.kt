@@ -1,6 +1,7 @@
 package com.aurora.console.control
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
@@ -55,5 +56,24 @@ class ShellLauncherTest {
     @Test
     fun emptyContentYieldsEmptyArray() {
         assertArrayEquals(arrayOf<String>(), ShellLauncher.switchesToArgs(""))
+    }
+
+    @Test
+    fun envSlotActivityClassMatchesKernelManifest() {
+        assertEquals(
+            "org.chromium.content_shell_apk.AuroraEnv0Activity",
+            ShellLauncher.envActivityClass(0),
+        )
+        assertEquals(
+            "org.chromium.content_shell_apk.AuroraEnv1Activity",
+            ShellLauncher.envActivityClass(1),
+        )
+        // 越界槽位归一化到 0..MAX_SLOTS-1
+        assertEquals(0, ShellLauncher.clampSlot(-3))
+        assertEquals(1, ShellLauncher.clampSlot(9))
+        assertEquals(
+            "org.chromium.content_shell_apk.AuroraEnv1Activity",
+            ShellLauncher.envActivityClass(7),
+        )
     }
 }

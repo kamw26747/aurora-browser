@@ -1,0 +1,392 @@
+From 003400340034003400340034003400340034003400340034003400340034 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0800
+Subject: [PATCH] 0034: 并行环境槽(独立进程 Activity 子类 + 独立任务 + 停止动作)
+
+R3 第 1 步:让两个环境可以同时存活、互不可见。
+
+现状与限制(读上游代码确认):
+  - content_shell 只有一个 ContentShellActivity(singleTask、无 taskAffinity),
+    整个 APK 只有一条浏览器进程,CommandLine/Profile 一进程只能初始化一次;
+  - 内容子进程服务是 `org.chromium.content.app.SandboxedProcessService`
+    (isolatedProcess + bindIsolatedService(instanceName)),同一服务组件可被多次
+    绑定并各自得到独立实例(Chrome 单浏览器多 renderer 即如此),所以多浏览器进程
+    共享 renderer/GPU 服务槽在机制上可行,不需要给每个环境单独声明服务类;
+    固定槽的 PrivilegedProcessService0..4 是共享的,若实测有 utility 进程冲突再按其
+    编号分区(暂不动,先以实测为准);
+  - ContentShellApplication 用"进程名是否含冒号"判断浏览器进程,`:envN` 会被误判
+    成子进程(LibraryLoader 变 PROCESS_CHILD、不设 PathUtils 前缀、不初始化
+    ApplicationStatus/NetworkChangeNotifier),必须在 0034 一并修正。
+
+改动:
+1) AndroidManifest.xml.jinja2:新增 AuroraEnv0Activity / AuroraEnv1Activity,
+   分别 android:process=":env0"/":env1"、taskAffinity="<pkg>.env0"/".env1"、
+   launchMode=singleTask、exported=true(显式组件启动,故不声明 intent-filter,
+   不会出现在系统链接/浏览器选择器里)。
+2) 新增 AuroraEnv0Activity.java / AuroraEnv1Activity.java:空子类,只覆写
+   getAuroraEnvSlot() 返回 0/1。
+3) ContentShellActivity.java:
+   - 新增 protected int getAuroraEnvSlot()(基类返回 -1,老入口行为不变);
+   - 新增 AURORA_ACTION_STOP("org.aurora.action.STOP_ENV"):Console"停止环境"用
+     显式组件启动 + 该 action,Activity 在 onCreate/onNewIntent 立即结束本槽进程
+     (finishAndRemoveTask + killProcess)—— 换环境必须换进程;
+   - onNewIntent 收到不同 envId 时不再只 finish,而是结束整个进程(否则同进程重启
+     会沿用旧 CommandLine/旧环境),Toast 保持不变;
+   - 日志补 slot。
+4) ContentShellApplication.java:isAuroraEnvProcess() 把 `:envN`(纯数字后缀)也算
+   浏览器进程,attachBaseContext/onCreate 两处判断统一走 isBrowserProcess()。
+
+Console 侧(R3 同批):环境增加 slot 字段(0/1)、按 slot 选 AuroraEnv*Activity 组件、
+启动前对"槽内是别的环境"先发 STOP_ENV 再启动、新增"停止环境"按钮;能力探测
+(组件存在)决定是否走多槽,旧内核回退 ContentShellActivity。
+
+验证(待 x64 构建):ReDroid 上 A(槽 0)/B(槽 1)同时打开同一测试站,分别写
+cookie/localStorage,互不可见;ps 可见两个 `:envN` 浏览器进程与各自 renderer;
+R2 持久化/隔离回归仍 PASS。
+diff --git a/content/shell/android/shell_apk/AndroidManifest.xml.jinja2 b/content/shell/android/shell_apk/AndroidManifest.xml.jinja2
+index 4671c2f..47f807a 100644
+--- a/content/shell/android/shell_apk/AndroidManifest.xml.jinja2
++++ b/content/shell/android/shell_apk/AndroidManifest.xml.jinja2
+@@ -50,6 +50,29 @@ found in the LICENSE file.
+                 <data android:scheme="https" />
+             </intent-filter>
+         </activity>
++        <!-- Aurora(0034): 并行环境槽 —— 每个槽一个独立浏览器进程与独立任务卡片。
++             由 Aurora Console 显式组件启动(故不声明 intent-filter,避免出现在链接/浏览器
++             选择器里);activity 逻辑全部继承自 ContentShellActivity。 -->
++        <activity android:name="org.chromium.content_shell_apk.AuroraEnv0Activity"
++                  android:process=":env0"
++                  android:taskAffinity="{{ manifest_package }}.env0"
++                  android:launchMode="singleTask"
++                  android:theme="@android:style/Theme.Holo.Light.NoActionBar"
++                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize"
++                  android:windowSoftInputMode="adjustResize"
++                  android:hardwareAccelerated="true"
++                  android:exported="true">
++        </activity>
++        <activity android:name="org.chromium.content_shell_apk.AuroraEnv1Activity"
++                  android:process=":env1"
++                  android:taskAffinity="{{ manifest_package }}.env1"
++                  android:launchMode="singleTask"
++                  android:theme="@android:style/Theme.Holo.Light.NoActionBar"
++                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize"
++                  android:windowSoftInputMode="adjustResize"
++                  android:hardwareAccelerated="true"
++                  android:exported="true">
++        </activity>
+         <!-- The following service entries exist in order to allow us to
+              start more than one sandboxed process. -->
+ 
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv0Activity.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv0Activity.java
+new file mode 100644
+index 0000000..7c27cc5
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv0Activity.java
+@@ -0,0 +1,17 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++/**
++ * Aurora(0034): 并行环境槽 0 的入口 Activity。
++ *
++ * <p>manifest 中声明为独立进程 `:env0`、独立任务 {@code taskAffinity}，由 Console 显式组件
++ * 启动(不接受外部 intent-filter)。全部逻辑继承自 {@link ContentShellActivity}，只暴露槽位。
++ */
++public class AuroraEnv0Activity extends ContentShellActivity {
++    @Override
++    protected int getAuroraEnvSlot() {
++        return 0;
++    }
++}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1Activity.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1Activity.java
+new file mode 100644
+index 0000000..9b3c9da
+--- /dev/null
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/AuroraEnv1Activity.java
+@@ -0,0 +1,15 @@
++// Copyright 2026 Aurora Browser Authors
++// Use of this source code is governed by a GPL-3.0-or-later license.
++
++package org.chromium.content_shell_apk;
++
++/**
++ * Aurora(0034): 并行环境槽 1 的入口 Activity(独立进程 `:env1`、独立任务，见
++ * {@link AuroraEnv0Activity})。
++ */
++public class AuroraEnv1Activity extends ContentShellActivity {
++    @Override
++    protected int getAuroraEnvSlot() {
++        return 1;
++    }
++}
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellActivity.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellActivity.java
+index 9969234..cefa062 100644
+--- a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellActivity.java
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellActivity.java
+@@ -27,6 +27,11 @@ import org.chromium.content_shell.ShellManager;
+ import org.chromium.ui.base.ActivityWindowAndroid;
+ import org.chromium.ui.base.IntentRequestTracker;
+ 
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++
+ /** Activity for managing the Content Shell. */
+ public class ContentShellActivity extends Activity {
+ 
+@@ -35,6 +40,23 @@ public class ContentShellActivity extends Activity {
+     private static final String ACTIVE_SHELL_URL_KEY = "activeUrl";
+     public static final String COMMAND_LINE_ARGS_KEY = "commandLineArgs";
+ 
++    // Aurora(0030): 环境启动契约(见 docs/07 R2 与 Console 的 ShellLauncher):
++    // extra `aurora.envId` + `aurora.envSwitches`(String[]) 启动时,把开关清单写到
++    // <filesDir>/AuroraEnvs/<envId>/aurora-env.switches 并把 --user-data-dir 指到
++    // <envId>/profile,让每个环境拥有独立、持久化的 Profile。
++    private static final String AURORA_ENV_ID_KEY = "aurora.envId";
++    private static final String AURORA_ENV_SWITCHES_KEY = "aurora.envSwitches";
++    private static final String AURORA_ENVS_DIR = "AuroraEnvs";
++    private static final String AURORA_SWITCHES_FILE = "aurora-env.switches";
++    private static final String AURORA_PROFILE_DIR = "profile";
++    private static final String USER_DATA_DIR_SWITCH = "user-data-dir";
++
++    // Aurora(0034): 并行环境槽。manifest 里 AuroraEnv0Activity/AuroraEnv1Activity 分别在
++    // `:env0`/`:env1` 独立进程、独立 taskAffinity 中运行(每槽一个可并存的浏览器进程,
++    // 各自 CommandLine/Profile/清单互不影响)。Console 用"停止环境"动作(显式组件启动 +
++    // 此 action)结束某个槽的进程,以便该槽换成别的环境 —— 换环境必须换进程。
++    public static final String AURORA_ACTION_STOP = "org.aurora.action.STOP_ENV";
++
+     // Native switch - shell_switches::kRunWebTests
+     private static final String RUN_WEB_TESTS_SWITCH = "run-web-tests";
+ 
+@@ -43,11 +65,20 @@ public class ContentShellActivity extends Activity {
+     private Intent mLastSentIntent;
+     private String mStartupUrl;
+     private IntentRequestTracker mIntentRequestTracker;
++    private String mAuroraEnvId;
++    private int mAuroraEnvSlot = -1;
+ 
+     @Override
+     protected void onCreate(final Bundle savedInstanceState) {
+         super.onCreate(savedInstanceState);
+ 
++        // Aurora(0034): Console 的"停止环境"动作 —— 结束本槽进程(见 AURORA_ACTION_STOP)。
++        if (isAuroraStopIntent(getIntent())) {
++            stopAuroraEnvProcess();
++            return;
++        }
++        mAuroraEnvSlot = getAuroraEnvSlot();
++
+         // Initializing the command line must occur before loading the library.
+         if (!CommandLine.isInitialized()) {
+             ((ContentShellApplication) getApplication()).initCommandLine();
+@@ -55,6 +86,10 @@ public class ContentShellActivity extends Activity {
+             if (commandLineParams != null) {
+                 CommandLine.getInstance().appendSwitchesAndArguments(commandLineParams);
+             }
++            // Aurora(0030): 环境启动(extra aurora.envId/aurora.envSwitches)。在
++            // commandLineArgs 之后追加,使 --user-data-dir 以环境目录为最终值;
++            // 旧内核/回归脚本只传 commandLineArgs 时这里 no-op,行为不变。
++            applyAuroraEnvFromIntent(getIntent());
+         }
+ 
+         DeviceUtils.updateDeviceSpecificUserAgentSwitch(this);
+@@ -156,6 +191,21 @@ public class ContentShellActivity extends Activity {
+ 
+     @Override
+     protected void onNewIntent(Intent intent) {
++        // Aurora(0034): Console 的"停止环境"动作(槽内已有进程时走这里)。
++        if (isAuroraStopIntent(intent)) {
++            stopAuroraEnvProcess();
++            return;
++        }
++        // Aurora(0030/0034): CommandLine 一个进程只初始化一次,已按某个环境启动的进程不能
++        // 换环境。同槽换环境时 Console 先发 AURORA_ACTION_STOP 结束旧进程再启动;若仍收到
++        // 不同 envId(例如外部直接启动),必须把整个进程结束掉 —— 只 finish Activity 时进程
++        // 还活着,下次启动会沿用旧的 CommandLine(旧环境)。
++        String newEnvId = intent != null ? intent.getStringExtra(AURORA_ENV_ID_KEY) : null;
++        if (!TextUtils.isEmpty(newEnvId) && !newEnvId.equals(mAuroraEnvId)) {
++            Toast.makeText(this, "环境已切换,请重新从 Aurora Console 启动", Toast.LENGTH_LONG).show();
++            stopAuroraEnvProcess();
++            return;
++        }
+         if (getCommandLineParamsFromIntent(intent) != null) {
+             Log.i(TAG, "Ignoring command line params: can only be set when creating the activity.");
+         }
+@@ -224,6 +274,124 @@ public class ContentShellActivity extends Activity {
+         return intent != null ? intent.getStringArrayExtra(COMMAND_LINE_ARGS_KEY) : null;
+     }
+ 
++    /**
++     * Aurora(0030): 处理环境启动 Intent(extra `aurora.envId` + `aurora.envSwitches`)。
++     *
++     * 与 M1 的 `commandLineArgs` 直传不同,这里把环境开关清单写到内核自己的
++     * `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches`,并把 `--user-data-dir`
++     * 指向 `<envId>/profile` —— 让 0003/0004b 按 Profile 目录树读清单,同时每个
++     * 环境拥有独立持久化的 Profile(Cookie/LocalStorage/IndexedDB 隔离)。
++     *
++     * @return true 表示已按 Aurora 环境启动(清单写入 + user-data-dir 已追加)。
++     */
++    private boolean applyAuroraEnvFromIntent(@Nullable Intent intent) {
++        if (intent == null) return false;
++        String envId = intent.getStringExtra(AURORA_ENV_ID_KEY);
++        String[] switches = intent.getStringArrayExtra(AURORA_ENV_SWITCHES_KEY);
++        if (TextUtils.isEmpty(envId) || switches == null || switches.length == 0) return false;
++        if (!isValidEnvId(envId)) {
++            Log.e(TAG, "Aurora: invalid envId, ignoring env launch: " + envId);
++            return false;
++        }
++        File envDir = new File(new File(getFilesDir(), AURORA_ENVS_DIR), envId);
++        File profileDir = new File(envDir, AURORA_PROFILE_DIR);
++        if (!profileDir.isDirectory() && !profileDir.mkdirs()) {
++            Log.e(TAG, "Aurora: failed to create profile dir: " + profileDir);
++            return false;
++        }
++        File switchesFile = new File(envDir, AURORA_SWITCHES_FILE);
++        if (!writeEnvSwitches(switchesFile, switches)) {
++            Log.e(TAG, "Aurora: failed to write env switches: " + switchesFile);
++            return false;
++        }
++        CommandLine.getInstance()
++                .appendSwitchWithValue(USER_DATA_DIR_SWITCH, profileDir.getAbsolutePath());
++        mAuroraEnvId = envId;
++        Log.i(
++                TAG,
++                "Aurora: env="
++                        + envId
++                        + " slot="
++                        + getAuroraEnvSlot()
++                        + " switches="
++                        + switches.length
++                        + " profile="
++                        + profileDir);
++        return true;
++    }
++
++    /**
++     * Aurora(0034): 本 Activity 所属的并行环境槽位(0/1,由 manifest 的子类 Activity 声明各自
++     * 的独立进程与 taskAffinity)。基类 ContentShellActivity 返回 -1: 传统单环境入口,保持
++     * M1.5 的行为不变。
++     */
++    protected int getAuroraEnvSlot() {
++        return -1;
++    }
++
++    /** Aurora(0034): 是否为 Console 的"停止环境"动作(见 {@link #AURORA_ACTION_STOP})。 */
++    private static boolean isAuroraStopIntent(@Nullable Intent intent) {
++        return intent != null && AURORA_ACTION_STOP.equals(intent.getAction());
++    }
++
++    /**
++     * Aurora(0034): 结束本槽进程。CommandLine 一个进程只能初始化一次,只 finish Activity 时
++     * 进程仍是旧环境的,下一次启动会沿用旧环境参数;所以这里 finish 任务后直接退出进程,
++     * 让 Console 紧接着的启动落到全新进程上。
++     */
++    private void stopAuroraEnvProcess() {
++        Log.i(TAG, "Aurora: stop env slot=" + getAuroraEnvSlot() + " env=" + mAuroraEnvId);
++        finishAndRemoveTask();
++        android.os.Process.killProcess(android.os.Process.myPid());
++    }
++
++    /** envId 只允许字母数字与 `.`/`-`/`_`(Console 生成 `env_<26 位>`),拒绝路径分隔符。 */
++    private static boolean isValidEnvId(String envId) {
++        if (envId.isEmpty() || envId.length() > 64) return false;
++        if (envId.equals(".") || envId.equals("..")) return false;
++        for (int i = 0; i < envId.length(); i++) {
++            char c = envId.charAt(i);
++            boolean ok =
++                    (c >= 'a' && c <= 'z')
++                            || (c >= 'A' && c <= 'Z')
++                            || (c >= '0' && c <= '9')
++                            || c == '_'
++                            || c == '-'
++                            || c == '.';
++            if (!ok) return false;
++        }
++        return true;
++    }
++
++    /** 原子写清单(先 .tmp 再 rename):内核按 (路径, mtime) 缓存解析结果。 */
++    private static boolean writeEnvSwitches(File target, String[] switches) {
++        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
++        StringBuilder sb = new StringBuilder();
++        sb.append("# Aurora env switches - written by ContentShellActivity\n");
++        for (String raw : switches) {
++            if (raw == null) continue;
++            String line = raw.trim();
++            if (line.isEmpty() || line.charAt(0) == '#') continue;
++            sb.append(line).append('\n');
++        }
++        try (FileOutputStream out = new FileOutputStream(tmp)) {
++            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
++            out.getFD().sync();
++        } catch (IOException e) {
++            Log.e(TAG, "Aurora: write failed: " + tmp, e);
++            tmp.delete();
++            return false;
++        }
++        if (!tmp.renameTo(target)) {
++            target.delete();
++            if (!tmp.renameTo(target)) {
++                tmp.delete();
++                return false;
++            }
++        }
++        return true;
++    }
++
+     /**
+      * @return The {@link ShellManager} configured for the activity or null if it has not been
+      *     created yet.
+diff --git a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellApplication.java b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellApplication.java
+index c3d565b..be82f57 100644
+--- a/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellApplication.java
++++ b/content/shell/android/shell_apk/src/org/chromium/content_shell_apk/ContentShellApplication.java
+@@ -23,10 +23,35 @@ public class ContentShellApplication extends Application {
+     public static final String COMMAND_LINE_FILE = "/data/local/tmp/content-shell-command-line";
+     private static final String PRIVATE_DATA_DIRECTORY_SUFFIX = "content_shell";
+ 
++    /**
++     * Aurora(0034): 并行环境槽进程(`<pkg>:env0` / `<pkg>:env1`)也是浏览器进程。
++     *
++     * <p>上游用"进程名是否含冒号"区分浏览器进程与子进程,而槽进程的进程名带 `:envN`,会被
++     * 误判成子进程 —— 那样 LibraryLoader 会被设成 PROCESS_CHILD、PathUtils 前缀不设、
++     * ApplicationStatus 与 NetworkChangeNotifier 都不初始化,Activity 无法正常工作。真正
++     * 的子进程名是 `:sandboxed_processN` / `:privileged_processN` 等,不会匹配。
++     */
++    private static boolean isAuroraEnvProcess(String processName) {
++        int colon = processName.lastIndexOf(':');
++        if (colon < 0) return false;
++        String suffix = processName.substring(colon + 1);
++        if (!suffix.startsWith("env") || suffix.length() <= 3) return false;
++        for (int i = 3; i < suffix.length(); i++) {
++            char c = suffix.charAt(i);
++            if (c < '0' || c > '9') return false;
++        }
++        return true;
++    }
++
++    private static boolean isBrowserProcess() {
++        String processName = ContextUtils.getProcessName();
++        return !processName.contains(":") || isAuroraEnvProcess(processName);
++    }
++
+     @Override
+     protected void attachBaseContext(Context base) {
+         super.attachBaseContext(base);
+-        boolean isBrowserProcess = !ContextUtils.getProcessName().contains(":");
++        boolean isBrowserProcess = isBrowserProcess();
+         ContextUtils.initApplicationContext(this);
+         LibraryLoader.getInstance()
+                 .setLibraryProcessType(
+@@ -42,7 +67,7 @@ public class ContentShellApplication extends Application {
+     @Override
+     public void onCreate() {
+         super.onCreate();
+-        if (!ContextUtils.getProcessName().contains(":")) {
++        if (isBrowserProcess()) {
+             NetworkChangeNotifier.init();
+             NetworkChangeNotifier.setAutoDetectConnectivityState(true);
+         }

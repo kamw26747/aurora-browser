@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -63,6 +64,7 @@ fun ProfileDetailScreen(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onLaunch: () -> Unit,
+    onStop: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -149,14 +151,25 @@ fun ProfileDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = onLaunch,
-                                enabled = issues.isEmpty() && canLaunch,
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("启动环境")
+                                Button(
+                                    onClick = onLaunch,
+                                    enabled = issues.isEmpty() && canLaunch,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("启动环境")
+                                }
+                                OutlinedButton(
+                                    onClick = onStop,
+                                    enabled = canLaunch,
+                                ) {
+                                    Text("停止")
+                                }
                             }
                             if (issues.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
@@ -191,6 +204,7 @@ fun ProfileDetailScreen(
                         InfoRow("语言", persona.languages.joinToString(", "))
                         InfoRow("Accept-Language", persona.acceptLanguage, mono = true)
                         InfoRow("locale", "${persona.localeDefault} · ${persona.hourCycle}")
+                        InfoRow("并行槽位", "槽 ${profile.slot}(共 2 个槽可同时运行)")
                     }
                 }
 

@@ -39,6 +39,23 @@ class ControlClient(
     /** 内核包(content_shell_apk,M1 形态)是否已安装。 */
     fun isShellInstalled(): Boolean = shell.isInstalled()
 
+    /** 0034:内核是否支持并行环境槽(装了 0034+ 内核包才有 AuroraEnv*Activity)。 */
+    fun supportsParallelSlots(): Boolean = shell.isInstalled() && shell.supportsEnvSlots()
+
+    /** 0034:停止某个环境(按 profile.slot 只结束该槽,另一个槽继续存活)。 */
+    fun stop(profile: FingerprintProfile): Boolean {
+        if (!isShellInstalled()) return false
+        if (!supportsParallelSlots()) {
+            Toast.makeText(
+                context,
+                "当前内核包不支持单独停止环境,请升级 Aurora Core 内核",
+                Toast.LENGTH_SHORT,
+            ).show()
+            return false
+        }
+        return shell.stopSlot(profile.slot)
+    }
+
     /** Core 契约或 M1 启动桥至少有一条可用。 */
     fun canLaunch(): Boolean = isCoreInstalled() || shell.isInstalled()
 

@@ -59,10 +59,29 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
         if (control.launch(profile)) toast("已交给内核启动:${profile.name}")
     }
 
+    fun stop(profile: FingerprintProfile) {
+        if (control.stop(profile)) toast("已停止环境:${profile.name}")
+    }
+
     fun launchAll(targets: List<FingerprintProfile>) {
         if (targets.isEmpty()) return
         if (!control.isCoreInstalled()) {
-            toast("批量启动需要 Aurora Core(当前仅单环境启动桥可用)")
+            // 0034: 内核带并行槽时,两个环境可各占一个槽同时运行
+            if (!control.supportsParallelSlots()) {
+                toast("批量启动需要 Aurora Core 或多槽内核(当前仅单环境启动桥可用)")
+                return
+            }
+            val picked = targets.take(2)
+            val slots = picked.map { it.slot.coerceIn(0, 1) }
+            if (slots.size != slots.toSet().size) {
+                toast("并行槽位冲突:同时启动的两个环境需要分别放在槽 0 和槽 1")
+                return
+            }
+            picked.forEach { control.launch(it) }
+            toast("已请求启动 ${picked.size} 个环境(各占一个并行槽)")
+            if (targets.size > picked.size) {
+                toast("并行槽只有 2 个,另外 ${targets.size - picked.size} 个环境未启动")
+            }
             return
         }
         targets.forEach { control.launch(it) }
@@ -140,6 +159,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                         onDuplicate = { duplicate(profile) },
                         onDelete = { delete(listOf(profile.envId)); pop() },
                         onLaunch = { launch(profile) },
+                        onStop = { stop(profile) },
                     )
                 }
             }
