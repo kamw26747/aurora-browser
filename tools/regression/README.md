@@ -272,3 +272,16 @@ Console 0.3.0 起,点「启动环境」会把内核窗口指向 Console 进程�
 内核里的页面采集 UA / UA-CH / 语言 / 时区 / 屏幕 / GPU 并回报 Console,详情页状态从
 「启动中…」变为「已启动 · 自检通过」并列出实际读数。设置页可关闭「启动时打开指纹自检页」。
 自检页与回报只在本机回环,不访问外网;不需要 adb/root。
+
+**Console 0.3.1 / 内核 0035 起(双槽并行必装,缺一不可)**
+- 两个槽并行启动前,确认内核是 **38 补丁及以后**(含 0035)。旧内核双槽并行时槽 1 约 30s 后
+  `FATAL browser_gpu_channel_host_factory.cc:51 Timed out waiting for GPU channel`,表现为
+  槽 1 白屏/黑屏、不回报、Console 一直「启动中…」或记录为空。0035 后 `ps -A | grep content_shell`
+  应同时看到 `:privileged_process0`(槽 0)与 `:env1_privileged_process0`(槽 1)。
+- 同槽切换环境(例如槽 0 已有环境 A,又把环境 B 指到槽 0)由 Console 0.3.1 负责:先发 `STOP_ENV`,
+  400ms 后启动并在 1600ms 再补发一次(第一次可能撞上 STOP 拉起的过渡进程);若第一次已成功,
+  第二次只会 `onNewIntent` 重载同页,不会重启。看到「已启动 · 自检通过」即成功。
+- 自检页 `http://127.0.0.1:<port>/selftest` 是回环地址,Chromium 对 `127.0.0.1/8`/`localhost`/
+  `[::1]` 隐式绕过代理:环境配直连还是代理都能打开自检页;配了失效代理只影响外站,不影响自检。
+- 若 Console 长时间在后台被系统回收:0.3.1 用前台服务 `SelfTestService` 保活(通知栏常驻
+  「Aurora Console 自检服务」),端口写入 `selftest_port` 复用;杀进程后重开 Console 端口不变。
