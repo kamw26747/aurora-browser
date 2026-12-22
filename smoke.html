@@ -55,11 +55,20 @@
   <div class="row"><span>UA</span><span><code id="f-ua">…</code></span></div>
   <div class="row"><span>platform</span><span><code id="f-platform">…</code></span></div>
   <div class="row"><span>language / languages</span><span><code id="f-lang">…</code></span></div>
+  <div class="row"><span>Intl 默认 locale</span><span><code id="f-locale">…</code></span></div>
   <div class="row"><span>时区</span><span><code id="f-tz">…</code></span></div>
   <div class="row"><span>屏幕 / DPR</span><span><code id="f-screen">…</code></span></div>
   <div class="row"><span>hardwareConcurrency</span><span><code id="f-hc">…</code></span></div>
+  <div class="row"><span>UA-CH model</span><span><code id="f-model">…</code></span></div>
+  <div class="row"><span>UA-CH platformVersion</span><span><code id="f-pv">…</code></span></div>
+  <div class="row"><span>UA-CH 版本 / 形态</span><span><code id="f-ver">…</code></span></div>
   <div class="row"><span>UA-CH platform</span><span><code id="f-uach">…</code></span></div>
   <div class="row"><span>当前时间</span><span><code id="f-time">…</code></span></div>
+  <div class="advice" style="margin-top:10px">
+    <strong>UA 串里的 <code>Android 10; K</code> 是 Chromium 的 UA 冻结值</strong>(新版 Chrome 在 Android 上统一发
+    <code>Linux; Android 10; K</code>,不代表环境系统版本);真实的系统版本与机型看
+    <code>UA-CH model</code> / <code>UA-CH platformVersion</code> 两行。平板形态的 UA 不带 <code>Mobile</code> 后缀。
+  </div>
 </div>
 
 <div class="card">
@@ -127,19 +136,39 @@
     });
   }
 
-  function renderEnvInfo() {
-    var tz = '';
+  async function renderEnvInfo() {
+    var tz = '', loc = '';
     try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) {}
+    try { loc = Intl.DateTimeFormat().resolvedOptions().locale; } catch (e) {}
     document.getElementById('f-ua').textContent = navigator.userAgent;
     document.getElementById('f-platform').textContent = navigator.platform || '(空)';
     document.getElementById('f-lang').textContent =
       (navigator.language || '(空)') + ' / ' + ((navigator.languages || []).join(', ') || '(空)');
+    document.getElementById('f-locale').textContent = loc || '(空)';
     document.getElementById('f-tz').textContent = tz || '(空)';
     document.getElementById('f-screen').textContent =
       screen.width + 'x' + screen.height + ' @' + (window.devicePixelRatio || 1);
     document.getElementById('f-hc').textContent = String(navigator.hardwareConcurrency || '?');
     document.getElementById('f-uach').textContent =
       (navigator.userAgentData && navigator.userAgentData.platform) || '(空,content_shell 未接 ClientHints)';
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      try {
+        var hi = await navigator.userAgentData.getHighEntropyValues(
+          ['model', 'platformVersion', 'uaFullVersion', 'fullVersionList', 'formFactors', 'mobile']);
+        document.getElementById('f-model').textContent = hi.model || '(空)';
+        document.getElementById('f-pv').textContent = hi.platformVersion || '(空)';
+        var brands = (hi.fullVersionList || []).map(function (b) {
+          return b.brand + ' ' + b.version;
+        }).join(' / ');
+        document.getElementById('f-ver').textContent =
+          (hi.uaFullVersion || '?') + ' · ' + brands +
+          ' · ' + ((hi.formFactors || []).join(',') || '?') + ' · mobile=' + hi.mobile;
+      } catch (e) {
+        document.getElementById('f-model').textContent = '(读取失败: ' + e + ')';
+      }
+    } else {
+      document.getElementById('f-model').textContent = '(无 UA-CH)';
+    }
     document.getElementById('f-time').textContent =
       new Date().toString() + ' / offset ' + new Date().getTimezoneOffset();
   }
@@ -151,7 +180,7 @@
   }
 
   async function main() {
-    renderEnvInfo();
+    await renderEnvInfo();
     var prev = { cookie: getCookie(), ls: getLS(), idb: await idbGet() };
     var sameSession = false;
     try { sameSession = sessionStorage.getItem(SESSION_FLAG) === '1'; } catch (e) {}

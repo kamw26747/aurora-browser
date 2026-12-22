@@ -1,0 +1,106 @@
+From 003200320032003200320032003200320032003200320032003200320032 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:10:00 +0800
+Subject: [PATCH] 0032: UA 串对齐 UA-CH(Chrome/162.0.0.0 而非 content_shell 的
+ 999.0.0.0)+ 平板/桌面形态去掉 Mobile 后缀
+
+真机冒烟截图暴露的两处 UA 自相矛盾:
+1. navigator.userAgent / User-Agent 请求头是 content_shell 的非正式版本号
+   Chrome/999.0.0.0,而 Sec-CH-UA / fullVersionList / uaFullVersion 已经是
+   0004 换过的 162.0.8228.27(Chrome/162) —— 站点拿 UA 串主版本和 UA-CH
+   一比对就能判定"非真实浏览器"。修复:GetProductAndVersion() 在
+   --fingerprint-brand-version 存在时用其主版本拼 major.0.0.0(UA Reduction
+   规范格式;162.0.8228.27 -> Chrome/162.0.0.0),经
+   ungoogled::HasFingerprintSwitch 读取,浏览器进程按 Profile 范围同样生效。
+2. 平板环境(SM-X110,0018b --fingerprint-form-factors=tablet)的 UA-CH 是
+   Sec-CH-UA-Mobile:?0 / formFactors=["Tablet"],但 UA 串还带 " Mobile"
+   (GetUserAgentInternal 只看 kUseMobileUserAgent)。真实 Android 平板
+   Chrome 的 UA 没有 Mobile 后缀。修复:form-factors 为 tablet/desktop 时
+   不追加 " Mobile"。
+
+另外 Console 侧(language 没下发):EnvSwitches 从未输出
+--fingerprint-language,环境里语言/navigator.languages/Intl 默认 locale/
+Accept-Language 一直跟着宿主系统(en-SG 的模板页面里是 en-US)。Console
+本次同步补上 --fingerprint-language=<languages 逗号列表>(首项即
+navigator.language / ICU 默认 locale),见 console 提交。
+
+验证:x64/arm64 34 补丁包构建;ReDroid 上 A(Pixel 8 Pro/Android 15/en-SG)
+与 B(SM-X110/Android 14/ja-JP/tablet)复测 UA=Chrome/162.0.0.0、A 带
+Mobile / B 不带、UA-CH model+platformVersion 与 Console 一致、language 随
+环境;R2 持久化/隔离回归通过。
+
+---
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 1efb396..8ec40a5 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -455,8 +455,23 @@ std::string GetUserAgentInternal() {
+   // Aurora: 上游 002 移除了 --headless 时给 product 加 "Headless" 前缀的逻辑,
+   // 避免无头模式在 UA 里自报身份。
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kUseMobileUserAgent) &&
+-      !IsDesktopPlatformOverride()) {
++  bool add_mobile =
++      base::CommandLine::ForCurrentProcess()->HasSwitch(kUseMobileUserAgent) &&
++      !IsDesktopPlatformOverride();
++  // Aurora(0032): 平板/桌面形态的 UA 串不带 " Mobile"(真实 Android 平板
++  // Chrome 的 UA 是 ... Chrome/x.0.0.0 Safari/537.36),与 0018b 的
++  // Sec-CH-UA-Mobile:?0 / formFactors=[Tablet] 保持一致;不然 UA 说手机、
++  // UA-CH 说平板,一眼假。
++  if (add_mobile &&
++      ungoogled::HasFingerprintSwitch(switches::kFingerprintFormFactors)) {
++    const std::string form_factor = base::ToLowerASCII(
++        ungoogled::GetFingerprintSwitchValue(
++            switches::kFingerprintFormFactors));
++    if (form_factor == "tablet" || form_factor == "desktop") {
++      add_mobile = false;
++    }
++  }
++  if (add_mobile) {
+     product += " Mobile";
+   }
+ #endif
+@@ -473,10 +488,39 @@ std::string GetUserAgentInternal() {
+ }  // namespace
+ 
+ std::string GetProductAndVersion() {
+-  return base::FeatureList::IsEnabled(
+-             blink::features::kReduceUserAgentMinorVersion)
+-             ? version_info::GetProductNameAndVersionForReducedUserAgent()
+-             : version_info::GetProductNameAndVersionForUserAgent();
++  std::string product =
++      base::FeatureList::IsEnabled(
++          blink::features::kReduceUserAgentMinorVersion)
++          ? version_info::GetProductNameAndVersionForReducedUserAgent()
++          : version_info::GetProductNameAndVersionForUserAgent();
++  // Aurora(0032): content_shell 构建用的是 Chromium 的"非正式版本号"
++  // (999.0.0.0),而 UA-CH(Sec-CH-UA / fullVersionList / uaFullVersion)已经
++  // 由 0004 换成 --fingerprint-brand-version 池里的真实版本;两边对不上
++  // (navigator.userAgent=Chrome/999.0.0.0 而 getHighEntropyValues() 说
++  // 162.0.8228.27)是极强的自动化特征。这里把 UA 串里的主版本同步成同一
++  // 开关的主版本,按 UA Reduction 规范只保留 major.0.0.0。拿不到合法主
++  // 版本时保持原值(不改坏 UA)。
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintBrandVersion)) {
++    const std::string brand_version = ungoogled::GetFingerprintSwitchValue(
++        switches::kFingerprintBrandVersion);
++    const size_t dot = brand_version.find('.');
++    const std::string major =
++        dot == std::string::npos ? brand_version : brand_version.substr(0, dot);
++    bool valid_major = !major.empty() && major.size() <= 4;
++    for (char c : major) {
++      if (c < '0' || c > '9') {
++        valid_major = false;
++        break;
++      }
++    }
++    if (valid_major) {
++      const size_t slash = product.find('/');
++      const std::string name =
++          slash == std::string::npos ? product : product.substr(0, slash);
++      product = name + "/" + major + ".0.0.0";
++    }
++  }
++  return product;
+ }
+ 
+ std::optional<std::string> GetUserAgentFromCommandLine() {

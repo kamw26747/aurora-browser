@@ -43,6 +43,8 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-device-scale-factor=3" in lines)
         assertTrue("--fingerprint-hardware-concurrency=9" in lines)
         assertTrue("--timezone=Asia/Singapore" in lines)
+        // 0027 语言:PHONE 模板 languages = en-SG, en-US, zh-CN
+        assertTrue("--fingerprint-language=en-SG,en-US,zh-CN" in lines)
         assertTrue("--fingerprint-webrtc-policy=disable_non_proxied_udp" in lines)
         // 0020 网络出口:模板默认直连(不出代理/DoH 开关,避免占位主机把真机网络打死),
         // QUIC 默认关闭仍下发
@@ -81,6 +83,7 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-device-scale-factor=1.5" in tLines)
         assertTrue("--fingerprint-device-model=SM-X110" in tLines)
         assertTrue("--fingerprint-form-factors=tablet" in tLines)
+        assertTrue("--fingerprint-language=ja-JP,en-US" in tLines)
 
         val desktop = EnvSwitches.render(templateProfile(TemplateKind.DESKTOP, envId, "US-Desktop-01"), seed)
         val dLines = switchLines(desktop)

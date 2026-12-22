@@ -65,6 +65,17 @@ object EnvSwitches {
         clean(p.timezone).takeIf { it.isNotEmpty() }?.let {
             lines += "--timezone=$it"
         }
+        // 0027 语言/navigator.languages/Intl locale/Accept-Language。首项是
+        // navigator.language 与 ICU 默认 locale,languages 列表原样逗号拼接;
+        // 以前没下发这个开关,语言一直跟着宿主系统(列表写 en-SG 页面里是 en-US)。
+        val languages = p.languages.map { clean(it) }.filter { it.isNotEmpty() }
+        if (languages.isNotEmpty()) {
+            lines += "--fingerprint-language=${languages.joinToString(",")}"
+        } else {
+            clean(p.localeDefault).takeIf { it.isNotEmpty() }?.let {
+                lines += "--fingerprint-language=$it"
+            }
+        }
         // WebRTC 出口策略(0019):与 schema network.webrtc_policy 对齐,另支持 relay。
         lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
 
