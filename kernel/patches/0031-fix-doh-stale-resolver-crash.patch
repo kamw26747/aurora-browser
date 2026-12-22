@@ -1,0 +1,80 @@
+From 003100310031003100310031003100310031003100310031003100310031 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 22 Dec 2026 14:10:00 +0800
+Subject: [PATCH] 0031: 修 DoH 环境启动即崩(0020 的自定义 resolver 被
+ StaleHostResolver 包了一层,CreateServiceEndpointRequest 返回 nullptr)
+
+现象:真机/ReDroid 上经 Console 启动内核(任何环境)约 0.2~5 秒内闪退:
+  Fatal signal 11 (SIGSEGV), fault addr 0x0 in tid NetworkService
+  (tombstone 里都是 NetworkService 线程空指针虚调用;不配代理只配 DoH 也必崩)
+  隔离测试:仅 --fingerprint-proxy / 纯指纹开关 → 存活;仅
+  --fingerprint-doh-template=... → 必崩(非法模板被 FromString 拒掉则不崩)。
+
+根因(0020 缺陷):MakeURLRequestContext() 为每环境 DoH 覆写新建 standalone
+resolver 时传了 enable_stale=true,拿到的是 StaleHostResolver 包装。上游
+StaleHostResolver::CreateServiceEndpointRequest() 是 NOTIMPLEMENTED() +
+return nullptr(Endpoint API 未实现),而 Happy Eyeballs v3 / 连接路径会对
+返回的 ServiceEndpointRequest 直接 ->Start() 解引用(不判空),于是只要该
+NetworkContext 带 DoH 覆写,启动期一发起连接/解析就在 NetworkService 线程
+空指针崩溃。Console 默认清单始终带 --fingerprint-doh-template,所以"经
+Console 启动必闪退";x64 回归场景此前从不带 DoH/代理开关,故从未暴露。
+
+修复:
+- services/network/network_context.cc: DoH 覆写分支 CreateStandaloneResolver
+  改 enable_stale=false(与上游 NetworkContext::CreateHostResolver 的私有
+  resolver 一致;enable_caching 保留,每环境 DNS 缓存仍按环境隔离)。拿到
+  普通 ContextHostResolver 后 CreateServiceEndpointRequest 正常转发给
+  HostResolverManager。
+- net/dns/stale_host_resolver.cc: StaleHostResolver::CreateServiceEndpointRequest
+  由 NOTIMPLEMENTED+nullptr 改为转发内层 resolver,消除同类潜在空指针
+  (即便将来在别处启用 stale resolver 也不会再触发)。
+
+验证:x64 重编后 ReDroid:带 --fingerprint-doh-template 的 Console 默认清单
+启动不再崩溃;R2 三项持久化/隔离与 12 段指纹基线保持不变。
+
+---
+diff --git a/net/dns/stale_host_resolver.cc b/net/dns/stale_host_resolver.cc
+index 5144b12..53c7a0b 100644
+--- a/net/dns/stale_host_resolver.cc
++++ b/net/dns/stale_host_resolver.cc
+@@ -398,10 +398,12 @@ StaleHostResolver::CreateServiceEndpointRequest(
+     handles::NetworkHandle target_network,
+     NetLogWithSource net_log,
+     ResolveHostParameters parameters) {
+-  // TODO(crbug.com/335119455): Figure out a plan to support the
+-  // ServiceEndpointRequest API.
+-  NOTIMPLEMENTED();
+-  return nullptr;
++  // Aurora(0031): 转发给内层 resolver,不要 NOTIMPLEMENTED + return nullptr ——
++  // 调用方(连接路径)不判空,返回 nullptr 会直接空指针崩溃。StaleHostResolver
++  // 不实现端点级 stale 语义,端点请求按新鲜解析处理即可。
++  return inner_resolver_->CreateServiceEndpointRequest(
++      std::move(host), std::move(network_anonymization_key), target_network,
++      std::move(net_log), std::move(parameters));
+ }
+ 
+ HostCache* StaleHostResolver::GetHostCache() {
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 3159c79..3f90e9d 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -3547,11 +3547,18 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+       net::HostResolver::ManagerOptions options;
+       options.insecure_dns_mode = net::InsecureDnsMode::kEnabledBuiltIn;
+       options.dns_config_overrides = *params_->aurora_dns_config_overrides;
++      // Aurora(0031): 这一层不能用 StaleHostResolver 包 —— 它没有实现
++      // HostResolver::CreateServiceEndpointRequest(上游是 NOTIMPLEMENTED +
++      // return nullptr),而 Happy Eyeballs v3 / 连接路径会无条件解引用返回的
++      // 请求对象,于是只要本环境配了 DoH,NetworkContext 刚建好就 SIGSEGV
++      // (Console 默认清单带 --fingerprint-doh-template,所以经 Console 启动必崩)。
++      // 与上游 NetworkContext::CreateHostResolver 的私有 resolver 一致,
++      // enable_stale 必须为 false;每环境 DNS 缓存(enable_caching)仍保留。
+       builder.set_host_resolver(
+           network_service_->host_resolver_factory()->CreateStandaloneResolver(
+               net_log, std::move(options),
+               /*host_mapping_rules=*/"", /*enable_caching=*/true,
+-              /*enable_stale=*/true));
++              /*enable_stale=*/false));
+     } else {
+       builder.set_host_resolver_manager(
+           network_service_->host_resolver_manager());

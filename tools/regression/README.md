@@ -113,6 +113,9 @@ node tools/regression/device-regress.mjs \
 ```
 
 - 场景定义在 `scenarios.json`(A:Pixel 8 Pro/Android 15/新加坡;B:Pixel 9/Android 14/东京)。
+  0031 起 A/B 都带 `--fingerprint-doh-template=https://dns.google/dns-query` 与
+  `--fingerprint-disable-quic`(对齐 Console 默认清单;没有 DoH 就覆盖不到 0020 的启动崩溃路径,
+  代理开关因回归页走 adb reverse 本地 HTTP 不加入场景,另做 Console 启动稳定性手测)。
   每个开关值里**不能有逗号**(`--esa` 是逗号分隔的 `String[]`);改了机型/种子/屏幕请成对
   更新两组,否则跨场景对比可能只有 `env` 一段不同。两个场景都带
   `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`(让 ReDroid 有可枚举的

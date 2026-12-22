@@ -1,5 +1,5 @@
 {
-  "_comment": "device-regress.mjs 的场景定义。每个场景是一组传给 content_shell_apk 的 commandLineArgs(顺序即 --esa 的顺序,值里不能有逗号)。开关含义见 kernel/patches/README.md 与 console/app 的 EnvSwitches.kt。target 换成 chrome_public_apk 时改 package/activity 即可。",
+  "_comment": "device-regress.mjs 的场景定义。每个场景是一组传给 content_shell_apk 的 commandLineArgs(顺序即 --esa 的顺序,值里不能有逗号)。开关含义见 kernel/patches/README.md 与 console/app 的 EnvSwitches.kt。target 换成 chrome_public_apk 时改 package/activity 即可。 0031 起 A/B 都带 Console 默认清单里的 DoH/禁 QUIC 开关(没有代理:回归页走 adb reverse 本地 HTTP,且代理出口不在本机);不带 DoH 就覆盖不到 0020↔StaleHostResolver 那类启动崩溃。",
   "package": "org.chromium.content_shell_apk",
   "activity": "org.chromium.content_shell_apk/.ContentShellActivity",
   "scenarios": [
@@ -29,7 +29,9 @@
         "--fingerprint-media-audio-count=3",
         "--fingerprinting-canvas-image-data-noise",
         "--fingerprinting-canvas-measuretext-noise",
-        "--fingerprinting-client-rects-noise"
+        "--fingerprinting-client-rects-noise",
+        "--fingerprint-doh-template=https://dns.google/dns-query",
+        "--fingerprint-disable-quic"
       ]
     },
     {
@@ -58,7 +60,9 @@
         "--fingerprint-media-audio-count=1",
         "--fingerprinting-canvas-image-data-noise",
         "--fingerprinting-canvas-measuretext-noise",
-        "--fingerprinting-client-rects-noise"
+        "--fingerprinting-client-rects-noise",
+        "--fingerprint-doh-template=https://dns.google/dns-query",
+        "--fingerprint-disable-quic"
       ]
     }
   ]
