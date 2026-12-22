@@ -166,6 +166,9 @@ node tools/regression/device-regress.mjs \
   - 文本输出新基线 hash:A=`50686e49`×2、B=`28fb6569`×2(12 段中 9 段环境差异;与 R1 基线
     `b03bafea`/`9bf8da58` 只差 `env.media.reducedMotion` 与 `geometry.g2`,前者是 ReDroid
     容器重建后系统设置重置、后者是内联 span 字体度量量化差异,均与清单通道无关);
+  - **33 补丁包(0031,DoH/禁 QUIC 已进 A/B 场景)复跑同一命令:结果完全一致**
+    (A=`50686e49`×2 / B=`28fb6569`×2、三项全读回、零泄漏、`--strict-isolation` PASS) ——
+    既验证 DoH 场景启动不崩,也证明 0031 不影响任何指纹面;
   - `cmdline_seen` 在未 root 的设备上只能读到进程名(读 `/proc/<pid>/cmdline` 需要 `adb root`);
     验 0030 是否生效直接看设备 `files/AuroraEnvs/<envId>/profile/` 下的 `Network/Cookies`、
     `LocalStorage`、`IndexedDB` 是否各自独立,或 `adb logcat -s ContentShellActivity` 看

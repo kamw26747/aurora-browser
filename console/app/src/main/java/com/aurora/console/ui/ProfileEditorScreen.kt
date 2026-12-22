@@ -340,7 +340,7 @@ fun ProfileEditorScreen(
                 SectionCard(title = "网络", collapsible = true) {
                     ChipRow(
                         label = "代理类型",
-                        options = listOf("socks5" to "SOCKS5", "http" to "HTTP", "https" to "HTTPS"),
+                        options = listOf("" to "直连", "socks5" to "SOCKS5", "http" to "HTTP", "https" to "HTTPS"),
                         selected = draft.network.proxyType,
                         onSelect = { draft = draft.copy(network = draft.network.copy(proxyType = it)) },
                     )
@@ -462,8 +462,11 @@ private fun validateDraft(p: FingerprintProfile): Map<String, String> {
     if (p.persona.screenWidth <= 0 || p.persona.screenHeight <= 0) e["screen"] = "需 > 0"
     if (p.persona.dpr < 1.0 || p.persona.dpr > 4.0) e["dpr"] = "1~4"
     if (p.persona.cpuCores !in 1..64) e["cpuCores"] = "1~64"
-    if (p.network.proxyHost.isBlank()) e["proxyHost"] = "必填"
-    if (p.network.proxyPort !in 1..65535) e["proxyPort"] = "1~65535"
+    // 代理类型为空 = 直连(0020 不下发 --fingerprint-proxy),不再要求 host/port
+    if (p.network.proxyType.isNotBlank()) {
+        if (p.network.proxyHost.isBlank()) e["proxyHost"] = "必填"
+        if (p.network.proxyPort !in 1..65535) e["proxyPort"] = "1~65535"
+    }
     return e
 }
 

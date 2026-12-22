@@ -186,7 +186,7 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
         ),
         noise = NoiseSettings(),
         media = MediaSettings(),
-        network = NetworkSettings(proxyType = "socks5", proxyHost = "", proxyPort = 1080),
+        network = NetworkSettings(proxyType = "", proxyHost = "", proxyPort = 0, doh = null),
         revision = 1,
     )
 }

@@ -309,10 +309,15 @@ private fun ProfileCard(
     onLongClick: () -> Unit,
 ) {
     val status = LocalStatusColors.current
+    val proxyLabel = if (profile.network.proxyType.isBlank() || profile.network.proxyHost.isBlank()) {
+        "直连"
+    } else {
+        "${profile.network.proxyType} ${profile.network.proxyHost}:${profile.network.proxyPort}"
+    }
     val summary = "${profile.name},${profile.persona.osName} ${profile.persona.osVersion}," +
         "${profile.persona.deviceModel ?: profile.persona.`class`}," +
         "${profile.persona.timezone}," +
-        "代理 ${profile.network.proxyType} ${profile.network.proxyHost}:${profile.network.proxyPort}," +
+        "代理 $proxyLabel," +
         "修订 ${profile.revision}"
 
     androidx.compose.material3.Card(
@@ -373,7 +378,13 @@ private fun ProfileCard(
             )
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TagChip("${profile.network.proxyType.uppercase()} ${profile.network.proxyHost}:${profile.network.proxyPort}")
+                TagChip(
+                    if (profile.network.proxyType.isBlank() || profile.network.proxyHost.isBlank()) {
+                        "直连"
+                    } else {
+                        "${profile.network.proxyType.uppercase()} ${profile.network.proxyHost}:${profile.network.proxyPort}"
+                    },
+                )
                 Spacer(Modifier.weight(1f))
                 Text(
                     text = "rev ${profile.revision}",
