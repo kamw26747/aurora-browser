@@ -169,6 +169,9 @@ node tools/regression/device-regress.mjs \
   - **33 补丁包(0031,DoH/禁 QUIC 已进 A/B 场景)复跑同一命令:结果完全一致**
     (A=`50686e49`×2 / B=`28fb6569`×2、三项全读回、零泄漏、`--strict-isolation` PASS) ——
     既验证 DoH 场景启动不崩,也证明 0031 不影响任何指纹面;
+  - **36 补丁包(0033,UA 串对齐 UA-CH)**:A=`11ec36da`×2 / B=`72c3b42c`×2(9 段差异),
+    三项持久化/零泄漏/`--strict-isolation` 全部 PASS;UA 由 `Chrome/999.0.0.0` 变为
+    `Chrome/162.0.0.0`(A 手机带 ` Mobile`,B 平板形态不带),UA-CH 与其余 8 段不变。
   - `cmdline_seen` 在未 root 的设备上只能读到进程名(读 `/proc/<pid>/cmdline` 需要 `adb root`);
     验 0030 是否生效直接看设备 `files/AuroraEnvs/<envId>/profile/` 下的 `Network/Cookies`、
     `LocalStorage`、`IndexedDB` 是否各自独立,或 `adb logcat -s ContentShellActivity` 看
