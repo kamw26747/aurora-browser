@@ -16,7 +16,7 @@ Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定�
 | `geometry` | 固定元素 `getBoundingClientRect` / `getClientRects` / `offset*` | 0015 |
 | `audio` | `OfflineAudioContext` 渲染的 `Float32Array` 字节哈希与统计 | 0016 |
 | `fonts` | 通用族宽度 + 30 个常见/厂商字体存在性探测 | 0017 |
-| `media` | `enumerateDevices()` 数量、标签、`deviceId`/`groupId` 哈希 | 0021 |
+| `media` | `enumerateDevices()` 数量、标签、`deviceId`/`groupId` 哈希(`groupId` 是 per-document 盐,随页面加载变化,不进稳定性哈希) | 0021 / 0029 |
 | `webrtc` | 本地 ICE 候选、mDNS 比例、SDP 是否含私网 IP(只做本地收集,不连 STUN) | 0019 |
 | `sensors` | 传感器/方向接口存在性(进哈希)+ 主动取样读数(原始 JSON 取证) | 0022 |
 | `hygiene` | 关键原型方法 `Function.prototype.toString` 是否仍 `[native code]`、`fakeShadowRoot`、`navigator` 属性集合、全局属性集合哈希 | 反检测纪律 |
@@ -26,7 +26,9 @@ Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定�
 - 每段有一个**稳定性哈希** `hashes.<段>`,只由该段的指纹读数算出:
   - `hardware` 排除 `navigator.connection`(downlink/rtt 是网络实时估计);
   - `webrtc` 排除 SDP/ufrag/mDNS 主机名(每次会话随机),只看是否暴露真实内网 IP、是否全 mDNS;
-  - `fonts` 的字体存在性与宽度、`audio` 的采样位模式、`canvas` 的像素/编码哈希都是确定性的。
+  - `fonts` 的字体存在性与宽度、`audio` 的采样位模式、`canvas` 的像素/编码哈希都是确定性的;
+  - `media` 只哈希 `kind`/`label`/`deviceIdHash`(0021 的 persistent 盐使其跨冷启动稳定);
+    `groupIdHash` 的盐按 Chromium 原生设计是 per-document,随页面加载变化,只留在原始 JSON 取证。
 - `overall_hash` 只由 `hashes` 这 12 个值串联哈希;原始字段里的会话易变值(如 `collected_at`、
   `connection.downlink`、SDP、`viewport.outerWidth/outerHeight`)不进哈希,但保留在完整 JSON
   里供排查。`outer*` 在 WebView/无头容器里冷启动时可能尚未布局(实测 Android WebView 两次

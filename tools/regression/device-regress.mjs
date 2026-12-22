@@ -410,6 +410,7 @@ async function runOnce(ctx, scenario, repeatIdx) {
     injected_switches: injected,
     duration_ms: durationMs,
     cmdline_seen: cmdline,
+    net: ctx.headerLog && ctx.headerLog.length ? ctx.headerLog[ctx.headerLog.length - 1] : null,
     result,
   }, null, 2));
 

@@ -616,7 +616,15 @@ const SECTION_HASHERS = {
   geometry: (v) => hashString(JSON.stringify(v)),
   audio: (v) => v && v.hash ? v.hash : "error",
   fonts: (v) => hashString(JSON.stringify(v)),
-  media: (v) => hashString(JSON.stringify(v)),
+  // 0021 的 deviceId 由 persistent 盐派生(跨冷启动稳定);groupId 的盐按
+  // Chromium 原生设计是 per-document(随页面加载变化,防跨页跟踪),不参与
+  // 稳定性哈希,只保留在原始 JSON 的 groupIdHash 里取证。
+  media: (v) => hashString(JSON.stringify({
+    count: v && v.count,
+    devices: ((v && v.devices) || []).map((d) => ({
+      k: d.kind, l: d.label, i: d.deviceIdHash,
+    })),
+  })),
   // SDP 里的 ufrag/pwd/mDNS 主机名是每次会话随机的,不进稳定性哈希;
   // 稳定性哈希只看"是否暴露真实内网 IP"这件事本身。
   webrtc: (v) => hashString(JSON.stringify({
