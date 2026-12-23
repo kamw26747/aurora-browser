@@ -1,0 +1,79 @@
+<!doctype html><meta charset="utf-8"><title>Aurora R4 probe</title>
+<body><h3>Aurora R4 probe</h3><pre id="out">running…</pre>
+<script>
+const R = {};
+const b64 = (buf) => { const b = new Uint8Array(buf); let s=""; for (let i=0;i<b.length;i++) s+=String.fromCharCode(b[i]); return btoa(s); };
+const hex4 = (s) => { let h=0x811c9dc5; for (let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=(h*0x01000193)>>>0;} return h.toString(16).padStart(8,"0"); };
+
+async function probeMedia() {
+  const out = {};
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    const count = (k) => all.filter(d => d.kind === k).length;
+    out.counts = { total: all.length, audioinput: count("audioinput"), audiooutput: count("audiooutput"), videoinput: count("videoinput") };
+    out.devices = all.map(d => ({ kind: d.kind, label: d.label, idLen: (d.deviceId||"").length, idHash: hex4(d.deviceId) }));
+    // getUserMedia track.label (0036): try audio then video, tolerate failure
+    out.tracks = {};
+    for (const [kind, constraints] of [["audio", {audio: true}], ["video", {video: true}]]) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        const tracks = stream.getTracks();
+        out.tracks[kind] = tracks.map(t => {
+          const st = (t.getSettings ? t.getSettings() : {});
+          const devId = st.deviceId || "";
+          const match = all.find(d => d.deviceId && d.deviceId === devId);
+          return { kind: t.kind, label: t.label, idLen: t.id.length, idHash: hex4(t.id),
+                   settingsDevIdLen: devId.length, settingsDevIdHash: hex4(devId),
+                   matchesEnumerateLabel: match ? match.label : null, readyState: t.readyState };
+        });
+        tracks.forEach(t => t.stop());
+      } catch (e) { out.tracks[kind] = { error: String(e && e.message || e) }; }
+    }
+  } catch (e) { out.error = String(e); }
+  return out;
+}
+
+async function probeVideoFrame() {
+  const out = {};
+  try {
+    if (typeof VideoFrame !== "function") return { error: "VideoFrame unavailable" };
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#204080";
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillStyle = "#e0a040";
+    ctx.fillRect(8, 8, 30, 24);
+    ctx.fillStyle = "#30c060";
+    ctx.beginPath(); ctx.arc(44, 44, 14, 0, Math.PI * 2); ctx.fill();
+    out.canvasPixelHash = hex4(Array.from(ctx.getImageData(0, 0, 64, 64).data).join(","));
+    async function one() {
+      const vf = new VideoFrame(c, { timestamp: 0 });
+      try {
+        const layout = [{ offset: 0, stride: 64 * 4 }];
+        const buf = new Uint8Array(64 * 64 * 4);
+        await vf.copyTo(buf, { rect: { x: 0, y: 0, width: 64, height: 64 }, layout });
+        let sum = 0; for (let i = 0; i < Math.min(buf.length, 4096); i++) sum = (sum * 31 + buf[i]) >>> 0;
+        let s = ""; for (let i = 0; i < 4096; i++) s += String.fromCharCode(buf[i]);
+        return { format: vf.format, codedWidth: vf.codedWidth, hash: hex4(s), sum, head: Array.from(buf.slice(0, 16)) };
+      } finally { vf.close(); }
+    }
+    out.run1 = await one();
+    out.run2 = await one();
+    out.stable = out.run1.hash === out.run2.hash;
+    out.changedVsCanvas = out.run1.hash !== out.canvasPixelHash;
+  } catch (e) { out.error = String(e && (e.stack || e.message || e)); }
+  return out;
+}
+
+async function main() {
+  R.ua = navigator.userAgent;
+  R.dpr = devicePixelRatio; R.screen = [screen.width, screen.height];
+  R.media = await probeMedia();
+  R.videoFrame = await probeVideoFrame();
+  R.hash = hex4(JSON.stringify({ m: R.media.counts, t: R.media.tracks, f: R.videoFrame }));
+  document.getElementById("out").textContent = JSON.stringify(R, null, 2);
+  await fetch("/result", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(R)}).catch(()=>{});
+}
+main();
+</script>

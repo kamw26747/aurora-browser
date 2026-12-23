@@ -291,3 +291,52 @@ Console 0.3.0 起,点「启动环境」会把内核窗口指向 Console 进程�
   进入页面不再"先空页再整批插入"导致闪动/布局跳变。
 - 启动环境时,若槽位 owner 未知(清过 Console 数据/重装,但槽里还有上次的内核进程),也会先发
   `STOP_ENV`、400ms 后启动、1600ms 再补发一次,避免旧进程按"换环境"吃掉首次启动导致黑屏/空包。
+
+
+## R4 内核长尾(0036/0037/0038 + Console 0.3.3)手动验证
+
+`r4-probe.html` 是 R4 探针页(单文件):采集 `enumerateDevices()` 各类数量、`getUserMedia`
+返回 track 的 `label` / `getSettings().deviceId`(并与 enumerateDevices 同设备标签对照)、
+以及 `new VideoFrame(canvas)` → `copyTo()` 的 RGBA 字节哈希(同环境两次一致)。结果既渲染在
+页面上,也会 `POST /result`(同源;用下面的小服务收集)写到文件。
+
+```bash
+# 1) 起探针服务(建议带 POST 落盘;简单起见可用 python -m http.server 读页面后看页面文本)
+adb reverse tcp:8099 tcp:8099
+# 2) 媒体探针需要假采集设备(ReDroid 没有真实相机/麦克风);带上 0036 的 audio-output 开关
+adb shell am force-stop org.chromium.content_shell_apk
+adb shell am start -n org.chromium.content_shell_apk/.ContentShellActivity \
+  -a android.intent.action.VIEW -d 'http://localhost:8099/r4-probe.html' \
+  --esa commandLineArgs '--fingerprint=<64hex>,--fingerprint-platform=android,--fingerprint-media-video-count=2,--fingerprint-media-audio-count=2,--fingerprint-media-audio-output-count=2,--use-fake-device-for-media-stream,--use-fake-ui-for-media-stream'
+```
+
+验收点:
+- `media.counts.audiooutput <= 2`(ReDroid 原生 3 → 被 0036 截断为 2;`--fingerprint-media-audio-output-count=0` 时恒为 0);
+- `media.tracks.audio[0].label` / `media.tracks.video[0].label` 不再是 `Fake Default Audio Input` /
+  `fake_device_0`,而是与 `matchesEnumerateLabel` 相同的合成标签(0036 用 `Source()->Id()` 即盐后
+  device_id,`default`/`communications` 按 index 0 处理);换环境(不同种子)标签按各自盐独立取池;
+- `videoFrame.run1.hash == videoFrame.run2.hash`(同环境稳定),且与无 0037 时的哈希不同;换环境不同;
+  `--disable-spoofing=canvas` 时回到未扰动值。
+
+### 0038 代理账密(407 自动应答)
+
+本地起需要 Basic 鉴权的 HTTP 代理(如 `python3` 小服务返回 `407 + Proxy-Authenticate: Basic`),
+用 `adb reverse tcp:8888 tcp:8888` 暴露给设备,Console 0.3.3 编辑器「网络」卡片里选 HTTP 代理,
+填 host/端口/代理用户名/密码 → 保存。凭据不进 profile JSON,加密存
+`<filesDir>/vault/proxy_creds.bin`(Keystore AES-256-GCM,别名 `aurora_proxy_creds_v1`),
+清单里出现 `--fingerprint-proxy=http://user:pass@host:port`(userinfo 百分号编码)。
+
+```bash
+# 环境 A/B 分别配 http://user:secret123@localhost:8888 与 http://user2:secret456@localhost:8889
+# 用各自清单直接启槽 0/槽 1,访问经代理的测试页(或 Console 里启动后在内核地址栏输入 URL)
+adb shell am start -n org.chromium.content_shell_apk/.AuroraEnv0Activity \
+  -a android.intent.action.VIEW -d 'http://172.17.0.1:8097/proxy-ok' \
+  --es aurora.envId <envA> --esa aurora.envSwitches "$(paste -sd, <<< "$SWITCHES_A")"
+adb shell am start -n org.chromium.content_shell_apk/.AuroraEnv1Activity \
+  -a android.intent.action.VIEW -d 'http://172.17.0.1:8097/proxy-ok' \
+  --es aurora.envId <envB> --esa aurora.envSwitches "$(paste -sd, <<< "$SWITCHES_B")"
+```
+
+验收点:代理日志先收到 407 挑战后的带 `Proxy-Authorization` 重发且鉴权成功(A/B 各自代理账号);
+目标页正常打开、无登录框;两环境并行时出口互不影响;未配凭据的代理仍按原生 407 行为;
+SOCKS5 不下发 userinfo(0038 只覆盖 HTTP/HTTPS)。
