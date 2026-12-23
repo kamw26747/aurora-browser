@@ -340,3 +340,20 @@ adb shell am start -n org.chromium.content_shell_apk/.AuroraEnv1Activity \
 验收点:代理日志先收到 407 挑战后的带 `Proxy-Authorization` 重发且鉴权成功(A/B 各自代理账号);
 目标页正常打开、无登录框;两环境并行时出口互不影响;未配凭据的代理仍按原生 407 行为;
 SOCKS5 不下发 userinfo(0038 只覆盖 HTTP/HTTPS)。
+
+**实测结果(2026-12-23,x64 40 补丁包 run `51237382177`,sha256 `356baa7b…`,ReDroid 14)**:
+- 媒体/画布:带 `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream` 与
+  `--fingerprint-media-audio-output-count=2 --fingerprint-media-audio-count=2` 时,
+  `counts={total:5,audioinput:2,audiooutput:2,videoinput:1}`(原生 audiooutput=3);
+  `tracks.audio[0].label="Built-in microphone"`(deviceId=`default` 7 字符)、
+  `tracks.video[0].label="camera1 0, facing front, orientation 270"`,两者 `matchesEnumerateLabel`
+  均命中;`videoFrame.run1.hash == run2.hash == "51831288"`,`changedVsCanvas=true`(旧 38 补丁为 `da907ed5`)。
+  `--disable-spoofing=canvas` 得到 `canvasPixelHash=51cd49c8`、`videoFrame` 回到 `da907ed5`;
+  注意 `am --esa` 会按逗号切数组,单值里带逗号(如 `--disable-spoofing=media,canvas`)会被拆坏,
+  测多个禁项请用 Console 清单或分次测试。
+- 代理:错密码 `--fingerprint-proxy=http://user:wrongpass@localhost:8888` 只产生 1 条无
+  `Proxy-Authorization` + 1 条错误 Basic 共 2 条请求后停止(修复前会重试到 `kMaxRestarts=32`);
+  正确凭据先 407 再无感重发 200,GET 与 HTTPS CONNECT 均 `auth_ok=true`,页面显示 `origin-ok`/白页正常渲染。
+- Console 0.3.3 版本闸门:装 40 补丁内核后 `shared_prefs/aurora_console_slots.xml` 中
+  `r4_probe_supported=true`(旧 38 补丁包为 `false`),经 Console 启动槽 0 环境后
+  `ps` 见 `:env0` 与 `:privileged_process0`。
