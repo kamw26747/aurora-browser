@@ -1,0 +1,46 @@
+From 004200420042004200420042004200420042004200420042 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:30:00 +0800
+Subject: [PATCH] 0042: Chrome 形态 PDF 查看器对齐 — 默认启用 kAndroidHandlePdfInIframe
+
+背景(M2a 首次 Chrome 实测,run 51344465321 + ReDroid):
+- 0040 已让 Chrome 形态跑通:环境清单落盘、独立 Profile(--user-data-dir)、
+  URL 直开无 FRE、A/B 隔离、换环境杀进程守卫均生效;Chrome 自然补齐了
+  content_shell 缺的 window.chrome(noChrome=false)与 Web Share、通知默认态;
+- 但 Chrome 包上 navigator.plugins=0 / navigator.mimeTypes=0 /
+  pdfViewerEnabled=false,creepjs 反而新增 noPlugins/noMimeTypes/pdfIsDisabled
+  三个命中,like headless 由 Shell 的 25% 升到 38%(6/16);
+- 用 /data/local/tmp/chrome-command-line 注入
+  `--enable-features=AndroidHandlePdfInIframe` 实测:plugins=5
+  (PDF Viewer/Chrome PDF Viewer/...)、mimeTypes=2、pdfViewerEnabled=true,
+  creepjs like headless 降到 19%(3/16,只剩 hasKnownBgColor/prefersLightColor/
+  noTaskbar 三项移动端启发式误报),headless 0%/stealth 0% 不变。
+- 真机 Chrome Android 靠 Finch 场试验开启该特性;Aurora 0041 默认关闭
+  Variations seed 拉取后不再可能从服务端拿到开启状态,因此改为编译期默认开启。
+
+改动(C++ 一行,third_party/blink/common/features.cc):
+  BASE_FEATURE(kAndroidHandlePdfInIframe, base::FEATURE_DISABLED_BY_DEFAULT)
+  -> BASE_FEATURE(kAndroidHandlePdfInIframe, base::FEATURE_ENABLED_BY_DEFAULT)
+该特性只在 Android 上被 Blink 的 DOMPluginArray::IsPdfViewerAvailable() 读取,
+用于声明 PDF 插件可用(以及隐藏 iframe 内的 PDF 链接改在新标签打开);
+默认开启后 Shell 形态也不再需要 Console 的兼容开关(保留亦无副作用)。
+
+验证:下一轮 x64/arm64 chrome 包 ReDroid 复验 plugins=5/mimeTypes=2/pdf=true、
+creepjs 19%,并回归 Shell 形态无变化。
+
+---
+diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
+index c4c8554..cdaac8d 100644
+--- a/third_party/blink/common/features.cc
++++ b/third_party/blink/common/features.cc
+@@ -82,7 +82,7 @@ BASE_FEATURE(kAndroidDesktopUAModel, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kAndroidSystemFontPrewarming, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Opens PDFs in iframe in standalone tabs on Android.
+-BASE_FEATURE(kAndroidHandlePdfInIframe, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kAndroidHandlePdfInIframe, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables keyboard-triggered web context menus (Shift+F10 and Context Menu key)
+ // on Android.
+-- 
+2.43.0
