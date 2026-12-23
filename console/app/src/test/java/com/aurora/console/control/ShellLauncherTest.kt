@@ -76,4 +76,18 @@ class ShellLauncherTest {
             ShellLauncher.envActivityClass(7),
         )
     }
+
+    @Test
+    fun withExtraArgsKeepsEnvSwitchesUntouchedAndAppendsOnlyToCommandLine() {
+        val env = arrayOf("--fingerprint=" + "a".repeat(64), "--fingerprint-media-audio-output-count=2")
+        val extra = ShellLauncher.SELFTEST_MEDIA_SWITCHES
+        val cmd = ShellLauncher.withExtraArgs(env, extra)
+        assertEquals(env.size + 2, cmd.size)
+        assertArrayEquals(env, cmd.copyOfRange(0, env.size))
+        assertEquals("--use-fake-device-for-media-stream", cmd[env.size])
+        assertEquals("--use-fake-ui-for-media-stream", cmd[env.size + 1])
+        // 原 envSwitches 数组不被修改(内核清单里不应出现 fake 开关)
+        assertEquals(2, env.size)
+        assertArrayEquals(env, ShellLauncher.withExtraArgs(env, emptyArray()))
+    }
 }

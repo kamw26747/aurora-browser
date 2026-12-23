@@ -65,6 +65,16 @@ class ShellLauncher(
         const val SLOT1_PRIVILEGED_SERVICE = "org.chromium.content_shell_apk.AuroraEnv1PrivilegedProcessService0"
         /** 0036 新增开关名(编译进内核 lib,用于识别含 R4 补丁的内核包)。 */
         const val R4_MARKER = "fingerprint-media-audio-output-count"
+        /**
+         * R4 自测启动的附加命令行开关(content_shell 是测试壳,真机上不接原生摄像头/麦克风,
+         * 真实 getUserMedia 直接返回 NotSupportedError;加这两个开关用内核 fake 媒体设备,
+         * 才能拿到轨道验证 0036 的 track.label 伪装与设备计数收敛)。只走
+         * `commandLineArgs`,不写进 `aurora.envSwitches`(清单白名单会丢弃它们,也不留脏)。
+         */
+        val SELFTEST_MEDIA_SWITCHES = arrayOf(
+            "--use-fake-device-for-media-stream",
+            "--use-fake-ui-for-media-stream",
+        )
         private const val KEY_R4_STAMP = "r4_probe_stamp"
         private const val KEY_R4_SUPPORTED = "r4_probe_supported"
         /** 并行槽数量(与内核 manifest 的 AuroraEnv*Activity 数量一致)。 */
@@ -90,6 +100,9 @@ class ShellLauncher(
          * 规则与内核 `aurora_env_switches.cc` 的读取一致:逐行、`#` 开头为注释、空行跳过;
          * 这里只做 trim + 过滤,不改写值(值里的逗号/空格/`=` 都要原样带给内核)。
          */
+        fun withExtraArgs(envSwitches: Array<String>, extra: Array<String>): Array<String> =
+            if (extra.isEmpty()) envSwitches else envSwitches + extra
+
         fun switchesToArgs(content: String): Array<String> =
             content.lineSequence()
                 .map { it.trim() }
@@ -208,7 +221,11 @@ class ShellLauncher(
      * 支持并行槽的内核按 `profile.slot` 启对应槽(不影响另一槽);旧内核回退单环境路径。
      * 失败时已 Toast 说明原因并返回 false。
      */
-    fun launch(profile: FingerprintProfile, url: String? = null): Boolean {
+    fun launch(
+        profile: FingerprintProfile,
+        url: String? = null,
+        extraCommandLineArgs: Array<String> = emptyArray(),
+    ): Boolean {
         if (!isInstalled()) {
             toast("未安装内核包 $SHELL_PACKAGE")
             return false
@@ -224,8 +241,18 @@ class ShellLauncher(
             toast("环境清单为空:${switchesFile.absolutePath}")
             return false
         }
-        if (supportsEnvSlots()) return launchInSlot(profile, args, url)
-        return launchLegacy(profile, args, url)
+        // 附加开关只给 commandLineArgs(进程 CommandLine 全局生效),envSwitches 保持
+        // 纯环境清单:内核写文件/白名单过滤都不受自测开关影响。
+        val commandLineArgs = withExtraArgs(args, extraCommandLineArgs)
+        if (supportsEnvSlots()) {
+            return launchInSlot(
+                profile, commandLineArgs, args, url,
+                // 带附加命令行开关(自测)必须重新起进程:同槽同环境复用只 onNewIntent
+                // 重载 URL,内核进程里的 CommandLine 不会重读,fake 开关会静默失效。
+                forceRestart = extraCommandLineArgs.isNotEmpty(),
+            )
+        }
+        return launchLegacy(profile, commandLineArgs, args, url)
     }
 
     /**
@@ -234,14 +261,16 @@ class ShellLauncher(
      */
     private fun launchInSlot(
         profile: FingerprintProfile,
-        args: Array<String>,
+        commandLineArgs: Array<String>,
+        envSwitches: Array<String>,
         url: String?,
+        forceRestart: Boolean = false,
     ): Boolean {
         val slot = clampSlot(profile.slot)
         val owner = slotOwner(slot)
-        if (owner == profile.envId) {
+        if (!forceRestart && owner == profile.envId) {
             // 同槽同环境:直接复用(singleTask → onNewIntent 只重新加载 URL)。
-            return startSlotActivity(slot, profile, args, url)
+            return startSlotActivity(slot, profile, commandLineArgs, envSwitches, url)
         }
         // 同槽换环境,或 owner 未知(Console 数据被清 / 首次启动但该槽可能残留旧内核进程):
         // 都先显式发停止动作再延迟启动 —— 残留进程若带别的 envId,内核的"换环境结束进程"
@@ -251,7 +280,7 @@ class ShellLauncher(
             slotPrefs.edit().remove("owner_$slot").apply()
             val handler = Handler(Looper.getMainLooper())
             handler.postDelayed(
-                { startSlotActivity(slot, profile, args, url) },
+                { startSlotActivity(slot, profile, commandLineArgs, envSwitches, url) },
                 SLOT_SWITCH_DELAY_MS,
             )
             // 真机上若该槽的旧进程其实已被系统回收,STOP_ENV 会临时拉起一个空进程再自杀,
@@ -259,7 +288,7 @@ class ShellLauncher(
             // 表现为任务黑屏/空包)。补发一次启动:若第一次已成功,同 envId 的 onNewIntent
             // 只是重新加载同一个自检页;若第一次被吃掉,这次会在全新进程里真正拉起环境。
             handler.postDelayed(
-                { startSlotActivity(slot, profile, args, url) },
+                { startSlotActivity(slot, profile, commandLineArgs, envSwitches, url) },
                 SLOT_SWITCH_DELAY_MS + SLOT_CONFIRM_DELAY_MS,
             )
             return true
@@ -269,15 +298,16 @@ class ShellLauncher(
     private fun startSlotActivity(
         slot: Int,
         profile: FingerprintProfile,
-        args: Array<String>,
+        commandLineArgs: Array<String>,
+        envSwitches: Array<String>,
         url: String?,
     ): Boolean {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setClassName(SHELL_PACKAGE, envActivityClass(slot))
             data = Uri.parse(url?.takeIf { it.isNotBlank() } ?: DEFAULT_URL)
-            putExtra(EXTRA_COMMAND_LINE_ARGS, args)
+            putExtra(EXTRA_COMMAND_LINE_ARGS, commandLineArgs)
             putExtra(EXTRA_ENV_ID, profile.envId)
-            putExtra(EXTRA_ENV_SWITCHES, args)
+            putExtra(EXTRA_ENV_SWITCHES, envSwitches)
             // 只用 NEW_TASK(不 CLEAR_TASK):多槽各占一个任务卡片,清任务会误伤别的槽。
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -317,7 +347,8 @@ class ShellLauncher(
     /** 旧内核(无并行槽):先杀内核后台进程再重建任务,保证命令行参数被重新读取。 */
     private fun launchLegacy(
         profile: FingerprintProfile,
-        args: Array<String>,
+        commandLineArgs: Array<String>,
+        envSwitches: Array<String>,
         url: String?,
     ): Boolean {
         // singleTask + 进程内 CommandLine 只初始化一次:必须先让内核进程退出,参数才会重读。
@@ -332,9 +363,9 @@ class ShellLauncher(
             data = Uri.parse(url?.takeIf { it.isNotBlank() } ?: DEFAULT_URL)
             // 旧内核只读 commandLineArgs(M1);0030 内核读 aurora.* 并把清单落到自己的
             // filesDir + 用 --user-data-dir 指向每环境 profile。
-            putExtra(EXTRA_COMMAND_LINE_ARGS, args)
+            putExtra(EXTRA_COMMAND_LINE_ARGS, commandLineArgs)
             putExtra(EXTRA_ENV_ID, profile.envId)
-            putExtra(EXTRA_ENV_SWITCHES, args)
+            putExtra(EXTRA_ENV_SWITCHES, envSwitches)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         }
         return runCatching {

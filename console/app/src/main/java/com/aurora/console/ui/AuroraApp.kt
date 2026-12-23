@@ -75,19 +75,19 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
         onDispose { ControlClient.reportListener = null }
     }
 
-    fun launch(profile: FingerprintProfile) {
+    fun launch(profile: FingerprintProfile, mediaSelfTest: Boolean = false) {
         // 0038 能力闸门:代理账密需要 0038 内核(内嵌 user:pass@ 由内核剥出装进 HttpAuthCache)。
         // 旧内核不认识新开关,含 '@' 的代理串还可能被 net::ProxyConfig::ParseFromString 拒绝,
         // 这里在启动前提示升级;不阻断(旧内核上仍可启动,只是代理认证不生效)。
         val needsNewKernel = store.proxyCredentials(profile.envId) != null && !control.supportsR4Features()
         // launch() 内部对"未安装 / 启动失败"已经给 Toast,这里只报成功路径
-        if (control.launch(profile)) {
+        if (control.launch(profile, mediaSelfTest)) {
             launchRecords = control.records()
             toast(
-                if (control.selfTestEnabled()) {
-                    "已请求启动:${profile.name} · 内核窗口将打开自检页"
-                } else {
-                    "已请求启动:${profile.name}"
+                when {
+                    mediaSelfTest -> "已请求启动(R4 自测 · 假媒体设备):${profile.name} · 到自检页点「测麦克风/摄像头标签」"
+                    control.selfTestEnabled() -> "已请求启动:${profile.name} · 内核窗口将打开自检页"
+                    else -> "已请求启动:${profile.name}"
                 },
             )
             // 0038 能力闸门:proxy 账密需要 0038 内核(内嵌 user:pass@ 由内核剥出装进 HttpAuthCache)。
@@ -212,6 +212,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                         onDuplicate = { duplicate(profile) },
                         onDelete = { delete(listOf(profile.envId)); pop() },
                         onLaunch = { launch(profile) },
+                        onLaunchSelfTest = { launch(profile, mediaSelfTest = true) },
                         onStop = { stop(profile) },
                     )
                 }

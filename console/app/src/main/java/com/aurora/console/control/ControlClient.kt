@@ -127,7 +127,12 @@ class ControlClient(
     /** Core 契约或 M1 启动桥至少有一条可用。 */
     fun canLaunch(): Boolean = isCoreInstalled() || shell.isInstalled()
 
-    fun launch(profile: FingerprintProfile): Boolean {
+    /**
+     * @param mediaSelfTest true = 追加 content_shell 的 fake 媒体设备开关(R4 自测:真机
+     *   content_shell 不接原生摄像头/麦克风,只有 fake 设备模式下 getUserMedia 才出轨道,
+     *   用于验证 0036 的 track.label 伪装与枚举计数;只影响本次启动,不写入环境清单)。
+     */
+    fun launch(profile: FingerprintProfile, mediaSelfTest: Boolean = false): Boolean {
         if (!isCoreInstalled()) {
             // M1:Core 壳尚未落地,直接启 content_shell_apk 并把清单开关作为
             // commandLineArgs 注入(等价 am start --esa,手机无需 adb)。
@@ -145,7 +150,8 @@ class ControlClient(
             } else {
                 null
             }
-            val ok = shell.launch(profile, url)
+            val extra = if (mediaSelfTest) ShellLauncher.SELFTEST_MEDIA_SWITCHES else emptyArray()
+            val ok = shell.launch(profile, url, extra)
             if (ok) recordLaunch(profile, selfTest = url != null)
             return ok
         }

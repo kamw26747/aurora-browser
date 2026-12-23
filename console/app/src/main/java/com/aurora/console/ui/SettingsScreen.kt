@@ -113,7 +113,7 @@ fun SettingsScreen(
             }
             item {
                 SectionCard(title = "关于") {
-                    InfoRow("Console", "0.3.4")
+                    InfoRow("Console", "0.3.5")
                     InfoRow("许可证", "GPL-3.0-or-later")
                     InfoRow("第三方", "见仓库 THIRD_PARTY.md")
                 }

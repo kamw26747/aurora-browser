@@ -70,6 +70,7 @@ fun ProfileDetailScreen(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onLaunch: () -> Unit,
+    onLaunchSelfTest: () -> Unit,
     onStop: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -174,6 +175,14 @@ fun ProfileDetailScreen(
                                     Text("停止")
                                 }
                             }
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = onLaunchSelfTest,
+                                enabled = issues.isEmpty() && canLaunch,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("R4 自测启动(假媒体设备)")
+                            }
                             if (issues.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
                                 Text(
@@ -191,7 +200,9 @@ fun ProfileDetailScreen(
                         Text(
                             text = "1. 点「启动环境」,内核会新开一个 Content Shell 窗口并自动加载本机自检页。\n" +
                                 "2. 切到该窗口可直接看到本环境实时的 UA / UA-CH / 语言 / 时区 / 屏幕 / GPU。\n" +
-                                "3. 页面会自动把读数回报给 Console;回到本页下方出现「自检结果」即说明生效。",
+                                "3. 页面会自动把读数回报给 Console;回到本页下方出现「自检结果」即说明生效。\n" +
+                                "4. 自检页「测麦克风/摄像头标签」若显示 Not supported:content_shell 真机不接原生采集," +
+                                "改用上方「R4 自测启动(假媒体设备)」再点一次(仅本次启动追加 fake 设备开关,不改环境清单)。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
