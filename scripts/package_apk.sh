@@ -18,9 +18,9 @@ say() { echo "[package] $*"; }
 summary() { echo "$*" >> "$SUMMARY" 2>/dev/null || true; }
 
 case "$AURORA_TARGET" in
-  content_shell_apk) DEFAULT_APK="ContentShell.apk" ;;
-  chrome_public_apk) DEFAULT_APK="ChromePublic.apk" ;;
-  *) DEFAULT_APK="" ;;
+  content_shell_apk) DEFAULT_APK="ContentShell.apk"; PRODUCT="core" ;;
+  chrome_public_apk) DEFAULT_APK="ChromePublic.apk"; PRODUCT="chrome" ;;
+  *) DEFAULT_APK=""; PRODUCT="core" ;;
 esac
 
 APK=""
@@ -38,7 +38,7 @@ if [ -z "$APK" ] || [ ! -f "$APK" ]; then
 fi
 
 mkdir -p "$DIST_DIR"
-OUT_APK="$DIST_DIR/aurora-core-${AURORA_ARCH}.apk"
+OUT_APK="$DIST_DIR/aurora-${PRODUCT}-${AURORA_ARCH}.apk"
 cp "$APK" "$OUT_APK"
 
 # 签名校验:优先用 Chromium 自带的 apksigner,其次 ANDROID_HOME,其次 PATH
@@ -65,4 +65,4 @@ summary "### APK"
 summary "- path: \`$OUT_APK\`"
 summary "- size: $SIZE"
 summary "- sha256: \`$SHA\`"
-echo "$SHA" > "$DIST_DIR/aurora-core-${AURORA_ARCH}.apk.sha256"
+echo "$SHA" > "$DIST_DIR/aurora-${PRODUCT}-${AURORA_ARCH}.apk.sha256"

@@ -103,6 +103,11 @@ env:
   NINJA_JOBS: '4'
   MIN_FREE_GB: '62'
   APK_RELEASE: aurora-${{ inputs.chromium_rev }}
+  # Shell(content_shell_apk) 资产沿用 aurora-core-*;chrome_public_apk 产物另用
+  # aurora-chrome-*,避免两种形态共用同一 Release 资产名互相覆盖。
+  APK_ASSET: ${{ inputs.target == 'chrome_public_apk' && format('aurora-chrome-{0}.apk', inputs.arch) || format('aurora-core-{0}.apk', inputs.arch) }}
+  APK_SHA_ASSET: ${{ inputs.target == 'chrome_public_apk' && format('aurora-chrome-{0}.apk.sha256', inputs.arch) || format('aurora-core-{0}.apk.sha256', inputs.arch) }}
+  BUILD_INFO_ASSET: ${{ inputs.target == 'chrome_public_apk' && format('aurora-build-info-chrome-{0}.txt', inputs.arch) || format('aurora-build-info-{0}.txt', inputs.arch) }}
   # 注意:GitHub 表达式里空串 '' 是假值,`cond && '' || x` 会掉到 x(arm64 因此被拼成
   # -arm64,找不到既有的 ccache-<rev> 车道而全量冷编)。两个分支都给非空串。
   CCACHE_RELEASE: ${{ inputs.arch == 'arm64' && format('ccache-{0}', inputs.chromium_rev) || format('ccache-{0}-{1}', inputs.chromium_rev, inputs.arch) }}
@@ -200,7 +205,7 @@ jobs:
           set -euo pipefail
           apk_done=false
           if gh release view "$APK_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
-              | grep -qx "aurora-core-${AURORA_ARCH}.apk"; then
+              | grep -qx "$APK_ASSET"; then
             apk_done=true
             # force_republish: 只把"本次运行之前"发布的 APK 当作可覆盖的旧产物;
             # 本次运行自己发布的(build-info run_id 相同)仍用于后续 stage 早停。
@@ -208,10 +213,10 @@ jobs:
               mkdir -p "$RUNNER_TEMP/apk-info"
               rm -f "$RUNNER_TEMP/apk-info/"*
               gh release download "$APK_RELEASE" \
-                --pattern "aurora-build-info-${AURORA_ARCH}.txt" \
+                --pattern "$BUILD_INFO_ASSET" \
                 --dir "$RUNNER_TEMP/apk-info" --clobber >/dev/null 2>&1 || true
               if grep -qx "run_id=${GITHUB_RUN_ID}" \
-                  "$RUNNER_TEMP/apk-info/aurora-build-info-${AURORA_ARCH}.txt" 2>/dev/null; then
+                  "$RUNNER_TEMP/apk-info/$BUILD_INFO_ASSET" 2>/dev/null; then
                 : # 本次运行已产出,保持早停
               else
                 apk_done=false
@@ -460,7 +465,7 @@ jobs:
           set -euo pipefail
           apk_done=false
           if gh release view "$APK_RELEASE" --json assets --jq '.assets[].name' 2>/dev/null \
-              | grep -qx "aurora-core-${AURORA_ARCH}.apk"; then
+              | grep -qx "$APK_ASSET"; then
             apk_done=true
             # force_republish: 只把"本次运行之前"发布的 APK 当作可覆盖的旧产物;
             # 本次运行自己发布的(build-info run_id 相同)仍用于后续 stage 早停。
@@ -468,10 +473,10 @@ jobs:
               mkdir -p "$RUNNER_TEMP/apk-info"
               rm -f "$RUNNER_TEMP/apk-info/"*
               gh release download "$APK_RELEASE" \
-                --pattern "aurora-build-info-${AURORA_ARCH}.txt" \
+                --pattern "$BUILD_INFO_ASSET" \
                 --dir "$RUNNER_TEMP/apk-info" --clobber >/dev/null 2>&1 || true
               if grep -qx "run_id=${GITHUB_RUN_ID}" \
-                  "$RUNNER_TEMP/apk-info/aurora-build-info-${AURORA_ARCH}.txt" 2>/dev/null; then
+                  "$RUNNER_TEMP/apk-info/$BUILD_INFO_ASSET" 2>/dev/null; then
                 : # 本次运行已产出,保持早停
               else
                 apk_done=false
@@ -629,11 +634,11 @@ jobs:
             echo "runner_image=${ImageOS:-unknown}"
             echo "run_id=${GITHUB_RUN_ID:-unknown}"
             echo "built_at=$(date -u +%FT%TZ)"
-          } > "dist/aurora-build-info-${AURORA_ARCH}.txt"
+          } > "dist/${BUILD_INFO_ASSET}"
           gh release upload "$APK_RELEASE" \
-            "dist/aurora-core-${AURORA_ARCH}.apk" \
-            "dist/aurora-core-${AURORA_ARCH}.apk.sha256" \
-            "dist/aurora-build-info-${AURORA_ARCH}.txt" --clobber
+            "dist/${APK_ASSET}" \
+            "dist/${APK_SHA_ASSET}" \
+            "dist/${BUILD_INFO_ASSET}" --clobber
 
       # 打包并上传 ccache delta(仅在尚未产出 APK 时需要;失败也要上传以保留进度)
       - name: Pack & upload ccache delta
