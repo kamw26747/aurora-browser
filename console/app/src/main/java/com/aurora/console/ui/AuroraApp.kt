@@ -79,9 +79,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
         // 0038 能力闸门:代理账密需要 0038 内核(内嵌 user:pass@ 由内核剥出装进 HttpAuthCache)。
         // 旧内核不认识新开关,含 '@' 的代理串还可能被 net::ProxyConfig::ParseFromString 拒绝,
         // 这里在启动前提示升级;不阻断(旧内核上仍可启动,只是代理认证不生效)。
-        if (store.proxyCredentials(profile.envId) != null && !control.supportsR4Features()) {
-            toast("内核包较旧(不含 41 补丁):代理账密认证/扬声器数量收敛/轨道标签伪装不生效,请升级 Aurora Core 内核包")
-        }
+        val needsNewKernel = store.proxyCredentials(profile.envId) != null && !control.supportsR4Features()
         // launch() 内部对"未安装 / 启动失败"已经给 Toast,这里只报成功路径
         if (control.launch(profile)) {
             launchRecords = control.records()
@@ -92,6 +90,12 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                     "已请求启动:${profile.name}"
                 },
             )
+            // 0038 能力闸门:proxy 账密需要 0038 内核(内嵌 user:pass@ 由内核剥出装进 HttpAuthCache)。
+            // 旧内核不认识新开关,含 '@' 的代理串还可能被 net::ProxyConfig::ParseFromString 拒绝,
+            // 这里在启动后提示升级(后发 Toast 覆盖上一条,保证看得见);不阻断启动。
+            if (needsNewKernel) {
+                toast("内核包较旧(不含 R4 补丁):代理账密认证/扬声器数量收敛/轨道标签伪装不生效,请升级 Aurora Core 内核包")
+            }
         }
     }
 

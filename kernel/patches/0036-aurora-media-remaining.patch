@@ -1,4 +1,4 @@
-From a1593f0ecd36aa5390226f57c734f09703984730 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Aurora Browser Authors <aurora@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 07:08:45 +0800
 Subject: [PATCH] =?UTF-8?q?0036:=20media-remaining=20(audiooutput=20?=
@@ -33,11 +33,11 @@ Content-Transfer-Encoding: 8bit
  content/browser/media/media_devices_util.cc   | 15 +++-
  content/browser/media/media_devices_util.h    |  3 +
  .../renderer_host/aurora_env_switches.cc      |  2 +
- .../media/media_devices_manager.cc            | 13 ++++
- .../public/browser/content_browser_client.cc  |  9 +++
+ .../media/media_devices_manager.cc            | 13 +++
+ .../public/browser/content_browser_client.cc  |  9 ++
  .../blink/renderer/modules/mediastream/DEPS   |  2 +
- .../mediastream/media_stream_track_impl.cc    | 76 +++++++++++++++++++
- 9 files changed, 122 insertions(+), 4 deletions(-)
+ .../mediastream/media_stream_track_impl.cc    | 90 +++++++++++++++++++
+ 9 files changed, 136 insertions(+), 4 deletions(-)
 
 diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
 index 9f206fd..2e6383a 100644
@@ -240,7 +240,7 @@ index fac2651..fe9eb28 100644
      "+base/containers/flat_map.h",
      "+base/memory/singleton.h",
 diff --git a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
-index ac99c41..923e691 100644
+index ac99c41..caf052b 100644
 --- a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
 +++ b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
 @@ -26,11 +26,13 @@
@@ -265,7 +265,7 @@ index ac99c41..923e691 100644
  #include "third_party/blink/renderer/platform/wtf/text/format.h"
  #include "third_party/blink/renderer/platform/wtf/vector.h"
  
-@@ -336,7 +339,80 @@ String MediaStreamTrackImpl::id() const {
+@@ -336,7 +339,94 @@ String MediaStreamTrackImpl::id() const {
    return component_->Id();
  }
  
@@ -278,11 +278,16 @@ index ac99c41..923e691 100644
 +// already rewrites enumerateDevices() labels with per-environment synthetic
 +// ones. The renderer receives the device id already HMAC'd with the
 +// environment salt (MediaStreamManager::TranslateDeviceIdToSourceId), i.e.
-+// the exact same device_id enumerateDevices() hands to the page, so we can
-+// pick the same synthetic label (same pools, same first-8-hex-digits index)
-+// as AuroraSpoofedDeviceLabel() in content/browser/media/media_devices_util.cc.
++// the exact same device_id enumerateDevices() hands to the page (the salted
++// HMAC id; or "default"/"communications" which Chromium leaves untouched), so
++// we can pick the same synthetic label (same pools, same first-8-hex-digits
++// index) as AuroraSpoofedDeviceLabel() in
++// content/browser/media/media_devices_util.cc.
++// NOTE: the id is MediaStreamSource::Id() (== MediaStreamDevice.id), NOT
++// MediaStreamComponent::Id(): the latter is the per-track random UUID exposed
++// as MediaStreamTrack.id (36 chars), never a device id.
 +// Non-device tracks (canvas capture, WebAudio destinations, ...) have ids that
-+// are not 64-hex and keep their native label.
++// are neither 64-hex nor default/communications and keep their native label.
 +const char* AuroraSpoofedTrackLabel(const String& exposed_id,
 +                                   MediaStreamSource::StreamType type) {
 +  static constexpr const char* kAudioPool[] = {
@@ -295,24 +300,30 @@ index ac99c41..923e691 100644
 +      "External camera 0"};
 +  StringUtf8Adaptor id_utf8(exposed_id);
 +  const std::string_view s = id_utf8.AsStringView();
-+  if (s.size() != 64) {
-+    return nullptr;
-+  }
 +  uint32_t index = 0;
-+  for (size_t i = 0; i < s.size(); ++i) {
-+    const char c = s[i];
-+    uint32_t nibble = 0;
-+    if (c >= '0' && c <= '9') {
-+      nibble = static_cast<uint32_t>(c - '0');
-+    } else if (c >= 'a' && c <= 'f') {
-+      nibble = static_cast<uint32_t>(c - 'a' + 10);
-+    } else if (c >= 'A' && c <= 'F') {
-+      nibble = static_cast<uint32_t>(c - 'A' + 10);
-+    } else {
++  if (s == "default" || s == "communications") {
++    // Browser-side GetHMACForRawMediaDeviceID() passes these two pseudo ids
++    // through unchanged; AuroraSpoofedDeviceLabel() then parses index 0.
++    index = 0;
++  } else {
++    if (s.size() != 64) {
 +      return nullptr;
 +    }
-+    if (i < 8) {
-+      index = (index << 4) | nibble;
++    for (size_t i = 0; i < s.size(); ++i) {
++      const char c = s[i];
++      uint32_t nibble = 0;
++      if (c >= '0' && c <= '9') {
++        nibble = static_cast<uint32_t>(c - '0');
++      } else if (c >= 'a' && c <= 'f') {
++        nibble = static_cast<uint32_t>(c - 'a' + 10);
++      } else if (c >= 'A' && c <= 'F') {
++        nibble = static_cast<uint32_t>(c - 'A' + 10);
++      } else {
++        return nullptr;
++      }
++      if (i < 8) {
++        index = (index << 4) | nibble;
++      }
 +    }
 +  }
 +  if (type == MediaStreamSource::kTypeAudio) {
@@ -335,12 +346,15 @@ index ac99c41..923e691 100644
 +}  // namespace
 +
  String MediaStreamTrackImpl::label() const {
-+  // Aurora(0036): see AuroraSpoofedTrackLabel() above.
++  // Aurora(0036): see AuroraSpoofedTrackLabel() above. Source()->Id() carries
++  // the salted device id (component_->Id() is the random track UUID).
 +  if (AuroraTrackLabelSpoofingEnabled()) {
-+    if (const char* spoofed =
-+            AuroraSpoofedTrackLabel(component_->Id(),
-+                                    component_->GetSourceType())) {
-+      return String(spoofed);
++    if (MediaStreamSource* source = component_->Source()) {
++      if (const char* spoofed =
++              AuroraSpoofedTrackLabel(source->Id(),
++                                      component_->GetSourceType())) {
++        return String(spoofed);
++      }
 +    }
 +  }
    return component_->GetSourceName();

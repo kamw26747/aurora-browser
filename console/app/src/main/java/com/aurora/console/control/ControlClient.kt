@@ -96,8 +96,7 @@ class ControlClient(
      * getUserMedia track.label 伪装、VideoFrame.copyTo 画布噪声。用"槽 1 子进程服务"组件
      * 做能力标记(0034 槽 Activity + 0035 槽 1 服务与 R4 同包发布)。
      */
-    fun supportsR4Features(): Boolean =
-        shell.isInstalled() && shell.supportsEnvSlots() && shell.supportsSlot1Services()
+    fun supportsR4Features(): Boolean = shell.supportsR4Features()
 
     /** 启动时是否把内核窗口指向本机自检页(默认开;关闭则沿用内核默认的 about:blank)。 */
     fun selfTestEnabled(): Boolean = prefs.getBoolean(KEY_SELF_TEST, true)

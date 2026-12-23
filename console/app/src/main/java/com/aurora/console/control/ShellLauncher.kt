@@ -63,6 +63,10 @@ class ShellLauncher(
         const val ACTION_STOP_ENV = "org.aurora.action.STOP_ENV"
         /** 0035 契约:槽 1 独立 privileged 子进程服务类名(41 补丁内核包的组件标记)。 */
         const val SLOT1_PRIVILEGED_SERVICE = "org.chromium.content_shell_apk.AuroraEnv1PrivilegedProcessService0"
+        /** 0036 新增开关名(编译进内核 lib,用于识别含 R4 补丁的内核包)。 */
+        const val R4_MARKER = "fingerprint-media-audio-output-count"
+        private const val KEY_R4_STAMP = "r4_probe_stamp"
+        private const val KEY_R4_SUPPORTED = "r4_probe_supported"
         /** 并行槽数量(与内核 manifest 的 AuroraEnv*Activity 数量一致)。 */
         const val MAX_SLOTS = 2
         /** 同槽换环境:发停止动作后等内核进程退出的时间。 */
@@ -114,7 +118,7 @@ class ShellLauncher(
         true
     }.getOrDefault(false)
 
-    /** 0035:内核是否带槽 1 独立子进程服务(同时用作 0036~0038 的 R4 内核包能力标记)。 */
+    /** 0035:内核是否带槽 1 独立子进程服务。 */
     fun supportsSlot1Services(): Boolean = runCatching {
         @Suppress("DEPRECATION")
         context.packageManager.getServiceInfo(
@@ -123,6 +127,77 @@ class ShellLauncher(
         )
         true
     }.getOrDefault(false)
+
+    /**
+     * 0036~0038(R4)内核能力:manifest 组件在 0034/0035 就有,区分不出 38 vs 40 补丁包,
+     * 所以按 APK 内的开关字面量 `fingerprint-media-audio-output-count`(0036 新增,编译进
+     * libcontent_shell_content_view.so)做版本闸门;结果按 APK 更新时间+大小缓存,只在换包后扫一次。
+     */
+    fun supportsR4Features(): Boolean {
+        if (!isInstalled() || !supportsEnvSlots() || !supportsSlot1Services()) return false
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val pkg = context.packageManager.getPackageInfo(SHELL_PACKAGE, 0)
+            val sourceDir = pkg.applicationInfo?.sourceDir ?: return false
+            val stamp = "${pkg.lastUpdateTime}:${java.io.File(sourceDir).length()}"
+            val prefs = slotPrefs
+            if (prefs.getString(KEY_R4_STAMP, null) == stamp) {
+                return prefs.getBoolean(KEY_R4_SUPPORTED, false)
+            }
+            val found = apkContainsMarker(sourceDir, R4_MARKER.toByteArray(Charsets.US_ASCII))
+            prefs.edit().putString(KEY_R4_STAMP, stamp).putBoolean(KEY_R4_SUPPORTED, found).apply()
+            found
+        }.getOrDefault(false)
+    }
+
+    /** 流式扫描 APK 里的 .so/.dex 是否含指定字节串(不整包读入内存)。 */
+    private fun apkContainsMarker(apkPath: String, needle: ByteArray): Boolean {
+        if (needle.isEmpty()) return false
+        java.util.zip.ZipFile(apkPath).use { zip ->
+            val entries = zip.entries()
+            val buf = ByteArray(1 shl 20)
+            val carry = ByteArray(needle.size - 1)
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val name = entry.name
+                if (!name.endsWith(".so") && !name.endsWith(".dex")) continue
+                zip.getInputStream(entry).use { input ->
+                    var carryLen = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        // 先查跨块边界:carry + buf 前缀
+                        if (carryLen > 0 && n >= 0) {
+                            val joined = ByteArray(carryLen + minOf(n, needle.size - 1))
+                            System.arraycopy(carry, 0, joined, 0, carryLen)
+                            System.arraycopy(buf, 0, joined, carryLen, joined.size - carryLen)
+                            if (indexOf(joined, needle) >= 0) return true
+                        }
+                        if (indexOf(buf, needle, n) >= 0) return true
+                        // 保留块尾 needle.size-1 字节,处理跨块匹配
+                        val keep = minOf(needle.size - 1, n)
+                        System.arraycopy(buf, n - keep, carry, 0, keep)
+                        carryLen = keep
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    /** 在 data[0..len) 中查找 needle 的下标;找不到返回 -1。 */
+    private fun indexOf(data: ByteArray, needle: ByteArray, len: Int = data.size): Int {
+        val last = len - needle.size
+        if (last < 0) return -1
+        outer@ for (i in 0..last) {
+            for (j in needle.indices) {
+                if (data[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
+    }
 
     /** 某个槽当前记录的环境 ID(最近一次成功启动进该槽的 envId),没有则 null。 */
     fun slotOwner(slot: Int): String? =
