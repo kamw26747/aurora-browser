@@ -10,11 +10,12 @@ Content-Transfer-Encoding: 8bit
 
 ---
  content/browser/storage_partition_impl.cc     | 72 ++++++++++++++++++-
+ net/http/http_auth_cache.h                    | 20 ++++++
  net/http/http_auth_controller.cc              | 19 +++++
  net/http/http_auth_controller.h               |  6 ++
  services/network/network_context.cc           | 17 +++++
  .../public/mojom/network_context.mojom        |  6 ++
- 5 files changed, 117 insertions(+), 3 deletions(-)
+ 6 files changed, 137 insertions(+), 3 deletions(-)
 
 diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
 index dceed32..f034827 100644
@@ -115,6 +116,44 @@ index dceed32..f034827 100644
        }
        continue;
      }
+diff --git a/net/http/http_auth_cache.h b/net/http/http_auth_cache.h
+index 1fbbbc4..d2028a9 100644
+--- a/net/http/http_auth_cache.h
++++ b/net/http/http_auth_cache.h
+@@ -243,6 +243,22 @@ class NET_EXPORT HttpAuthCache {
+     return key_server_entries_by_network_anonymization_key_;
+   }
+ 
++  // Aurora(0038): default proxy credentials for this context, parsed from
++  // --fingerprint-proxy's embedded "user:pass@". HttpAuthController consults
++  // this when a proxy challenges (407 / CONNECT) and no identity is cached,
++  // so the environment authenticates automatically instead of surfacing the
++  // embedder's login prompt. Empty = native challenge flow.
++  void SetAuroraProxyCredentials(const AuthCredentials& credentials) {
++    aurora_proxy_credentials_ = credentials;
++    has_aurora_proxy_credentials_ = !credentials.Empty();
++  }
++  bool has_aurora_proxy_credentials() const {
++    return has_aurora_proxy_credentials_;
++  }
++  const AuthCredentials& aurora_proxy_credentials() const {
++    return aurora_proxy_credentials_;
++  }
++
+  private:
+   struct EntryMapKey {
+     EntryMapKey(const url::SchemeHostPort& scheme_host_port,
+@@ -278,6 +294,10 @@ class NET_EXPORT HttpAuthCache {
+ 
+   bool key_server_entries_by_network_anonymization_key_;
+ 
++  // Aurora(0038): see SetAuroraProxyCredentials() above.
++  AuthCredentials aurora_proxy_credentials_;
++  bool has_aurora_proxy_credentials_ = false;
++
+   EntryMap entries_;
+ };
+ 
 diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
 index 7d9f226..da69b4d 100644
 --- a/net/http/http_auth_controller.cc
