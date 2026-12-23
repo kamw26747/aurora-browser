@@ -1,0 +1,286 @@
+From 004000400040004000400040004000400040004000400040 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:00:00 +0800
+Subject: [PATCH] 0040: Chrome 形态环境引导(AsyncInitializationActivity 写清单 + --user-data-dir + --disable-fre)
+
+背景(M2a 切 chrome_public_apk,见 docs/08 §7):
+- 探针构建(run 51321164197)证明 41 条补丁在 chrome_public_apk 上编译通过、
+  98.92% 命中 Shell 冷缓存,ChromePublic.apk 381MiB、v2 签名有效;
+- Shell 0030 的入口契约(Activity 读 aurora.envId/aurora.envSwitches -> 写
+  <filesDir>/AuroraEnvs/<envId>/aurora-env.switches + 追加 --user-data-dir)
+  不能照搬到 Chrome:Chrome 的 Application(SplitCompatApplication)在
+  attachBaseContext 里就加载原生库并把 CommandLine 切到 native(FeatureList
+  初始化),早于任何 Activity;但完整浏览器进程(ChromeMain ->
+  InitializeUserDataDir / FirstRunFlowSequencer)要到 Activity.onCreate 之后的
+  handlePostNativeStartup 才启动。因此在 AsyncInitializationActivity 的 final
+  onCreate 最前面追加 --user-data-dir 仍然来得及被 ChromeMain 读到。
+
+改动(仅 Android Java,不改 C++):
+1) chrome/android/java/src/org/chromium/chrome/browser/init/
+   AsyncInitializationActivity.java:
+   - final onCreate 最前面调用 applyAuroraEnvFromIntent(this, getIntent());
+   - 新增环境引导:校验 envId(同 Shell:[A-Za-z0-9._-],1..64),在
+     <filesDir>/AuroraEnvs/<envId>/profile 建目录,原子写
+     aurora-env.switches,再 appendSwitchWithValue("user-data-dir", profile);
+     静态 sAuroraEnvApplied 保证同一进程只应用一次(Activity 重建不再重复追加);
+   - 所有 Aurora Chrome 启动都 appendSwitch("disable-fre")
+     (ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE),新 Profile 首启跳过
+     欢迎/登录/搜索引擎选择等 FRE,直接进请求 URL;
+   - 新增 maybeBlockAuroraEnvChange():同进程收到不同 envId 的 onNewIntent 时
+     Toast + finishAndRemoveTask + killProcess,避免旧 Profile 打开新环境 URL。
+2) chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java:
+   - onNewIntent(Intent, Intent) 开头调用 maybeBlockAuroraEnvChange();同 envId
+     返回 false,交回 Chrome 正常开新标签。
+
+入口组件:ChromeTabbedActivity 在 chrome/android/java/AndroidManifest.xml 里
+本来就 android:exported="true",本次不改 manifest/不新增类(避免动
+java_sources.gni);Console 侧(M2 合主线时)用显式组件
+org.chromium.chrome/org.chromium.chrome.browser.ChromeTabbedActivity +
+ACTION_VIEW + aurora extras 启动。Shell 的 aurora.envId/aurora.envSwitches 契约
+与清单路径保持逐字一致,0003/0004b 的"向上 5 层找 aurora-env.switches"在
+Chrome Profile 路径(<profile>/Default 或 <profile>)同样命中。
+
+范围:仅 ChromePublic 单槽(M2a);双槽并行(M2b)与遥测在 chrome 层的关闭
+(组件更新/Variations/Safe Browsing 等)另起补丁;Shell 形态原有 0030/0034/0035
+不受影响(它们改的是 content/shell,chrome 目标不编译)。
+
+验证:待 x64 chrome 包 ReDroid:显式组件带 extras 启动 -> 清单落盘、
+<filesDir>/AuroraEnvs/<envId>/profile 生成、URL 打开、无 FRE;指纹 9 段与
+Shell 对照;换 env force-stop 后 A/B 隔离。
+
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+index 4641ad7..61ae2b6 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/ChromeTabbedActivity.java
+@@ -186,6 +186,7 @@ import org.chromium.chrome.browser.incognito.IncognitoUtils;
+ import org.chromium.chrome.browser.incognito.IncognitoWindowNightModeStateProvider;
+ import org.chromium.chrome.browser.incognito_window.PreAttachIntentObserver;
+ import org.chromium.chrome.browser.init.ActivityProfileProvider;
++import org.chromium.chrome.browser.init.AsyncInitializationActivity;
+ import org.chromium.chrome.browser.intents.BrowserIntentUtils;
+ import org.chromium.chrome.browser.intents.BrowserIntentUtils.TabOpenType;
+ import org.chromium.chrome.browser.latency_injection.StartupLatencyInjector;
+@@ -2045,6 +2046,11 @@ public class ChromeTabbedActivity extends ChromeActivity implements PreAttachInt
+     @Override
+     public void onNewIntent(Intent newIntent, Intent oldIntent) {
+         try (TraceEvent e = TraceEvent.scoped("ChromeTabbedActivity.onNewIntent")) {
++            // Aurora(0040): 单进程只承载一个环境 Profile;换环境的新 Intent 结束进程,
++            // 由 Console 重新启动新进程。同 envId 不受影响。
++            if (AsyncInitializationActivity.maybeBlockAuroraEnvChange(this, newIntent)) {
++                return;
++            }
+             mIntentHandlingTimeMs = SystemClock.uptimeMillis();
+ 
+             // The intent to use in maybeDispatchExplicitMainViewIntent(). We're explicitly
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index d866d1c..b4c1634 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -22,6 +22,7 @@ import androidx.annotation.CallSuper;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.AconfigFlaggedApiDelegate;
++import org.chromium.base.CommandLine;
+ import org.chromium.base.IntentUtils;
+ import org.chromium.base.Log;
+ import org.chromium.base.ResettersForTesting;
+@@ -46,6 +47,7 @@ import org.chromium.chrome.browser.WarmupManager;
+ import org.chromium.chrome.browser.base.ColdStartTracker;
+ import org.chromium.chrome.browser.firstrun.FirstRunFlowSequencer;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
++import org.chromium.chrome.browser.flags.ChromeSwitches;
+ import org.chromium.chrome.browser.incognito.IncognitoUtils;
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcherProvider;
+@@ -71,6 +73,11 @@ import org.chromium.ui.base.WindowAndroid;
+ import org.chromium.ui.display.DisplayUtil;
+ import org.chromium.ui.widget.Toast;
+ 
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++
+ /**
+  * An activity that talks with application and activity level delegates for async initialization.
+  */
+@@ -86,6 +93,30 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     public static final String TAG_PERSIST_ACROSS_REBOOTS = "PersistAcrossReboots";
+     public static final String TAG_MULTI_INSTANCE = "MultiInstance";
+ 
++    // Aurora(0040): Chrome 形态的环境启动契约(与 Shell 0030 对齐):
++    // Intent extra `aurora.envId` + `aurora.envSwitches`(String[]) 启动时,把开关
++    // 清单原子写到 <filesDir>/AuroraEnvs/<envId>/aurora-env.switches,并把
++    // --user-data-dir 指到 <envId>/profile,让 0003/0004b 按 Profile 目录树读清单,
++    // 同时每个环境拥有独立持久化的 Profile。
++    //
++    // 时机说明:Chrome 的 Application(SplitCompatApplication 的 attachBaseContext)会
++    // 早于 Activity 加载原生库并把 CommandLine 切到 native(FeatureList 初始化);
++    // 但完整浏览器进程(ChromeMain -> InitializeUserDataDir/首次运行判定)要到
++    // Activity.onCreate 之后的 handlePostNativeStartup 才启动,所以在本类 final
++    // onCreate 的最前面追加命令行仍来得及(--user-data-dir / --disable-fre 都在
++    // 那一阶段读取)。CommandLine 一旦切到 native,appendSwitch* 会走 JNI 改同一份
++    // native CommandLine::ForCurrentProcess(),对本进程后续启动步骤可见。
++    public static final String AURORA_ENV_ID_KEY = "aurora.envId";
++    public static final String AURORA_ENV_SWITCHES_KEY = "aurora.envSwitches";
++    private static final String AURORA_TAG = "AuroraChrome";
++    private static final String AURORA_ENVS_DIR = "AuroraEnvs";
++    private static final String AURORA_SWITCHES_FILE = "aurora-env.switches";
++    private static final String AURORA_PROFILE_DIR = "profile";
++    private static final String AURORA_USER_DATA_DIR_SWITCH = "user-data-dir";
++
++    private static volatile @Nullable String sAuroraEnvId;
++    private static volatile boolean sAuroraEnvApplied;
++
+     protected final Handler mHandler;
+ 
+     private final NativeInitializationController mNativeInitializationController =
+@@ -347,6 +378,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     @SuppressLint("MissingSuperCall") // Called in onCreateInternal.
+     protected final void onCreate(@Nullable Bundle savedInstanceState) {
+         TraceEvent.begin("AsyncInitializationActivity.onCreate()");
++        // Aurora(0040): 环境引导必须在任何 Chrome 启动逻辑(含首次运行判定/浏览器
++        // 进程启动)之前执行;Activity 重建会再次进来,由 sAuroraEnvApplied 保证
++        // 同一进程只应用一次。
++        applyAuroraEnvFromIntent(this, getIntent());
+         if (ChromeFeatureList.sClearIntentWhenRecreated.isEnabled()) {
+             setIntent(
+                     IntentHandler.rewriteFromHistoryIntent(
+@@ -433,6 +468,134 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return LaunchIntentDispatcher.Action.CONTINUE;
+     }
+ 
++    /**
++     * Aurora(0040): 处理环境启动 Intent(extra `aurora.envId` + `aurora.envSwitches`)。
++     *
++     * 写环境清单并把 --user-data-dir 指到本环境 Profile 目录;同时给所有 Aurora Chrome
++     * 启动追加 --disable-fre,跳过首次运行引导(新 Profile 首次启动不会卡在欢迎/登录/搜索
++     * 引擎选择页,直接进入请求的 URL)。无 Aurora extra 时仅追加 --disable-fre,其余保持
++     * Chrome 默认行为。
++     */
++    private static boolean applyAuroraEnvFromIntent(Context context, @Nullable Intent intent) {
++        if (intent == null) return false;
++        if (sAuroraEnvApplied) {
++            String currentEnvId = sAuroraEnvId;
++            String requestedEnvId = intent.getStringExtra(AURORA_ENV_ID_KEY);
++            return currentEnvId != null && currentEnvId.equals(requestedEnvId);
++        }
++        // 所有 Aurora Chrome 启动都跳过首次运行引导;Chrome 自身的 CommandLine 开关由
++        // FirstRunFlowSequencer.checkIfFirstRunIsNecessary() 读取。
++        if (!CommandLine.getInstance().hasSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)) {
++            CommandLine.getInstance().appendSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE);
++        }
++        String envId = intent.getStringExtra(AURORA_ENV_ID_KEY);
++        String[] switches = intent.getStringArrayExtra(AURORA_ENV_SWITCHES_KEY);
++        if (envId == null || envId.isEmpty() || switches == null || switches.length == 0) {
++            return false;
++        }
++        if (!isValidAuroraEnvId(envId)) {
++            Log.e(AURORA_TAG, "invalid envId, ignoring env launch: %s", envId);
++            return false;
++        }
++        File envDir = new File(new File(context.getFilesDir(), AURORA_ENVS_DIR), envId);
++        File profileDir = new File(envDir, AURORA_PROFILE_DIR);
++        if (!profileDir.isDirectory() && !profileDir.mkdirs()) {
++            Log.e(AURORA_TAG, "failed to create profile dir: %s", profileDir);
++            return false;
++        }
++        File switchesFile = new File(envDir, AURORA_SWITCHES_FILE);
++        if (!writeAuroraEnvSwitches(switchesFile, switches)) {
++            Log.e(AURORA_TAG, "failed to write env switches: %s", switchesFile);
++            return false;
++        }
++        CommandLine.getInstance()
++                .appendSwitchWithValue(
++                        AURORA_USER_DATA_DIR_SWITCH, profileDir.getAbsolutePath());
++        sAuroraEnvId = envId;
++        sAuroraEnvApplied = true;
++        Log.i(
++                AURORA_TAG,
++                "env=%s switches=%d profile=%s",
++                envId,
++                switches.length,
++                profileDir);
++        return true;
++    }
++
++    /**
++     * Aurora(0040): 同一进程收到不同 envId 的新 Intent 时(Chrome 单进程单 Profile),
++     * 结束任务并杀掉本进程,让 Console 重新启动得到干净的新进程;同 envId 返回 false
++     * 交回 Chrome 正常处理(如新开标签打开链接)。
++     */
++    public static boolean maybeBlockAuroraEnvChange(
++            AsyncInitializationActivity activity, @Nullable Intent newIntent) {
++        if (!sAuroraEnvApplied || newIntent == null) return false;
++        String currentEnvId = sAuroraEnvId;
++        String newEnvId = newIntent.getStringExtra(AURORA_ENV_ID_KEY);
++        if (newEnvId == null || newEnvId.isEmpty() || newEnvId.equals(currentEnvId)) {
++            return false;
++        }
++        Log.w(
++                AURORA_TAG,
++                "env changed in same process (%s -> %s), finishing and killing process",
++                currentEnvId,
++                newEnvId);
++        android.widget.Toast.makeText(
++                        activity,
++                        "环境已切换,请重新从 Aurora Console 启动",
++                        android.widget.Toast.LENGTH_LONG)
++                .show();
++        activity.finishAndRemoveTask();
++        android.os.Process.killProcess(android.os.Process.myPid());
++        return true;
++    }
++
++    /** envId 只允许字母数字与 `.`/`-`/`_`(Console 生成 `env_<26 位>`),拒绝路径分隔符。 */
++    private static boolean isValidAuroraEnvId(String envId) {
++        if (envId.isEmpty() || envId.length() > 64) return false;
++        if (envId.equals(".") || envId.equals("..")) return false;
++        for (int i = 0; i < envId.length(); i++) {
++            char c = envId.charAt(i);
++            boolean ok =
++                    (c >= 'a' && c <= 'z')
++                            || (c >= 'A' && c <= 'Z')
++                            || (c >= '0' && c <= '9')
++                            || c == '_'
++                            || c == '-'
++                            || c == '.';
++            if (!ok) return false;
++        }
++        return true;
++    }
++
++    /** 原子写清单(先 .tmp 再 rename):内核按 (路径, mtime) 缓存解析结果。 */
++    private static boolean writeAuroraEnvSwitches(File target, String[] switches) {
++        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
++        StringBuilder sb = new StringBuilder();
++        sb.append("# Aurora env switches - written by AuroraChrome\n");
++        for (String raw : switches) {
++            String line = raw.trim();
++            if (line.isEmpty() || line.charAt(0) == '#') continue;
++            sb.append(line).append('\n');
++        }
++        try (FileOutputStream out = new FileOutputStream(tmp)) {
++            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
++            out.getFD().sync();
++        } catch (IOException e) {
++            Log.e(AURORA_TAG, "write failed: " + tmp, e);
++            tmp.delete();
++            return false;
++        }
++        if (!tmp.renameTo(target)) {
++            target.delete();
++            if (!tmp.renameTo(target)) {
++                tmp.delete();
++                return false;
++            }
++        }
++        return true;
++    }
++
+     /**
+      * @return true if will proceed with Activity creation, false if will abort.
+      */
+-- 
+2.43.0
