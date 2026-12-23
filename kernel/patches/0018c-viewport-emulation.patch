@@ -19,16 +19,20 @@ DPR 2.625 时,innerWidth 和 screen.width 对不上,站点可直接判定。
   WebFrameWidgetImpl::ApplyVisualPropertiesSizing() —— 主 frame widget 首次
   收到 VisualProperties 且当前没有 DeviceEmulator 时,按环境开关调用
   EnableDeviceEmulation(DeviceEmulationParams):
-    * view_size = screen_size = --fingerprint-screen-width x
-      --fingerprint-screen-height(CSS 像素,与 0018 同一对开关)
+    * screen_size = --fingerprint-screen-width x --fingerprint-screen-height
+      (CSS 像素,与 0018 同一对开关);view_size 宽同屏宽,mobile/tablet 高度
+      取 screen_height - 84(浏览器 UI:状态栏+地址栏/工具栏)>204 时,desktop
+      与 screen 同高 —— 真机 Android Chrome 的 innerHeight/visualViewport
+      恒小于 screen.height,避免 innerHeight==screen.height 被站点/creepjs
+      判 hasVvpScreenRes(详见文末 2026-12-24 更新)
     * device_scale_factor = --fingerprint-device-scale-factor(缺省/非法则不设,
       保留真实 DPR,校验口径同 0018)
     * --fingerprint-form-factors=desktop -> EmulatedScreenType::kDesktop
       (桌面视口 profile,不启用移动 viewport meta 布局);mobile/tablet ->
       kMobile(启用移动视口布局,即 <meta name=viewport> 的 width=device-width
       生效,与 Android Chrome 一致)
-    * scale = min(1, 真实窗口 DIP 尺寸 / 仿真尺寸):仿真屏比真实窗口大时等比
-      缩小显示不裁切;更小则 1:1
+    * scale = min(1, 真实窗口 DIP 宽/仿真宽, 真实窗口 DIP 高/仿真视口高):
+      仿真视口比真实窗口大时等比缩小显示不裁切;更小则 1:1
   之后每次 VisualProperties 都走既有的 ScreenMetricsEmulator 分支(上游代码
   已有);ScreenMetricsEmulator 会把真实 DPR 留给合成器保证栅格清晰,并在
   Blink 侧用仿真的 ScreenInfo(尺寸/DPR)驱动布局与媒体查询,所以一次注入
@@ -46,13 +50,20 @@ DPR 2.625 时,innerWidth 和 screen.width 对不上,站点可直接判定。
 一致);桌面人格下 outer* 仍按原窗口尺寸;真实栅格仍按原生 DPR 渲染(上游
 DevTools 设计,JS/媒体查询看到的是仿真 DPR)。
 
-验证:patches_check 29 条顺序重放;真机/模拟器回归期望 env.consistency 的
+更新(2026-12-24,41 补丁轮):mobile/tablet 的 view_size.height 改为
+screen_height - 84(>204 时),scale 高度比改按 view_size 算;desktop 不变。
+这样 innerHeight/visualViewport.height/outerHeight(移动 profile)均小于
+screen.height,不再命中 creepjs likeHeadless 的 hasVvpScreenRes;页面纵向
+可视区略增、可滚动可达性不变(仍保证视口整体放进真实窗口)。
+
+验证:patches_check 顺序重放;真机/模拟器回归期望 env.consistency 的
 innerEqualsScreenWidth / clientWidthEqualsInner / resolutionMatchesDpr 在
-A、B 两环境均为 true,且 A 两次一致、A/B 屏幕/DPR 不同。
+A、B 两环境均为 true、innerHeightEqualsScreenHeight 为 false(mobile/tablet),
+且 A 两次一致、A/B 屏幕/DPR 不同。
 
 ---
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index 12a7052..ae9efe4 100644
+index 12a7052..43c8484 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 @@ -39,6 +39,7 @@
@@ -79,7 +90,7 @@ index 12a7052..ae9efe4 100644
  #include "components/viz/common/resources/transferable_resource.h"
  #include "third_party/blink/public/common/features.h"
  #include "third_party/blink/public/common/features_generated.h"
-@@ -2381,6 +2384,85 @@ void WebFrameWidgetImpl::ApplyVisualPropertiesSizing(
+@@ -2381,6 +2384,96 @@ void WebFrameWidgetImpl::ApplyVisualPropertiesSizing(
        View()->CancelPagePopup();
      }
  
@@ -126,14 +137,25 @@ index 12a7052..ae9efe4 100644
 +        // viewport meta); mobile/tablet keep the mobile profile.
 +        const std::string form_factors = command_line->GetSwitchValueASCII(
 +            ::switches::kFingerprintFormFactors);
-+        params.screen_type =
-+            form_factors == "desktop"
-+                ? mojom::blink::EmulatedScreenType::kDesktop
-+                : mojom::blink::EmulatedScreenType::kMobile;
-+        params.view_size = gfx::Size(emulated_width, emulated_height);
++        const bool is_desktop = form_factors == "desktop";
++        params.screen_type = is_desktop
++                                 ? mojom::blink::EmulatedScreenType::kDesktop
++                                 : mojom::blink::EmulatedScreenType::kMobile;
++        // Aurora(0018c): on a real mobile browser the viewport is shorter than
++        // the screen by the status bar + toolbar, so innerHeight and
++        // visualViewport.height are always below screen.height (matching a
++        // real device instead of exposing a viewport that covers the whole
++        // screen, which creepjs flags as hasVvpScreenRes). The page still
++        // fits inside the real window; desktop personas keep the full height.
++        static constexpr int kMobileBrowserUiHeightCss = 84;
++        int view_height = emulated_height;
++        if (!is_desktop && emulated_height > kMobileBrowserUiHeightCss + 120) {
++          view_height = emulated_height - kMobileBrowserUiHeightCss;
++        }
++        params.view_size = gfx::Size(emulated_width, view_height);
 +        params.screen_size = gfx::Size(emulated_width, emulated_height);
-+        // Shrink to fit the real window when the emulated screen is larger, so
-+        // the page is never clipped; smaller emulated screens stay 1:1.
++        // Shrink to fit the real window when the emulated viewport is larger,
++        // so the page is never clipped; smaller viewports stay 1:1.
 +        const float real_dsf =
 +            visual_properties.screen_infos.current().device_scale_factor;
 +        if (real_dsf > 0.0f) {
@@ -144,7 +166,7 @@ index 12a7052..ae9efe4 100644
 +          if (real_width_dips > 0.0f && real_height_dips > 0.0f) {
 +            params.scale = std::min(
 +                1.0f, std::min(real_width_dips / emulated_width,
-+                               real_height_dips / emulated_height));
++                               real_height_dips / view_height));
 +          }
 +        }
 +        // Zero keeps the real device scale factor when the switch is absent

@@ -1,0 +1,154 @@
+From 003900390039003900390039003900390039003900390039 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 24 Dec 2026 10:00:00 +0800
+Subject: [PATCH] 0039: 通知权限默认 ASK(Notification.permission=default,匹配真机 Android Chrome)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+背景(creepjs likeHeadless 16 项拆分,见 docs/07 R4 段):content_shell 的
+ShellPermissionManager::GetPermissionStatus() 对 NOTIFICATIONS 返回 DENIED,
+页面里 Notification.permission 恒为 "denied";真机 Android Chrome 首次访问
+（未授权）是 "default",navigator.permissions.query({name:'notifications'})
+是 "prompt"。creepjs 的 likeHeadless 因此命中 notificationIsDenied(以及
+hasPermissionsBug 的触发条件之一)。
+
+改动:
+- content/shell/browser/shell_permission_manager.{h,cc}:
+  构造函数接收 Profile 路径(缺省空);GetPermissionStatus() 在
+  permission_type == NOTIFICATIONS 且当前处于 Aurora 指纹环境时返回
+  blink::mojom::PermissionStatus::ASK。指纹判定复用 0004b 的
+  content::aurora::ReadEnvSwitchesForPartition(profile_path)(有清单读清单,
+  无清单/空路径由 0028 回退浏览器进程命令行),从环境开关里找 "fingerprint"。
+  RequestPermissionsFromCurrentDocument 不改(显式请求在 shell 下仍无 UI)。
+- content/shell/browser/shell_browser_context.cc:
+  GetPermissionControllerDelegate() 创建 ShellPermissionManager 时把
+  GetPath() 传进去;其它调用点走缺省路径不受影响。
+- 不涉及 BUILD/DEPS 改动:content/browser/renderer_host/aurora_env_switches.h
+  在 0033 已被 shell_content_browser_client.cc 引用。
+
+范围说明:仅 content_shell(Shell 形态)需要;M2 切 chrome_public_apk 后由
+Chrome 自己的权限链路处理通知状态,本补丁不迁移。
+
+验证:待 x64/arm64 41 补丁包构建后 ReDroid 复验(Notification.permission 由
+"denied" 变 "default"、navigator.permissions.query 为 "prompt",creepjs
+likeHeadless 38%→25%,一次回退刷新后仍保持)。
+
+---
+diff --git a/content/shell/browser/shell_browser_context.cc b/content/shell/browser/shell_browser_context.cc
+index 8c0aa76..049ea05 100644
+--- a/content/shell/browser/shell_browser_context.cc
++++ b/content/shell/browser/shell_browser_context.cc
+@@ -134,7 +134,8 @@ SSLHostStateDelegate* ShellBrowserContext::GetSSLHostStateDelegate() {
+ PermissionControllerDelegate*
+ ShellBrowserContext::GetPermissionControllerDelegate() {
+   if (!permission_manager_.get())
+-    permission_manager_ = std::make_unique<ShellPermissionManager>();
++    permission_manager_ =
++        std::make_unique<ShellPermissionManager>(GetPath());
+   return permission_manager_.get();
+ }
+ 
+diff --git a/content/shell/browser/shell_permission_manager.cc b/content/shell/browser/shell_permission_manager.cc
+index 7d9ee3c..47dd550 100644
+--- a/content/shell/browser/shell_permission_manager.cc
++++ b/content/shell/browser/shell_permission_manager.cc
+@@ -4,10 +4,16 @@
+ 
+ #include "content/shell/browser/shell_permission_manager.h"
+ 
++#include <string>
++#include <utility>
++#include <vector>
++
+ #include "base/command_line.h"
++#include "base/files/file_path.h"
+ #include "base/functional/callback.h"
+ #include "components/content_settings/core/common/features.h"
+ #include "components/permissions/permission_util.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/public/browser/permission_controller.h"
+ #include "content/public/browser/permission_result.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -91,7 +97,8 @@ bool IsAllowlistedPermissionType(PermissionType permission) {
+ 
+ }  // namespace
+ 
+-ShellPermissionManager::ShellPermissionManager() = default;
++ShellPermissionManager::ShellPermissionManager(base::FilePath profile_path)
++    : profile_path_(std::move(profile_path)) {}
+ 
+ ShellPermissionManager::~ShellPermissionManager() = default;
+ 
+@@ -152,11 +159,32 @@ blink::mojom::PermissionStatus ShellPermissionManager::GetPermissionStatus(
+     return blink::mojom::PermissionStatus::GRANTED;
+   }
+ 
++  // Aurora(0039): content_shell 默认把通知权限判为 DENIED,导致
++  // Notification.permission 恒为 "denied"(真机 Android Chrome 首次是
++  // "default" / prompt,creepjs 会据此判 headless)。指纹环境按上游默认行为
++  // 返回 ASK:Notification.permission == "default" 且
++  // navigator.permissions.query({name:'notifications'}).state == "prompt"。
++  if (permission_type == PermissionType::NOTIFICATIONS &&
++      AuroraNotificationPromptEnabled()) {
++    return blink::mojom::PermissionStatus::ASK;
++  }
++
+   return IsAllowlistedPermissionType(permission_type)
+              ? blink::mojom::PermissionStatus::GRANTED
+              : blink::mojom::PermissionStatus::DENIED;
+ }
+ 
++bool ShellPermissionManager::AuroraNotificationPromptEnabled() const {
++  const std::vector<std::pair<std::string, std::string>> env_switches =
++      aurora::ReadEnvSwitchesForPartition(profile_path_);
++  for (const auto& entry : env_switches) {
++    if (entry.first == "fingerprint") {
++      return true;
++    }
++  }
++  return false;
++}
++
+ PermissionResult
+ ShellPermissionManager::GetPermissionResultForOriginWithoutContext(
+     const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
+diff --git a/content/shell/browser/shell_permission_manager.h b/content/shell/browser/shell_permission_manager.h
+index 948b640..b2d6baf 100644
+--- a/content/shell/browser/shell_permission_manager.h
++++ b/content/shell/browser/shell_permission_manager.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_SHELL_BROWSER_SHELL_PERMISSION_MANAGER_H_
+ #define CONTENT_SHELL_BROWSER_SHELL_PERMISSION_MANAGER_H_
+ 
++#include "base/files/file_path.h"
+ #include "base/functional/callback_forward.h"
+ #include "content/public/browser/permission_controller_delegate.h"
+ #include "content/public/browser/permission_result.h"
+@@ -17,7 +18,10 @@ namespace content {
+ 
+ class ShellPermissionManager : public PermissionControllerDelegate {
+  public:
+-  ShellPermissionManager();
++  // Aurora(0039): profile_path 用于按 Profile 读环境清单(判断是否指纹环境);
++  // 缺省空路径时ReadEnvSwitchesForPartition 回退命令行(M1 形态)。
++  explicit ShellPermissionManager(base::FilePath profile_path =
++                                      base::FilePath());
+ 
+   ShellPermissionManager(const ShellPermissionManager&) = delete;
+   ShellPermissionManager& operator=(const ShellPermissionManager&) = delete;
+@@ -49,6 +53,12 @@ class ShellPermissionManager : public PermissionControllerDelegate {
+       const blink::mojom::PermissionDescriptorPtr& permission_descriptor,
+       content::RenderProcessHost* render_process_host,
+       const GURL& worker_origin) override;
++
++ private:
++  // Aurora(0039): 当前 Profile 是否指纹环境(清单或命令行带 --fingerprint)。
++  bool AuroraNotificationPromptEnabled() const;
++
++  base::FilePath profile_path_;
+ };
+ 
+ }  // namespace content
+-- 
+2.43.0
