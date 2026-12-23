@@ -78,6 +78,22 @@ class ShellLauncherTest {
     }
 
     @Test
+    fun compatSwitchesEnablePdfViewerAndWebShareForChromeParity() {
+        val env = arrayOf("--fingerprint=" + "b".repeat(64))
+        // 与启动路径一致:先 COMPAT_SWITCHES 再自测附加开关
+        val extra = ShellLauncher.COMPAT_SWITCHES + ShellLauncher.SELFTEST_MEDIA_SWITCHES
+        val cmd = ShellLauncher.withExtraArgs(env, extra)
+        assertEquals(env.size + 4, cmd.size)
+        assertEquals("--enable-features=AndroidHandlePdfInIframe", cmd[env.size])
+        assertEquals("--enable-blink-features=WebShare", cmd[env.size + 1])
+        assertEquals("--use-fake-device-for-media-stream", cmd[env.size + 2])
+        // 兼容开关不得进入 envSwitches 文件内容(内核白名单会丢,且环境清单应保持纯净)
+        val content = ShellLauncher.switchesToArgs(env.joinToString("\n")).joinToString("\n")
+        assertEquals(env.joinToString("\n"), content)
+        assertEquals(2, ShellLauncher.COMPAT_SWITCHES.size)
+    }
+
+    @Test
     fun withExtraArgsKeepsEnvSwitchesUntouchedAndAppendsOnlyToCommandLine() {
         val env = arrayOf("--fingerprint=" + "a".repeat(64), "--fingerprint-media-audio-output-count=2")
         val extra = ShellLauncher.SELFTEST_MEDIA_SWITCHES

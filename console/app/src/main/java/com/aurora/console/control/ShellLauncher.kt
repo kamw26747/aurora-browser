@@ -75,6 +75,21 @@ class ShellLauncher(
             "--use-fake-device-for-media-stream",
             "--use-fake-ui-for-media-stream",
         )
+        /**
+         * 补齐 content_shell 相对真机 Chrome 缺的两个默认特性(不写进 `aurora.envSwitches`:
+         * 清单白名单会丢弃它们,它们也不是环境参数,而是宿主壳的默认行为):
+         *  - `AndroidHandlePdfInIframe`:Android 上让 `navigator.pdfViewerEnabled=true`、
+         *    `navigator.plugins` 5 项("PDF Viewer" 等)、`navigator.mimeTypes` 2 项
+         *    (`application/pdf`,`text/pdf`),与真机 Chrome Android 一致;不开时三者
+         *    全为空/false,被第三方检测(creepjs 等)判成无头信号。
+         *  - `WebShare`:暴露 `navigator.share`/`canShare`(真机 Chrome Android 有),
+         *    不开时 `'share' in navigator` 为 false,同样计入 like-headless。
+         * 只走 `commandLineArgs`(进程 CommandLine 全局生效),envSwitches 保持纯环境清单。
+         */
+        val COMPAT_SWITCHES = arrayOf(
+            "--enable-features=AndroidHandlePdfInIframe",
+            "--enable-blink-features=WebShare",
+        )
         private const val KEY_R4_STAMP = "r4_probe_stamp"
         private const val KEY_R4_SUPPORTED = "r4_probe_supported"
         /** 并行槽数量(与内核 manifest 的 AuroraEnv*Activity 数量一致)。 */
@@ -242,8 +257,8 @@ class ShellLauncher(
             return false
         }
         // 附加开关只给 commandLineArgs(进程 CommandLine 全局生效),envSwitches 保持
-        // 纯环境清单:内核写文件/白名单过滤都不受自测开关影响。
-        val commandLineArgs = withExtraArgs(args, extraCommandLineArgs)
+        // 纯环境清单:内核写文件/白名单过滤都不受自测/兼容开关影响。
+        val commandLineArgs = withExtraArgs(args, COMPAT_SWITCHES + extraCommandLineArgs)
         if (supportsEnvSlots()) {
             return launchInSlot(
                 profile, commandLineArgs, args, url,
