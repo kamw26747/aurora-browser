@@ -14,6 +14,8 @@
 | [docs/04-开源补丁移植评估.md](docs/04-开源补丁移植评估.md) | 开源复用评估:fingerprint-chromium(BSD-3)18 条补丁的能力映射、`components/ungoogled` 前置依赖、进程级开关→每环境注入、148→162 漂移与移植流水线、**GPL-3.0 后的可取用清单** |
 | [docs/05-移动端UI设计.md](docs/05-移动端UI设计.md) | Console 的 Compose 界面:信息架构、4 个屏幕规格、设计 token、适配(600dp/200% 字号/RTL/edge-to-edge)、无障碍、代码对应表 |
 | [docs/06-待办清单.md](docs/06-待办清单.md) | 完整待办:内核补丁队列、Console/Core 应用层、构建流水线、真机验证、工程与合规,按优先级与依赖排序 |
+| [docs/07-剩余路线图.md](docs/07-剩余路线图.md) | 分轮路线图与完成记录(R1~R4 已收口、R5/R6 待推进),每轮验收断言、构建纪律、已知缺口与冻结清单 |
+| [docs/08-形态决策.md](docs/08-形态决策.md) | R5 形态决策草案:继续 Aurora Shell(`content_shell_apk`)还是切 `chrome_public_apk`——场景对照、迁移量、构建成本与待拍板问题 |
 
 ## 仓库结构
 
