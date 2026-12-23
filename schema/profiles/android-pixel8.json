@@ -29,8 +29,8 @@
       "arch": "arm64"
     },
     "gpu": {
-      "vendor": "Qualcomm",
-      "renderer": "Adreno (TM) 750",
+      "vendor": "ARM",
+      "renderer": "Mali-G715",
       "tier": "flagship"
     },
     "screen": {

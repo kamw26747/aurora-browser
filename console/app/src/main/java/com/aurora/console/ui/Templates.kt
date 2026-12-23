@@ -43,8 +43,10 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
             cpuCores = 9,
             memoryGb = 12.0,
             arch = "arm64",
-            gpuVendor = "Qualcomm",
-            gpuRenderer = "Adreno (TM) 750",
+            // Pixel 8 Pro(Tensor G3)真机 GPU 是 ARM Mali-G715(Immortalis-G715 MP7),
+            // 不是骁龙 8 Gen 3 的 Adreno 750;内核 0008 也按机型映射到 Mali-G715。
+            gpuVendor = "ARM",
+            gpuRenderer = "Mali-G715",
             screenWidth = 1344,
             screenHeight = 2992,
             dpr = 3.0,
@@ -85,8 +87,10 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
             cpuCores = 8,
             memoryGb = 8.0,
             arch = "arm64",
-            gpuVendor = "Qualcomm",
-            gpuRenderer = "Adreno (TM) 610",
+            // SM-X110(Galaxy Tab A9,Helio G99)真机是 Mali-G57 MC2;内核 0008 的
+            // Android 池暂缺 G57,按机型映射到 ARM Mali-G610,此处与内核保持一致。
+            gpuVendor = "ARM",
+            gpuRenderer = "Mali-G610",
             screenWidth = 1920,
             screenHeight = 1200,
             dpr = 1.5,

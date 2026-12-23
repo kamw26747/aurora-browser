@@ -2914,7 +2914,7 @@ new file mode 100644
 index 0000000..450216c
 --- /dev/null
 +++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,215 @@
 +// Copyright 2024 The ungoogled-chromium Authors
 +// Copyright 2026 The Aurora Browser Authors (seed + Android platform adaptation)
 +
@@ -2974,6 +2974,25 @@ index 0000000..450216c
 +  } else {
 +    // linux / unknown platform: no config data, do not spoof.
 +    return nullptr;
++  }
++
++  // Aurora: keep the GPU consistent with --fingerprint-device-model when the
++  // model's real SoC GPU is known. A seed-only pick let a "Pixel 8 Pro" report
++  // Mali-G610 or Adreno 740, which consistency checkers cross-check.
++  // Indices below refer to kAndroidWebGLConfigs.
++  if (platform == "android" &&
++      command_line->HasSwitch(::switches::kFingerprintDeviceModel)) {
++    const std::string model = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(::switches::kFingerprintDeviceModel));
++    // Pixel 8 / 8 Pro: Tensor G3 -> ARM Mali-G715 (Immortalis-G715 MP7).
++    if (model.find("pixel 8") != std::string::npos) {
++      return &configs[2];
++    }
++    // Galaxy Tab A9 (SM-X110, Helio G99) really has Mali-G57 MC2; the pool has
++    // no G57 entry yet, so pin to ARM Mali-G610 rather than a random pick.
++    if (model.find("sm-x110") != std::string::npos) {
++      return &configs[3];
++    }
 +  }
 +
 +  // Aurora: the seed is a hex string derived by the Console, not a decimal

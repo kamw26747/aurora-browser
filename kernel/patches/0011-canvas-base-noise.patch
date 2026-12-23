@@ -92,7 +92,7 @@ index c1d777f..9fe17e4 100644
  #include "gpu/command_buffer/client/gles2_interface.h"
  #include "skia/ext/skia_utils_base.h"
  #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
-@@ -78,6 +85,186 @@ sk_sp<SkImage> ResolveSourceImageForOrientation(const PaintImage& paint_image,
+@@ -78,6 +85,192 @@ sk_sp<SkImage> ResolveSourceImageForOrientation(const PaintImage& paint_image,
  
  }  // namespace
  
@@ -223,11 +223,17 @@ index c1d777f..9fe17e4 100644
 +
 +  // 2..10 pixels scaled by area (Bromite's budget): enough to break exact-hash
 +  // fingerprinting without visibly changing the image.
-+  int budget = (width * height) / 128;
++  // Aurora: skip tiny buffers entirely. A 1x1 getImageData() probe (creepjs
++  // canvasnoise reads 8x8 blocks pixel by pixel) would otherwise have its only
++  // pixel flipped every time, which detectors flag as "rgba noise". Only
++  // buffers with area >= 256 (-> budget 2..10) get noise.
++  const int area = width * height;
++  if (area < 256) {
++    return;
++  }
++  int budget = area / 128;
 +  if (budget > 10) {
 +    budget = 10;
-+  } else if (budget < 2) {
-+    budget = 2;
 +  }
 +
 +  uint8_t* const base = reinterpret_cast<uint8_t*>(const_cast<void*>(addr));
