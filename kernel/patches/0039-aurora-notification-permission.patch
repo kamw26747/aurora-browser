@@ -24,17 +24,60 @@ hasPermissionsBug 的触发条件之一)。
 - content/shell/browser/shell_browser_context.cc:
   GetPermissionControllerDelegate() 创建 ShellPermissionManager 时把
   GetPath() 传进去;其它调用点走缺省路径不受影响。
+- content/browser/notifications/blink_notification_service_impl.cc:
+  GetPermissionStatus() 在浏览器上下文没有 PlatformNotificationService
+  (content_shell 没有该实现)时,上游直接回 DENIED,页面永远看不到 ASK。
+  改为"缺平台服务时仍查权限控制器":仅当 CheckPermissionStatus() 返回
+  ASK 时回 ASK,其余保持 DENIED —— 只让 Notification.permission 反映
+  "default",不放开通知展示/持久化能力(Display* 路径的判空保持原样)。
 - 不涉及 BUILD/DEPS 改动:content/browser/renderer_host/aurora_env_switches.h
   在 0033 已被 shell_content_browser_client.cc 引用。
 
 范围说明:仅 content_shell(Shell 形态)需要;M2 切 chrome_public_apk 后由
 Chrome 自己的权限链路处理通知状态,本补丁不迁移。
 
-验证:待 x64/arm64 41 补丁包构建后 ReDroid 复验(Notification.permission 由
-"denied" 变 "default"、navigator.permissions.query 为 "prompt",creepjs
-likeHeadless 38%→25%,一次回退刷新后仍保持)。
+更新(2026-12-24 复验后):只改 ShellPermissionManager 不够 —— content_shell
+没有 PlatformNotificationService,BlinkNotificationServiceImpl::GetPermission
+Status 在更高一层就短路回 DENIED(实测 permissions.query=prompt 但
+Notification.permission=denied,反而多命中 hasPermissionsBug)。补上
+blink_notification_service_impl.cc 一处后重编。
+
+验证:待 x64/arm64 41 补丁包(第二版)构建后 ReDroid 复验:
+Notification.permission="default" 且 permissions.query=prompt(hasPermissionsBug
+与 notificationIsDenied 同时转 false),creepjs likeHeadless 38%→25%,一次回退
+刷新后仍保持。
 
 ---
+diff --git a/content/browser/notifications/blink_notification_service_impl.cc b/content/browser/notifications/blink_notification_service_impl.cc
+--- a/content/browser/notifications/blink_notification_service_impl.cc
++++ b/content/browser/notifications/blink_notification_service_impl.cc
+@@ -129,12 +129,24 @@
+ void BlinkNotificationServiceImpl::GetPermissionStatus(
+     GetPermissionStatusCallback callback) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+-  if (!browser_context_ ||
+-      !GetPlatformNotificationServiceFor(browser_context_)) {
++  if (!browser_context_) {
+     std::move(callback).Run(blink::mojom::PermissionStatus::DENIED);
+     return;
+   }
+ 
++  // Aurora(0039): content_shell 没有 PlatformNotificationService 实现,上游
++  // 此处直接回 DENIED,导致页面里 Notification.permission 恒为 "denied"
++  // (即使 ShellPermissionManager 对通知返回 ASK、permissions.query 为
++  // "prompt")。缺平台通知服务时改按权限控制器结果回答:只有显式 ASK
++  // (指纹环境)才回 ASK,其余情形仍回 DENIED,不放开通知展示能力。
++  if (!GetPlatformNotificationServiceFor(browser_context_)) {
++    const blink::mojom::PermissionStatus status = CheckPermissionStatus();
++    std::move(callback).Run(status == blink::mojom::PermissionStatus::ASK
++                                ? status
++                                : blink::mojom::PermissionStatus::DENIED);
++    return;
++  }
++
+   std::move(callback).Run(CheckPermissionStatus());
+ }
+ 
 diff --git a/content/shell/browser/shell_browser_context.cc b/content/shell/browser/shell_browser_context.cc
 index 8c0aa76..049ea05 100644
 --- a/content/shell/browser/shell_browser_context.cc
