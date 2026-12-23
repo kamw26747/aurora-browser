@@ -293,7 +293,7 @@ Console 0.3.0 起,点「启动环境」会把内核窗口指向 Console 进程�
   `STOP_ENV`、400ms 后启动、1600ms 再补发一次,避免旧进程按"换环境"吃掉首次启动导致黑屏/空包。
 
 
-## R4 内核长尾(0036/0037/0038 + Console 0.3.3)手动验证
+## R4 内核长尾(0036/0037/0038 + Console 0.3.3/0.3.4)手动验证
 
 `r4-probe.html` 是 R4 探针页(单文件):采集 `enumerateDevices()` 各类数量、`getUserMedia`
 返回 track 的 `label` / `getSettings().deviceId`(并与 enumerateDevices 同设备标签对照)、
@@ -357,3 +357,10 @@ SOCKS5 不下发 userinfo(0038 只覆盖 HTTP/HTTPS)。
 - Console 0.3.3 版本闸门:装 40 补丁内核后 `shared_prefs/aurora_console_slots.xml` 中
   `r4_probe_supported=true`(旧 38 补丁包为 `false`),经 Console 启动槽 0 环境后
   `ps` 见 `:env0` 与 `:privileged_process0`。
+- Console 0.3.4 自检页(真机无 adb 可自测 R4):启动环境后自检页首屏即见
+  「媒体设备计数 / 媒体轨道标签 / VideoFrame 读回」与顶部按钮;ReDroid 40 补丁 x64 实测
+  `audioin=1 audioout=1 videoin=0 total=2`(未授权占位)、
+  `vf1=fb5fe120 vf2=fb5fe120 canvas=f03b8c44 · PASS(0037 生效)`;点「测麦克风/摄像头标签」
+  后无设备环境显示 `audio 失败: Not supported | video 失败: Requested device not found`。
+  真机允许权限后该行应显示合成标签并与 `enumerateDevices` 标签「一致」;Console 详情页
+  「自检结果」也显示这三行读数。

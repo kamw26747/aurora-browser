@@ -92,9 +92,9 @@ class ControlClient(
     fun supportsParallelSlots(): Boolean = shell.isInstalled() && shell.supportsEnvSlots()
 
     /**
-     * 0036~0038(R4,41 补丁内核包)能力:代理账密 407 自动应答、audiooutput 数量收敛、
-     * getUserMedia track.label 伪装、VideoFrame.copyTo 画布噪声。用"槽 1 子进程服务"组件
-     * 做能力标记(0034 槽 Activity + 0035 槽 1 服务与 R4 同包发布)。
+     * 0036~0038(R4,40 补丁内核包)能力:代理账密 407 自动应答、audiooutput 数量收敛、
+     * getUserMedia track.label 伪装、VideoFrame.copyTo 画布噪声。由 ShellLauncher 扫描内核
+     * APK 的 .so/.dex 是否含 0036 开关字面量判定(按 lastUpdateTime:length 缓存),不再只看组件。
      */
     fun supportsR4Features(): Boolean = shell.supportsR4Features()
 

@@ -60,7 +60,7 @@ class SelfTestServer(
   .k { font-size:12px; color:#6b7280; margin-bottom:2px; }
   .v { font-family: ui-monospace, Menlo, Consolas, monospace; font-size:13px; word-break:break-all; white-space:pre-wrap; }
   .v.pending { min-height:3.1em; }
-  button { margin-top:4px; padding:8px 14px; font-size:14px; border-radius:8px;
+  button { margin:4px 0 10px; padding:8px 14px; font-size:14px; border-radius:8px;
            border:1px solid #c8ccd4; background:#fff; color:#16181d; }
   @media (prefers-color-scheme: dark) {
     body { background:#111318; color:#e6e8ee; }
@@ -83,6 +83,9 @@ class SelfTestServer(
   var rowsEl = document.getElementById('rows');
 
   var ROWS = [
+    ['media', '媒体设备计数(0036 audiooutput 截断)'],
+    ['tracks', '媒体轨道标签(0036 track.label 伪装)'],
+    ['vf', 'VideoFrame.copyTo 画布读回(0037)', true],
     ['ua', 'User-Agent'],
     ['platform', 'Platform'],
     ['lang', '语言 language / languages'],
@@ -130,7 +133,11 @@ class SelfTestServer(
       dpr: devicePixelRatio,
       cores: navigator.hardwareConcurrency,
       mem: navigator.deviceMemory == null ? '未知' : navigator.deviceMemory,
-      touch: navigator.maxTouchPoints
+      touch: navigator.maxTouchPoints,
+      viewport: 'inner=' + window.innerWidth + 'x' + window.innerHeight +
+        ' outer=' + window.outerWidth + 'x' + window.outerHeight +
+        ' screen=' + screen.width + 'x' + screen.height +
+        ' dpr=' + devicePixelRatio + ' sh=' + document.documentElement.scrollHeight
     };
     try {
       var c = document.createElement('canvas');
@@ -188,6 +195,116 @@ class SelfTestServer(
     cells.uaForm.textContent = (d.uaFormFactors || '—') + ' · mobile=' + d.uaMobile + ' · ' + (d.uaArch || '');
   }
 
+  // ---- R4 探针(0036 媒体 / 0037 VideoFrame),全部本机采集,不引外部资源 ----
+  var current = null;
+  function hex4(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
+    return ('00000000' + (h >>> 0).toString(16)).slice(-8);
+  }
+
+  async function probeDevices(d) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      cells.media.textContent = 'enumerateDevices 不可用';
+      if (d) d.mediaCounts = '不可用';
+      return [];
+    }
+    try {
+      var all = await navigator.mediaDevices.enumerateDevices();
+      var n = { audioinput: 0, audiooutput: 0, videoinput: 0 };
+      all.forEach(function (x) { if (n[x.kind] != null) n[x.kind]++; });
+      var txt = 'audioin=' + n.audioinput + ' audioout=' + n.audiooutput + ' videoin=' + n.videoinput + ' total=' + all.length;
+      cells.media.textContent = txt;
+      if (d) d.mediaCounts = txt;
+      return all;
+    } catch (e) {
+      cells.media.textContent = '枚举失败: ' + e;
+      if (d) d.mediaCounts = '错误: ' + e;
+      return [];
+    }
+  }
+
+  async function probeTracks(d) {
+    var all = await probeDevices(d);
+    var parts = [];
+    var kinds = ['audio', 'video'];
+    for (var i = 0; i < kinds.length; i++) {
+      var kind = kinds[i];
+      var cons = {}; cons[kind] = true;
+      try {
+        var stream = await navigator.mediaDevices.getUserMedia(cons);
+        var tracks = stream.getTracks();
+        for (var j = 0; j < tracks.length; j++) {
+          var t = tracks[j];
+          var st = t.getSettings ? t.getSettings() : {};
+          var id = st.deviceId || '';
+          var match = null;
+          for (var k = 0; k < all.length; k++) {
+            if (all[k].deviceId && all[k].deviceId === id) { match = all[k]; break; }
+          }
+          var flag = match ? (match.label === t.label ? '一致' : '不一致(enumerate=' + match.label + ')') : '未匹配';
+          parts.push(kind + '="' + t.label + '" ' + flag);
+          if (t.stop) t.stop();
+        }
+      } catch (e) {
+        parts.push(kind + ' 失败: ' + (e && e.message ? e.message : e));
+      }
+    }
+    var txt = parts.join(' | ');
+    cells.tracks.textContent = txt;
+    if (d) d.mediaTracks = txt;
+  }
+
+  async function probeVideoFrame(d) {
+    if (typeof VideoFrame !== 'function') {
+      cells.vf.textContent = 'VideoFrame 不可用';
+      if (d) d.videoFrame = '不可用';
+      return;
+    }
+    try {
+      var c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      var ctx = c.getContext('2d');
+      ctx.fillStyle = '#204080'; ctx.fillRect(0, 0, 64, 64);
+      ctx.fillStyle = '#e0a040'; ctx.fillRect(8, 8, 30, 24);
+      ctx.fillStyle = '#30c060'; ctx.beginPath(); ctx.arc(44, 44, 14, 0, Math.PI * 2); ctx.fill();
+      var px = ctx.getImageData(0, 0, 64, 64).data;
+      var ch = hex4(Array.prototype.slice.call(px).join(','));
+      async function one() {
+        var vf = new VideoFrame(c, { timestamp: 0 });
+        try {
+          var buf = new Uint8Array(64 * 64 * 4);
+          await vf.copyTo(buf, { rect: { x: 0, y: 0, width: 64, height: 64 }, layout: [{ offset: 0, stride: 64 * 4 }] });
+          var str = '';
+          for (var i = 0; i < 4096; i++) str += String.fromCharCode(buf[i]);
+          return hex4(str);
+        } finally { if (vf.close) vf.close(); }
+      }
+      var h1 = await one();
+      var h2 = await one();
+      var stable = h1 === h2;
+      var diff = h1 !== ch;
+      var verdict = stable && diff ? 'PASS(0037 生效)' : (stable ? '未生效(与画布相同)' : '不稳定');
+      cells.vf.textContent = 'canvas=' + ch + ' vf1=' + h1 + ' vf2=' + h2 + ' · ' + verdict;
+      if (d) d.videoFrame = 'vf1=' + h1 + ' vf2=' + h2 + ' canvas=' + ch + ' · ' + verdict;
+    } catch (e) {
+      cells.vf.textContent = 'VideoFrame 失败: ' + (e && e.message ? e.message : e);
+      if (d) d.videoFrame = '错误: ' + (e && e.message ? e.message : e);
+    }
+  }
+
+  var tracksBtn = document.createElement('button');
+  tracksBtn.type = 'button';
+  tracksBtn.textContent = '测麦克风/摄像头标签(会请求权限)';
+  rowsEl.parentNode.insertBefore(tracksBtn, rowsEl);
+  tracksBtn.addEventListener('click', async function () {
+    if (!current) return;
+    tracksBtn.disabled = true;
+    stateEl.textContent = '正在请求麦克风/摄像头并采集 track.label…';
+    try { await probeTracks(current); await report(current); }
+    finally { tracksBtn.disabled = false; }
+  });
+
   async function report(d) {
     var lastErr = null;
     for (var i = 0; i < 4; i++) {
@@ -212,8 +329,11 @@ class SelfTestServer(
   async function run() {
     stateEl.textContent = '正在采集…';
     var d = collectSync();
+    current = d;
     render(d);            // 首帧即完整卡片(UA-CH 字段为占位,高度已预留)
     await fillUaCh(d);    // 只更新文本,不增删节点
+    await probeDevices(d);
+    await probeVideoFrame(d);
     await report(d);
   }
 

@@ -216,6 +216,9 @@ fun ProfileDetailScreen(
                                     mono = true,
                                 )
                                 InfoRow("实际 GPU", "${s["gpuVendor"] ?: "—"} | ${s["gpuRenderer"] ?: "—"}")
+                                InfoRow("媒体设备计数", s["mediaCounts"] ?: "—", mono = true)
+                                InfoRow("媒体轨道标签", s["mediaTracks"] ?: "未测(在自检页点「测麦克风/摄像头标签」)", mono = true)
+                                InfoRow("VideoFrame 读回", s["videoFrame"] ?: "—", mono = true)
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = "说明:UA 串里的 \"Android 10; K\" 是 Chromium 的 UA 冻结标准值,不是系统版本错误;" +
