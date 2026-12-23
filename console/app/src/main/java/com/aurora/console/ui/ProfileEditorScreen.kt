@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,6 +48,8 @@ import com.aurora.console.ui.components.LabeledField
 import com.aurora.console.ui.components.SectionCard
 import com.aurora.console.ui.components.StatusPill
 import com.aurora.console.ui.theme.MonoTextStyle
+import com.aurora.console.vault.ProxyCredentials
+import java.util.Locale
 
 /**
  * S3 新建 / 编辑。
@@ -58,14 +61,20 @@ import com.aurora.console.ui.theme.MonoTextStyle
 fun ProfileEditorScreen(
     start: FingerprintProfile,
     isNew: Boolean,
+    initialProxyCredentials: ProxyCredentials? = null,
     onCancel: () -> Unit,
-    onSave: (FingerprintProfile) -> Unit,
+    onSave: (FingerprintProfile, ProxyCredentials?) -> Unit,
 ) {
     var draft by remember { mutableStateOf(start) }
     var askDiscard by remember { mutableStateOf(false) }
     var template by remember { mutableStateOf(if (isNew) TemplateKind.PHONE else null) }
+    // 0038 代理账号密码:不进 profile JSON,保存时写 Keystore 加密的 ProxyCredentialVault。
+    var proxyUser by remember { mutableStateOf(initialProxyCredentials?.username ?: "") }
+    var proxyPass by remember { mutableStateOf(initialProxyCredentials?.password ?: "") }
     val errors = validateDraft(draft)
-    val dirty = draft != start
+    val dirty = draft != start ||
+        proxyUser != (initialProxyCredentials?.username ?: "") ||
+        proxyPass != (initialProxyCredentials?.password ?: "")
 
     BackHandler(enabled = true) {
         if (dirty) askDiscard = true else onCancel()
@@ -91,6 +100,7 @@ fun ProfileEditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .imePadding()
+                        .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     if (errors.isNotEmpty()) {
@@ -104,7 +114,13 @@ fun ProfileEditorScreen(
                     Button(
                         onClick = {
                             val saved = if (isNew) draft else draft.copy(revision = start.revision + 1)
-                            onSave(saved)
+                            // 凭据只在 HTTP/HTTPS 代理下生效(0038 覆盖 407;SOCKS5 账密握手未做)。
+                            val creds = if (proxySupportsAuth(draft.network.proxyType) && proxyUser.isNotEmpty()) {
+                                ProxyCredentials(proxyUser, proxyPass)
+                            } else {
+                                null
+                            }
+                            onSave(saved, creds)
                         },
                         enabled = errors.isEmpty(),
                         modifier = Modifier.fillMaxWidth(),
@@ -366,6 +382,34 @@ fun ProfileEditorScreen(
                         onValue = { draft = draft.copy(network = draft.network.copy(proxyPort = it)) },
                         error = errors["proxyPort"],
                     )
+                    if (draft.network.proxyType.isNotBlank()) {
+                        if (proxySupportsAuth(draft.network.proxyType)) {
+                            LabeledField(
+                                label = "代理用户名(可选)",
+                                value = proxyUser,
+                                onValueChange = { proxyUser = it },
+                                mono = true,
+                            )
+                            LabeledField(
+                                label = "代理密码",
+                                value = proxyPass,
+                                onValueChange = { proxyPass = it },
+                                keyboardType = KeyboardType.Password,
+                                password = true,
+                            )
+                            Text(
+                                text = "账号密码加密存本机 Vault(不写进环境 JSON),内核 0038 自动应答 HTTP/HTTPS 代理 407 不弹框;清空用户名 = 不使用认证。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text(
+                                text = "SOCKS5 暂不支持账号密码认证(0038 只覆盖 HTTP/HTTPS 代理 407),此处用户名密码不会下发。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     LabeledField(
                         label = "DoH",
                         value = draft.network.doh ?: "",
@@ -458,6 +502,12 @@ fun ProfileEditorScreen(
             onConfirm = { askDiscard = false; onCancel() },
         )
     }
+}
+
+/** 0038:只有 HTTP/HTTPS 代理支持账密(407 Basic/Digest 认证缓存自动应答)。 */
+private fun proxySupportsAuth(proxyType: String): Boolean {
+    val t = proxyType.trim().lowercase(Locale.ROOT)
+    return t == "http" || t == "https"
 }
 
 /** 只做字段级校验;范围取自 schema 的约束(name/host/port/dpr/cores/screen/browser.major)。 */

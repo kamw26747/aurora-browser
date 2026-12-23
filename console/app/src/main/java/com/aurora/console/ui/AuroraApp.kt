@@ -17,6 +17,7 @@ import com.aurora.console.control.ControlClient
 import com.aurora.console.data.ProfileStore
 import com.aurora.console.validate.ConsistencyValidator
 import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.vault.ProxyCredentials
 import com.aurora.console.ui.theme.AuroraTheme
 
 /**
@@ -75,6 +76,12 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     }
 
     fun launch(profile: FingerprintProfile) {
+        // 0038 能力闸门:代理账密需要 0038 内核(内嵌 user:pass@ 由内核剥出装进 HttpAuthCache)。
+        // 旧内核不认识新开关,含 '@' 的代理串还可能被 net::ProxyConfig::ParseFromString 拒绝,
+        // 这里在启动前提示升级;不阻断(旧内核上仍可启动,只是代理认证不生效)。
+        if (store.proxyCredentials(profile.envId) != null && !control.supportsR4Features()) {
+            toast("内核包较旧(不含 41 补丁):代理账密认证/扬声器数量收敛/轨道标签伪装不生效,请升级 Aurora Core 内核包")
+        }
         // launch() 内部对"未安装 / 启动失败"已经给 Toast,这里只报成功路径
         if (control.launch(profile)) {
             launchRecords = control.records()
@@ -128,7 +135,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
         toast("已删除 ${ids.size} 个环境")
     }
 
-    fun save(saved: FingerprintProfile, isNew: Boolean) {
+    fun save(saved: FingerprintProfile, isNew: Boolean, proxyCredentials: ProxyCredentials?) {
         // 保存时一致性校验(docs/02 §4.5):WARNING 级(R3 容差/R5 geo_align)先自动
         // 修正;残留 ERROR 直接拒绝保存并提示,不落盘、不写开关清单。
         val (fixed, fixes) = ConsistencyValidator.sanitize(saved)
@@ -139,6 +146,8 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
             return
         }
         fixes.firstOrNull()?.let { toast(it) }
+        // 先落代理凭据再写环境清单:EnvWriter.write 渲染 --fingerprint-proxy 时会从 Vault 取。
+        store.saveProxyCredentials(fixed.envId, proxyCredentials)
         store.save(fixed)
         reload()
         pop() // 去掉编辑器
@@ -159,6 +168,8 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
             toast(e.message ?: "源配置未通过一致性校验")
             return
         }
+        // 代理账号密码随环境复制(同一代理出口需要同一份凭据);凭据仍按新 envId 单独存 Vault。
+        store.saveProxyCredentials(copy.envId, store.proxyCredentials(source.envId))
         store.save(copy)
         reload()
         push(Screen.Detail(copy.envId))
@@ -186,6 +197,9 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                 } else {
                     ProfileDetailScreen(
                         profile = profile,
+                        proxyUsername = remember(screen, profiles) {
+                            store.proxyCredentials(profile.envId)?.username
+                        },
                         canLaunch = canLaunch,
                         issues = emptyList(),
                         record = launchRecords[profile.envId],
@@ -214,8 +228,11 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                     ProfileEditorScreen(
                         start = start,
                         isNew = screen.envId == null,
+                        initialProxyCredentials = remember(screen) {
+                            store.proxyCredentials(start.envId)
+                        },
                         onCancel = { pop() },
-                        onSave = { save(it, isNew = screen.envId == null) },
+                        onSave = { p, creds -> save(p, isNew = screen.envId == null, proxyCredentials = creds) },
                     )
                 }
             }

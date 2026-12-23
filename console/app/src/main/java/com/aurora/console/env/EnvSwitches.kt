@@ -3,6 +3,7 @@ package com.aurora.console.env
 import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.model.MediaSettings
 import com.aurora.console.model.NetworkSettings
+import com.aurora.console.vault.ProxyCredentials
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -29,7 +30,11 @@ object EnvSwitches {
      *
      * @param envSeedHex 64 位小写 hex 的环境种子([com.aurora.console.seed.EnvSeed.envSeedHex])
      */
-    fun render(profile: FingerprintProfile, envSeedHex: String): String {
+    fun render(
+        profile: FingerprintProfile,
+        envSeedHex: String,
+        proxyCredentials: ProxyCredentials? = null,
+    ): String {
         require(SEED_HEX_RE.matches(envSeedHex)) {
             "环境种子必须是 64 位小写 hex(收到 ${envSeedHex.length} 字符)"
         }
@@ -79,8 +84,10 @@ object EnvSwitches {
         // WebRTC 出口策略(0019):与 schema network.webrtc_policy 对齐,另支持 relay。
         lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
 
-        // 每环境网络出口(0020):代理 / DoH / QUIC,三个开关只被浏览器进程消费。
-        proxyOf(profile.network)?.let { lines += "--fingerprint-proxy=$it" }
+        // 每环境网络出口(0020/0038):代理 / DoH / QUIC,三个开关只被浏览器进程消费。
+        // 带账号密码的代理(0038)把 user:pass 以 URL 百分号编码内嵌进代理串,
+        // 内核剥出后装进本环境 NetworkContext 的 HttpAuthCache,407 自动应答。
+        proxyOf(profile.network, proxyCredentials)?.let { lines += "--fingerprint-proxy=$it" }
         dohTemplateOf(profile.network.doh)?.let { lines += "--fingerprint-doh-template=$it" }
         if (!profile.network.quic) {
             // schema 默认 quic=false(指纹安全):HTTP3 的 SETTINGS/帧序与 UA 版本绑定,
@@ -97,6 +104,9 @@ object EnvSwitches {
         val (videoCap, audioCap) = mediaCountsOf(m)
         lines += "--fingerprint-media-video-count=$videoCap"
         lines += "--fingerprint-media-audio-count=$audioCap"
+        // 0036:扬声器(audio-output)上限 = device_count(与麦克风 none 解耦:
+        // 没有麦克风的设备仍有扬声器);内核按上限统一截断 audiooutput。
+        lines += "--fingerprint-media-audio-output-count=${mediaOutputCountOf(m)}"
 
         // 噪声总开关:三个上游 `--fingerprinting-*-noise` 名字仍写(白名单内、与上游语义一致),
         // 但 0011~0016 的实际启停是 `--fingerprint` + `--disable-spoofing=<面>` 控制的,
@@ -190,12 +200,22 @@ object EnvSwitches {
     }
 
     /**
-     * `network.proxy` → 内核 `--fingerprint-proxy`(0020):把 schema 的
-     * `{type: http|https|socks5, host, port}` 组装成 `scheme://host:port`。
-     * proxyType 空串表示"不出代理"(直连),返回 null;host/port/type 非法抛异常。
-     * 注意:代理认证(auth_ref)在内核 v1 尚未支持,只存储不生效(见 patches README 缺口表)。
+     * 扬声器数量上限(0036):schema 没单列扬声器字段,统一跟 `device_count`
+     * (0..8)走;与 microphone=none 无关(无麦克风也可能有扬声器)。
      */
-    fun proxyOf(network: NetworkSettings): String? {
+    fun mediaOutputCountOf(media: MediaSettings): Int {
+        require(media.deviceCount in 0..8) { "device_count 超出范围 0..8: ${media.deviceCount}" }
+        return media.deviceCount
+    }
+
+    /**
+     * `network.proxy` → 内核 `--fingerprint-proxy`(0020/0038):把 schema 的
+     * `{type: http|https|socks5, host, port}` 组装成 `scheme://host:port`;
+     * 有代理凭据(0038)时组装成 `scheme://user:pass@host:port`(user/pass
+     * 按 URL 百分号编码,内核剥出后装进本环境 HttpAuthCache 自动应答 407)。
+     * proxyType 空串表示"不出代理"(直连),返回 null;host/port/type 非法抛异常。
+     */
+    fun proxyOf(network: NetworkSettings, credentials: ProxyCredentials? = null): String? {
         val type = clean(network.proxyType).lowercase(Locale.ROOT)
         if (type.isEmpty()) return null
         require(type == "http" || type == "https" || type == "socks5") {
@@ -206,8 +226,39 @@ object EnvSwitches {
         require(network.proxyPort in 1..65535) { "代理端口非法: ${network.proxyPort}" }
         // IPv6 字面量(含 ':')按 net 的 URI 习惯加方括号。
         val hostPart = if (host.contains(':')) "[$host]" else host
-        return "$type://$hostPart:${network.proxyPort}"
+        // 0038 只覆盖 HTTP/HTTPS 代理的 407;SOCKS5 账密握手未做,不下发 userinfo。
+        val supportsAuth = type == "http" || type == "https"
+        val userInfo = credentials
+            ?.takeIf { supportsAuth && it.username.isNotEmpty() }
+            ?.let { "${encodeUserInfo(it.username)}:${encodeUserInfo(it.password)}@" }
+            ?: ""
+        return "$type://$userInfo$hostPart:${network.proxyPort}"
     }
+
+    /**
+     * userinfo 百分号编码:保留 unreserved 字符(A-Z a-z 0-9 - . _ ~),其余按
+     * UTF-8 字节写成 `%XX`。':'、'@'、'%' 等分隔符必须编码,否则会截断
+     * scheme://user:pass@host 的解析(内核按首个 ':' 分用户名/密码,首个 '@'
+     * 分 userinfo/host)。
+     */
+    fun encodeUserInfo(raw: String): String {
+        val bytes = raw.toByteArray(Charsets.UTF_8)
+        val sb = StringBuilder(bytes.size * 3)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            val c = v.toChar()
+            if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '-' || c == '.' || c == '_' || c == '~') {
+                sb.append(c)
+            } else {
+                sb.append('%')
+                sb.append(HEX[v ushr 4])
+                sb.append(HEX[v and 0x0F])
+            }
+        }
+        return sb.toString()
+    }
+
+    private const val HEX = "0123456789ABCDEF"
 
     /**
      * `network.doh` → 内核 `--fingerprint-doh-template`(0020):必须是 https:// 开头的

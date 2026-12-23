@@ -62,6 +62,7 @@ import java.util.Locale
 fun ProfileDetailScreen(
     profile: FingerprintProfile,
     canLaunch: Boolean,
+    proxyUsername: String? = null,
     issues: List<String>,
     record: LaunchRecord?,
     onBack: () -> Unit,
@@ -306,7 +307,14 @@ fun ProfileDetailScreen(
                             },
                             mono = net.proxyType.isNotBlank() && net.proxyHost.isNotBlank(),
                         )
-                        InfoRow("认证引用", net.proxyAuthRef ?: "—", mono = true)
+                        InfoRow(
+                            "代理认证",
+                            when {
+                                !proxyUsername.isNullOrEmpty() -> "$proxyUsername(密码已加密存 Vault · 内核 0038 自动应答 407)"
+                                !net.proxyAuthRef.isNullOrEmpty() -> net.proxyAuthRef
+                                else -> "—"
+                            },
+                        )
                         InfoRow("DoH", net.doh ?: "—", mono = true)
                         InfoRow("QUIC", if (net.quic) "允许" else "禁用")
                         InfoRow("WebRTC", net.webrtcPolicy, mono = true)
@@ -327,7 +335,7 @@ fun ProfileDetailScreen(
                         )
                         InfoRow("摄像头", profile.media.camera, mono = true)
                         InfoRow("麦克风", profile.media.microphone, mono = true)
-                        InfoRow("设备数", profile.media.deviceCount.toString(), mono = true)
+                        InfoRow("设备数/扬声器上限", profile.media.deviceCount.toString(), mono = true)
                     }
                 }
 

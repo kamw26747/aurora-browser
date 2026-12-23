@@ -1,0 +1,351 @@
+From a1593f0ecd36aa5390226f57c734f09703984730 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 07:08:45 +0800
+Subject: [PATCH] =?UTF-8?q?0036:=20media-remaining=20(audiooutput=20?=
+ =?UTF-8?q?=E6=95=B0=E9=87=8F=E6=94=B6=E6=95=9B=20+=20getUserMedia=20track?=
+ =?UTF-8?q?.label=20=E4=BC=AA=E8=A3=85)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+补 0021 遗留的两处媒体面缺口(仍只在浏览器/渲染进程读开关,无新结构性改动):
+
+1. audio-output(扬声器)数量收敛:新增浏览器进程开关
+   --fingerprint-media-audio-output-count=<0..8>(0001/0003 白名单各一行),
+   Console 按 media.device_count 下发;0021 的盐串追加 ":s<n>" 段,
+   ParseAuroraSalt/GotSalt 解析后随 MediaDeviceSaltAndOrigin 传 IO 线程,
+   OnDevicesEnumeratedAndRanked 在 selectAudioOutput 分支之后统一截断
+   translation[kMediaAudioOutput](覆盖有权限枚举与无权限占位两条路径,
+   只截断不填充,与 video/audio-input 同语义)。
+
+2. getUserMedia 的 MediaStreamTrack.label 伪装:渲染进程
+   MediaStreamTrackImpl::label() 原样返回 component_->GetSourceName()
+   (真实 OS 设备名)。Chromium 已在 MediaStreamManager 把设备 id HMAC 后
+   传给渲染进程,component_->Id() 即 enumerateDevices() 暴露给页面的
+   device_id;渲染进程据此用与 0021 AuroraSpoofedDeviceLabel 相同的
+   标签池与"前 8 位 hex 取模"规则合成同一个标签(同环境同设备稳定、
+   跨环境不可关联),非设备轨道(canvas capture/WebAudio,id 非 64 位 hex)
+   保持原标签。开关判定:--fingerprint 存在且 --disable-spoofing 不含
+   "media"。modules/mediastream/DEPS 放行 +components/ungoogled。
+---
+ components/ungoogled/ungoogled_switches.cc    |  3 +
+ components/ungoogled/ungoogled_switches.h     |  3 +
+ content/browser/media/media_devices_util.cc   | 15 +++-
+ content/browser/media/media_devices_util.h    |  3 +
+ .../renderer_host/aurora_env_switches.cc      |  2 +
+ .../media/media_devices_manager.cc            | 13 ++++
+ .../public/browser/content_browser_client.cc  |  9 +++
+ .../blink/renderer/modules/mediastream/DEPS   |  2 +
+ .../mediastream/media_stream_track_impl.cc    | 76 +++++++++++++++++++
+ 9 files changed, 122 insertions(+), 4 deletions(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 9f206fd..2e6383a 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -113,6 +113,9 @@ const char kFingerprintDisableQuic[] = "fingerprint-disable-quic";
+ // Aurora(0021): media device enumeration spoofing (browser-process only).
+ const char kFingerprintMediaVideoCount[] = "fingerprint-media-video-count";
+ const char kFingerprintMediaAudioCount[] = "fingerprint-media-audio-count";
++// Aurora(0036): audio-output (speaker) count cap.
++const char kFingerprintMediaAudioOutputCount[] =
++    "fingerprint-media-audio-output-count";
+ 
+ // Aurora(0022): synthetic sensor readings (renderer-process switch).
+ const char kFingerprintSensors[] = "fingerprint-sensors";
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index a190b65..88b26b8 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -75,6 +75,9 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDisableQuic[];
+ // makes device IDs/labels deterministic per environment seed.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaVideoCount[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaAudioCount[];
++// Aurora(0036): "0".."8" cap for audio-output devices (speakers), same
++// truncate-only semantics as the video/audio caps above.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintMediaAudioOutputCount[];
+ 
+ // Aurora(0022): synthetic sensor readings (renderer-process switch, forwarded
+ // by 0002 and allowed in aurora-env.switches by 0003). When present (and
+diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
+index 063b081..1525952 100644
+--- a/content/browser/media/media_devices_util.cc
++++ b/content/browser/media/media_devices_util.cc
+@@ -45,13 +45,15 @@ using ::blink::mojom::MediaStreamType;
+ 
+ namespace {
+ 
+-// Aurora(0021): 把 GetMediaDeviceIDSalt 返回的环境盐
+-// "aurora:<hex>[:v<n>][:a<n>]" 解析成 (盐本体, 视频设备上限, 麦克风上限)。
++// Aurora(0021/0036): 把 GetMediaDeviceIDSalt 返回的环境盐
++// "aurora:<hex>[:v<n>][:a<n>][:s<n>]" 解析成
++// (盐本体, 视频设备上限, 麦克风上限, 扬声器上限)。
+ // 无效段按"未设置"处理;解析失败时返回空盐(退回原生行为)。
+ struct AuroraSaltConfig {
+   std::string salt;
+   int video_cap = -1;
+   int audio_cap = -1;
++  int audio_output_cap = -1;
+ };
+ 
+ AuroraSaltConfig ParseAuroraSalt(const std::string& raw) {
+@@ -69,14 +71,16 @@ AuroraSaltConfig ParseAuroraSalt(const std::string& raw) {
+     const std::string& part = parts[i];
+     int cap = -1;
+     if (part.size() < 2 ||
+-        (part[0] != 'v' && part[0] != 'a') ||
++        (part[0] != 'v' && part[0] != 'a' && part[0] != 's') ||
+         !base::StringToInt(part.substr(1), &cap) || cap < 0 || cap > 8) {
+       continue;  // 未知/非法段忽略,不影响盐本体
+     }
+     if (part[0] == 'v') {
+       config.video_cap = cap;
+-    } else {
++    } else if (part[0] == 'a') {
+       config.audio_cap = cap;
++    } else {
++      config.audio_output_cap = cap;  // Aurora(0036): 扬声器上限
+     }
+   }
+   return config;
+@@ -139,12 +143,14 @@ void GotSalt(const std::string& frame_salt,
+   //   供 IO 线程的 MediaDevicesManager 消费,无需再查 BrowserContext。
+   int aurora_video_cap = -1;
+   int aurora_audio_cap = -1;
++  int aurora_audio_output_cap = -1;
+   bool aurora_spoof_labels = false;
+   AuroraSaltConfig aurora_config = ParseAuroraSalt(device_id_salt);
+   if (!aurora_config.salt.empty()) {
+     device_id_salt = aurora_config.salt;
+     aurora_video_cap = aurora_config.video_cap;
+     aurora_audio_cap = aurora_config.audio_cap;
++    aurora_audio_output_cap = aurora_config.audio_output_cap;
+     aurora_spoof_labels = true;
+     are_persistent_device_ids_allowed = true;
+   }
+@@ -162,6 +168,7 @@ void GotSalt(const std::string& frame_salt,
+                                            is_background, std::move(source_id));
+   salt_and_origin.set_aurora_video_device_cap(aurora_video_cap);
+   salt_and_origin.set_aurora_audio_input_cap(aurora_audio_cap);
++  salt_and_origin.set_aurora_audio_output_cap(aurora_audio_output_cap);
+   salt_and_origin.set_aurora_spoof_labels(aurora_spoof_labels);
+   std::move(callback).Run(salt_and_origin);
+ }
+diff --git a/content/browser/media/media_devices_util.h b/content/browser/media/media_devices_util.h
+index 8a5e74c..63905cb 100644
+--- a/content/browser/media/media_devices_util.h
++++ b/content/browser/media/media_devices_util.h
+@@ -64,9 +64,11 @@ class CONTENT_EXPORT MediaDeviceSaltAndOrigin {
+   //     generic ones (labels are only ever exposed with permission).
+   int aurora_video_device_cap() const { return aurora_video_device_cap_; }
+   int aurora_audio_input_cap() const { return aurora_audio_input_cap_; }
++  int aurora_audio_output_cap() const { return aurora_audio_output_cap_; }
+   bool aurora_spoof_labels() const { return aurora_spoof_labels_; }
+   void set_aurora_video_device_cap(int cap) { aurora_video_device_cap_ = cap; }
+   void set_aurora_audio_input_cap(int cap) { aurora_audio_input_cap_ = cap; }
++  void set_aurora_audio_output_cap(int cap) { aurora_audio_output_cap_ = cap; }
+   void set_aurora_spoof_labels(bool spoof) { aurora_spoof_labels_ = spoof; }
+ 
+   void set_device_id_salt(std::string salt) {
+@@ -100,6 +102,7 @@ class CONTENT_EXPORT MediaDeviceSaltAndOrigin {
+   // Aurora(0021): see the accessors above.
+   int aurora_video_device_cap_ = -1;
+   int aurora_audio_input_cap_ = -1;
++  int aurora_audio_output_cap_ = -1;
+   bool aurora_spoof_labels_ = false;
+ };
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index fa7983d..04dc972 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -57,6 +57,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     // Aurora(0021): 媒体设备枚举伪装,只被浏览器进程消费。
+     switches::kFingerprintMediaVideoCount,
+     switches::kFingerprintMediaAudioCount,
++    // Aurora(0036): 扬声器(audio-output)数量收敛,同样只在浏览器进程消费。
++    switches::kFingerprintMediaAudioOutputCount,
+ };
+ 
+ bool IsAllowedName(std::string_view name) {
+diff --git a/content/browser/renderer_host/media/media_devices_manager.cc b/content/browser/renderer_host/media/media_devices_manager.cc
+index 75e9732..7de49c1 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.cc
++++ b/content/browser/renderer_host/media/media_devices_manager.cc
+@@ -1341,6 +1341,19 @@ void MediaDevicesManager::OnDevicesEnumeratedAndRanked(
+     }
+   }
+ 
++  // Aurora(0036): audio-output(扬声器)数量收敛。放在 selectAudioOutput
++  // 分支之后统一截断,覆盖"有权限枚举"与"无权限占位/授权可见"两条路径;
++  // 只截断不填充,上限 -1 表示沿用原生数量。
++  const int aurora_audio_output_cap =
++      salt_and_origin.aurora_audio_output_cap();
++  if (aurora_audio_output_cap >= 0) {
++    blink::WebMediaDeviceInfoArray& outputs =
++        translation[static_cast<size_t>(MediaDeviceType::kMediaAudioOutput)];
++    if (aurora_audio_output_cap < static_cast<int>(outputs.size())) {
++      outputs.resize(static_cast<size_t>(aurora_audio_output_cap));
++    }
++  }
++
+   GetAudioInputCapabilities(request_id, video_input_capabilities_requested,
+                             audio_input_capabilities_requested,
+                             std::move(callback), raw_enumeration, translation);
+diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
+index 7fe466b..7243d1b 100644
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
+@@ -2082,6 +2082,7 @@ std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context) {
+   std::string seed;
+   int video_cap = -1;
+   int audio_cap = -1;
++  int audio_output_cap = -1;
+   bool has_media_switch = false;
+   for (const auto& [name, value] : env_switches) {
+     if (name == switches::kDisableSpoofing) {
+@@ -2098,6 +2099,11 @@ std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context) {
+           audio_cap <= 8) {
+         has_media_switch = true;
+       }
++    } else if (name == switches::kFingerprintMediaAudioOutputCount) {
++      if (base::StringToInt(value, &audio_output_cap) &&
++          audio_output_cap >= 0 && audio_output_cap <= 8) {
++        has_media_switch = true;
++      }
+     }
+   }
+   if (!has_media_switch ||
+@@ -2120,6 +2126,9 @@ std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context) {
+   if (audio_cap >= 0) {
+     salt += ":a" + base::NumberToString(audio_cap);
+   }
++  if (audio_output_cap >= 0) {
++    salt += ":s" + base::NumberToString(audio_output_cap);
++  }
+   return salt;
+ }
+ }  // namespace
+diff --git a/third_party/blink/renderer/modules/mediastream/DEPS b/third_party/blink/renderer/modules/mediastream/DEPS
+index fac2651..fe9eb28 100644
+--- a/third_party/blink/renderer/modules/mediastream/DEPS
++++ b/third_party/blink/renderer/modules/mediastream/DEPS
+@@ -2,6 +2,8 @@ include_rules = [
+     # TODO(crbug.com/923394): Remove these dependencies once std types are
+     # migrated to WTF types in mediastream.
+     "+base/strings/utf_string_conversions.h",
++    # Aurora(0036): track.label spoofing reads the env switches.
++    "+components/ungoogled",
+     "+base/strings/stringprintf.h",
+     "+base/containers/flat_map.h",
+     "+base/memory/singleton.h",
+diff --git a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+index ac99c41..923e691 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+@@ -26,11 +26,13 @@
+ #include "third_party/blink/renderer/modules/mediastream/media_stream_track_impl.h"
+ 
+ #include <memory>
++#include <string_view>
+ 
+ #include "base/check_op.h"
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "media/base/media_switches.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/mediastream/media_stream_request.h"
+@@ -78,6 +80,7 @@
+ #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
+ #include "third_party/blink/renderer/platform/webrtc/peer_connection_remote_audio_source.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
++#include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
+ #include "third_party/blink/renderer/platform/wtf/text/format.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ 
+@@ -336,7 +339,80 @@ String MediaStreamTrackImpl::id() const {
+   return component_->Id();
+ }
+ 
++namespace {
++
++// Aurora(0036): track.label spoofing.
++//
++// getUserMedia() streams arrive with MediaStreamDevice::name = the real OS
++// device name, so MediaStreamTrack.label used to expose it even though 0021
++// already rewrites enumerateDevices() labels with per-environment synthetic
++// ones. The renderer receives the device id already HMAC'd with the
++// environment salt (MediaStreamManager::TranslateDeviceIdToSourceId), i.e.
++// the exact same device_id enumerateDevices() hands to the page, so we can
++// pick the same synthetic label (same pools, same first-8-hex-digits index)
++// as AuroraSpoofedDeviceLabel() in content/browser/media/media_devices_util.cc.
++// Non-device tracks (canvas capture, WebAudio destinations, ...) have ids that
++// are not 64-hex and keep their native label.
++const char* AuroraSpoofedTrackLabel(const String& exposed_id,
++                                   MediaStreamSource::StreamType type) {
++  static constexpr const char* kAudioPool[] = {
++      "Built-in microphone", "Headset microphone", "External microphone",
++      "Bluetooth microphone"};
++  static constexpr const char* kVideoPool[] = {
++      "camera1 0, facing front, orientation 270",
++      "camera1 0, facing back, orientation 180",
++      "camera2 1, facing back, orientation 90",
++      "External camera 0"};
++  StringUtf8Adaptor id_utf8(exposed_id);
++  const std::string_view s = id_utf8.AsStringView();
++  if (s.size() != 64) {
++    return nullptr;
++  }
++  uint32_t index = 0;
++  for (size_t i = 0; i < s.size(); ++i) {
++    const char c = s[i];
++    uint32_t nibble = 0;
++    if (c >= '0' && c <= '9') {
++      nibble = static_cast<uint32_t>(c - '0');
++    } else if (c >= 'a' && c <= 'f') {
++      nibble = static_cast<uint32_t>(c - 'a' + 10);
++    } else if (c >= 'A' && c <= 'F') {
++      nibble = static_cast<uint32_t>(c - 'A' + 10);
++    } else {
++      return nullptr;
++    }
++    if (i < 8) {
++      index = (index << 4) | nibble;
++    }
++  }
++  if (type == MediaStreamSource::kTypeAudio) {
++    return kAudioPool[index % 4];
++  }
++  if (type == MediaStreamSource::kTypeVideo) {
++    return kVideoPool[index % 4];
++  }
++  return nullptr;
++}
++
++bool AuroraTrackLabelSpoofingEnabled() {
++  if (!ungoogled::HasFingerprintSwitch(switches::kFingerprint)) {
++    return false;
++  }
++  return ungoogled::GetFingerprintSwitchValue(switches::kDisableSpoofing)
++             .find("media") == std::string::npos;
++}
++
++}  // namespace
++
+ String MediaStreamTrackImpl::label() const {
++  // Aurora(0036): see AuroraSpoofedTrackLabel() above.
++  if (AuroraTrackLabelSpoofingEnabled()) {
++    if (const char* spoofed =
++            AuroraSpoofedTrackLabel(component_->Id(),
++                                    component_->GetSourceType())) {
++      return String(spoofed);
++    }
++  }
+   return component_->GetSourceName();
+ }
+ 
+-- 
+2.43.0
+

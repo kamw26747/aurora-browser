@@ -36,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -258,6 +260,7 @@ fun LabeledField(
     keyboardType: KeyboardType = KeyboardType.Text,
     enabled: Boolean = true,
     mono: Boolean = false,
+    password: Boolean = false,
 ) {
     OutlinedTextField(
         value = value,
@@ -266,6 +269,7 @@ fun LabeledField(
         enabled = enabled,
         singleLine = true,
         isError = error != null,
+        visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         label = { Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         placeholder = placeholder?.let { { Text(it) } },
         supportingText = error?.let { { Text(it) } },

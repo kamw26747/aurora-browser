@@ -1,0 +1,259 @@
+From 892f4165089f0e2b5dae4fe10a34df8035953c26 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 07:08:45 +0800
+Subject: [PATCH] =?UTF-8?q?0038:=20proxy-auth=20(--fingerprint-proxy=20?=
+ =?UTF-8?q?=E6=94=AF=E6=8C=81=20user:pass@,407/CONNECT=20=E8=87=AA?=
+ =?UTF-8?q?=E5=8A=A8=E9=89=B4=E6=9D=83)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+补 0020 缺口:带账号密码的代理此前只存储不生效,遇到 407 代理认证会
+弹原生认证框或直接失败。现在 --fingerprint-proxy 支持内嵌凭据:
+  scheme://user:pass@host:port(user/pass 为 URL 百分号编码)
+无内嵌凭据时行为与 0020 完全一致。
+
+- storage_partition_impl.cc ApplyAuroraNetworkSwitches:从代理串 scheme 后
+  剥出 userinfo(最后一次/第一个 '@' 之前,首个 ':' 分用户名密码,百分号
+  解码),只把 scheme://host:port 交给 net::ProxyConfig::ParseFromString;
+  凭据写入 NetworkContextParams 新增的 aurora_proxy_username/password。
+- network_context.mojom:NetworkContextParams 加上述两个 string 字段。
+- network_context.cc MakeURLRequestContext():构建完 URLRequestContext 后,
+  若配置了凭据则通过 http_transaction_factory()->GetSession() 拿到该
+  context 的 HttpAuthCache,调 SetAuroraProxyCredentials() 安装默认代理
+  凭据(权限隔离在单环境 NetworkContext 内,不跨环境共享)。
+- http_auth_cache.{h}:新增 SetAuroraProxyCredentials() 与只读访问器,
+  默认空(不改变原生行为)。
+- http_auth_controller.cc SelectNextAuthIdentityToTry():在 URL 身份、
+  auth cache 查找之后、SSO 默认凭据之前,若 target 是 AUTH_PROXY 且
+  cache 带默认代理凭据,则以 IDENT_SRC_EXTERNAL 用该凭据应答。GET 代理
+  407(HttpNetworkTransaction 的 HttpAuthController)与 HTTPS CONNECT
+  隧道 407(HttpProxyConnectJob 的 HttpAuthController)共用同一控制器与
+  同一 HttpAuthCache,两条路径都自动重发带 Proxy-Authorization 的请求,
+  不再把挑战抛给 embedder 登录框。已缓存的显式身份仍优先。
+---
+ content/browser/storage_partition_impl.cc     | 72 ++++++++++++++++++-
+ net/http/http_auth_cache.h                    | 20 ++++++
+ net/http/http_auth_controller.cc              | 15 ++++
+ services/network/network_context.cc           | 17 +++++
+ .../public/mojom/network_context.mojom        |  6 ++
+ 5 files changed, 127 insertions(+), 3 deletions(-)
+
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index dceed32..f034827 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <stdint.h>
+ 
++#include <string_view>
++
+ #include <functional>
+ #include <memory>
+ #include <optional>
+@@ -1128,18 +1130,82 @@ std::string BuildAuroraAcceptLanguageHeader(const std::string& language_list) {
+   return header;
+ }
+ 
++// Aurora(0038): 解 --fingerprint-proxy 里 user:pass 的百分号编码(Console
++// 用 URI 编码写清单);非法转义原样保留。
++std::string AuroraPercentDecode(std::string_view input) {
++  std::string out;
++  out.reserve(input.size());
++  for (size_t i = 0; i < input.size(); ++i) {
++    if (input[i] == '%' && i + 2 < input.size()) {
++      const auto nibble = [](char c) -> int {
++        if (c >= '0' && c <= '9') {
++          return c - '0';
++        }
++        if (c >= 'a' && c <= 'f') {
++          return c - 'a' + 10;
++        }
++        if (c >= 'A' && c <= 'F') {
++          return c - 'A' + 10;
++        }
++        return -1;
++      };
++      const int hi = nibble(input[i + 1]);
++      const int lo = nibble(input[i + 2]);
++      if (hi >= 0 && lo >= 0) {
++        out.push_back(static_cast<char>((hi << 4) | lo));
++        i += 2;
++        continue;
++      }
++    }
++    out.push_back(input[i]);
++  }
++  return out;
++}
++
+ void ApplyAuroraNetworkSwitches(
+     const std::vector<std::pair<std::string, std::string>>& env_switches,
+     network::mojom::NetworkContextParams* params) {
+   for (const auto& [name, value] : env_switches) {
+     if (name == switches::kFingerprintProxy) {
+-      // 与 --proxy-server 同一条解析路径;不支持嵌入凭据(net::ProxyConfig
+-      // 没有凭据字段,代理认证记为缺口,见 kernel/patches/README.md)。
++      // 与 --proxy-server 同一条解析路径。Aurora(0038): 支持在 scheme 后
++      // 内嵌凭据 "scheme://user:pass@host:port"(user/pass 为百分号编码)。
++      // 凭据在这里剥出、经 NetworkContextParams 传给 network service,由它
++      // 写进本环境的 HttpAuthCache,407 挑战(含 CONNECT 隧道)自动应答,
++      // 不弹登录框;net::ProxyConfig 本身没有凭据字段,只拿剥干净的
++      // scheme://host:port 去解析。无凭据时行为与 0020 完全一致。
++      std::string proxy_spec = value;
++      std::string username;
++      std::string password;
++      const size_t scheme_end = proxy_spec.find("://");
++      const size_t authority_start =
++          scheme_end == std::string::npos ? 0 : scheme_end + 3;
++      const size_t at = proxy_spec.find('@', authority_start);
++      if (at != std::string::npos) {
++        const std::string userinfo =
++            proxy_spec.substr(authority_start, at - authority_start);
++        const std::string host_part = proxy_spec.substr(at + 1);
++        proxy_spec = scheme_end == std::string::npos
++                         ? host_part
++                         : proxy_spec.substr(0, scheme_end + 3) + host_part;
++        const size_t colon = userinfo.find(':');
++        if (colon == std::string::npos) {
++          username = userinfo;
++        } else {
++          username = userinfo.substr(0, colon);
++          password = userinfo.substr(colon + 1);
++        }
++        username = AuroraPercentDecode(username);
++        password = AuroraPercentDecode(password);
++      }
+       net::ProxyConfig config;
+-      config.proxy_rules().ParseFromString(value);
++      config.proxy_rules().ParseFromString(proxy_spec);
+       if (!config.proxy_rules().empty()) {
+         params->initial_proxy_config =
+             net::ProxyConfigWithAnnotation(config, kAuroraEnvProxyAnnotation);
++        if (!username.empty()) {
++          params->aurora_proxy_username = username;
++          params->aurora_proxy_password = password;
++        }
+       }
+       continue;
+     }
+diff --git a/net/http/http_auth_cache.h b/net/http/http_auth_cache.h
+index 1fbbbc4..d2028a9 100644
+--- a/net/http/http_auth_cache.h
++++ b/net/http/http_auth_cache.h
+@@ -243,6 +243,22 @@ class NET_EXPORT HttpAuthCache {
+     return key_server_entries_by_network_anonymization_key_;
+   }
+ 
++  // Aurora(0038): default proxy credentials for this context, parsed from
++  // --fingerprint-proxy's embedded "user:pass@". HttpAuthController consults
++  // this when a proxy challenges (407 / CONNECT) and no identity is cached,
++  // so the environment authenticates automatically instead of surfacing the
++  // embedder's login prompt. Empty = native challenge flow.
++  void SetAuroraProxyCredentials(const AuthCredentials& credentials) {
++    aurora_proxy_credentials_ = credentials;
++    has_aurora_proxy_credentials_ = !credentials.Empty();
++  }
++  bool has_aurora_proxy_credentials() const {
++    return has_aurora_proxy_credentials_;
++  }
++  const AuthCredentials& aurora_proxy_credentials() const {
++    return aurora_proxy_credentials_;
++  }
++
+  private:
+   struct EntryMapKey {
+     EntryMapKey(const url::SchemeHostPort& scheme_host_port,
+@@ -278,6 +294,10 @@ class NET_EXPORT HttpAuthCache {
+ 
+   bool key_server_entries_by_network_anonymization_key_;
+ 
++  // Aurora(0038): see SetAuroraProxyCredentials() above.
++  AuthCredentials aurora_proxy_credentials_;
++  bool has_aurora_proxy_credentials_ = false;
++
+   EntryMap entries_;
+ };
+ 
+diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
+index 7d9f226..fe91e46 100644
+--- a/net/http/http_auth_controller.cc
++++ b/net/http/http_auth_controller.cc
+@@ -506,6 +506,21 @@ bool HttpAuthController::SelectNextAuthIdentityToTry() {
+     return true;
+   }
+ 
++  // Aurora(0038): answer proxy challenges (GET proxy 407 in
++  // HttpNetworkTransaction and CONNECT tunnel 407 in HttpProxyClientSocket
++  // both create their HttpAuthController with this context's HttpAuthCache)
++  // with the environment's configured proxy credentials instead of bubbling
++  // the challenge up to the embedder. Checked after the auth cache so an
++  // explicitly cached identity still wins, and only when no identity was
++  // found at all (exhausted -> invalid stays true and the native prompt shows).
++  if (target_ == HttpAuth::AUTH_PROXY &&
++      http_auth_cache_->has_aurora_proxy_credentials()) {
++    identity_.source = HttpAuth::IDENT_SRC_EXTERNAL;
++    identity_.invalid = false;
++    identity_.credentials = http_auth_cache_->aurora_proxy_credentials();
++    return true;
++  }
++
+   // Use default credentials (single sign-on) if they're allowed and this is the
+   // first attempt at using an identity. Do not allow multiple times as it will
+   // infinite loop. We use default credentials after checking the auth cache so
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 3f90e9d..785a7dc 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -104,6 +104,7 @@
+ #include "net/extras/sqlite/cookie_crypto_delegate.h"
+ #include "net/extras/sqlite/sqlite_persistent_cookie_store.h"
+ #include "net/http/http_auth.h"
++#include "net/http/http_auth_cache.h"
+ #include "net/http/http_auth_handler_factory.h"
+ #include "net/http/http_auth_preferences.h"
+ #include "net/http/http_auth_scheme.h"
+@@ -4018,6 +4019,22 @@ URLRequestContextOwner NetworkContext::MakeURLRequestContext(
+         params_->discard_domain_reliablity_uploads);
+   }
+ 
++  // Aurora(0038): install the environment's proxy credentials on this
++  // context's HttpAuthCache so HttpAuthController answers proxy challenges
++  // automatically (see net/http/http_auth_controller.cc). Only present when
++  // --fingerprint-proxy carried "user:pass@" userinfo.
++  if (!params_->aurora_proxy_username.empty()) {
++    if (net::HttpTransactionFactory* factory =
++            result.url_request_context->http_transaction_factory()) {
++      if (net::HttpNetworkSession* session = factory->GetSession()) {
++        session->http_auth_cache()->SetAuroraProxyCredentials(
++            net::AuthCredentials(
++                base::UTF8ToUTF16(params_->aurora_proxy_username),
++                base::UTF8ToUTF16(params_->aurora_proxy_password)));
++      }
++    }
++  }
++
+   return result;
+ }
+ 
+diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
+index ff43375..378d956 100644
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -651,6 +651,12 @@ struct NetworkContextParams {
+   // resolver). Null = use the network service-wide resolver.
+   DnsConfigOverrides? aurora_dns_config_overrides;
+ 
++  // Aurora(0038): proxy credentials extracted from --fingerprint-proxy's
++  // "user:pass@" userinfo. Empty = no automatic proxy auth. Seeded into this
++  // context's HttpAuthCache in NetworkContext::MakeURLRequestContext().
++  string aurora_proxy_username = "";
++  string aurora_proxy_password = "";
++
+   // If true, the HTTP cache will be encrypted on disk.
+   bool enable_encrypted_http_cache = false;
+ 
+-- 
+2.43.0
+

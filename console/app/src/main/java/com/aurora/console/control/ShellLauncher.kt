@@ -61,6 +61,8 @@ class ShellLauncher(
         const val ENV_ACTIVITY_SUFFIX = "Activity"
         /** 0034 契约:内核"停止环境"动作(只结束目标槽的进程)。 */
         const val ACTION_STOP_ENV = "org.aurora.action.STOP_ENV"
+        /** 0035 契约:槽 1 独立 privileged 子进程服务类名(41 补丁内核包的组件标记)。 */
+        const val SLOT1_PRIVILEGED_SERVICE = "org.chromium.content_shell_apk.AuroraEnv1PrivilegedProcessService0"
         /** 并行槽数量(与内核 manifest 的 AuroraEnv*Activity 数量一致)。 */
         const val MAX_SLOTS = 2
         /** 同槽换环境:发停止动作后等内核进程退出的时间。 */
@@ -107,6 +109,16 @@ class ShellLauncher(
         @Suppress("DEPRECATION")
         context.packageManager.getActivityInfo(
             ComponentName(SHELL_PACKAGE, envActivityClass(0)),
+            0,
+        )
+        true
+    }.getOrDefault(false)
+
+    /** 0035:内核是否带槽 1 独立子进程服务(同时用作 0036~0038 的 R4 内核包能力标记)。 */
+    fun supportsSlot1Services(): Boolean = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getServiceInfo(
+            ComponentName(SHELL_PACKAGE, SLOT1_PRIVILEGED_SERVICE),
             0,
         )
         true

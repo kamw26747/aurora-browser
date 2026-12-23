@@ -91,6 +91,14 @@ class ControlClient(
     /** 0034:内核是否支持并行环境槽(装了 0034+ 内核包才有 AuroraEnv*Activity)。 */
     fun supportsParallelSlots(): Boolean = shell.isInstalled() && shell.supportsEnvSlots()
 
+    /**
+     * 0036~0038(R4,41 补丁内核包)能力:代理账密 407 自动应答、audiooutput 数量收敛、
+     * getUserMedia track.label 伪装、VideoFrame.copyTo 画布噪声。用"槽 1 子进程服务"组件
+     * 做能力标记(0034 槽 Activity + 0035 槽 1 服务与 R4 同包发布)。
+     */
+    fun supportsR4Features(): Boolean =
+        shell.isInstalled() && shell.supportsEnvSlots() && shell.supportsSlot1Services()
+
     /** 启动时是否把内核窗口指向本机自检页(默认开;关闭则沿用内核默认的 about:blank)。 */
     fun selfTestEnabled(): Boolean = prefs.getBoolean(KEY_SELF_TEST, true)
 

@@ -1,0 +1,83 @@
+From 62084eede73a079a4733ae567dfe254c059f0e07 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 07:08:45 +0800
+Subject: [PATCH] =?UTF-8?q?0037:=20canvas-video-frame=20(VideoFrame.copyTo?=
+ =?UTF-8?q?=20=E8=AF=BB=E5=9B=9E=E5=8A=A0=E7=94=BB=E5=B8=83=E5=99=AA?=
+ =?UTF-8?q?=E5=A3=B0,=E8=A1=A5=200011b=20=E9=81=97=E6=BC=8F=E5=85=A5?=
+ =?UTF-8?q?=E5=8F=A3)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+0011b 画布噪声遗漏入口里真正能绕过 0012/0013/0026/0009 的是
+OffscreenCanvas/canvas -> new VideoFrame() -> copyTo()(或 WebCodecs
+CPU 读回):这条路径不经过 getImageData/toDataURL/toBlob/convertToBlob/
+WebGL readPixels,页面可据此哈希未扰动的画布像素。
+
+- third_party/blink/renderer/modules/webcodecs/video_frame.cc:copyTo()
+  同步读回成功的唯一出口(显式 RGB 格式走 ConvertAndCopyToRGB、默认
+  格式走 CopyMappablePlanes/ReadbackTextureBackedFrameSync 后都会汇到
+  这里)在返回前,若 0011 的 IsCanvasFingerprintNoiseEnabled() 为真且
+  目标布局为 packed RGB(media::IsRGB + GetSkInfoForFormat 取 SkColorType;
+  I420/NV12 等 YUV 布局不动),对目标 buffer 调
+  StaticBitmapImage::ShuffleSubchannelColorData(同一纯函数:种子+坐标),
+  行距等于 minRowBytes 且缓冲足够才扰动。同环境多次读回逐字节一致,
+  跨环境不同。
+- SAB 异步读回(CopyToAsync 的 readback_done_handler)与 WebCodecs 硬件
+  编码器直读 GPU 纹理路径不在本次范围(前者少见,后者无 CPU 读回可扰动);
+  2D/WebGL/encode/VideoFrame.copyTo 四条常见读回出口已覆盖。
+---
+ .../renderer/modules/webcodecs/video_frame.cc | 30 +++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/third_party/blink/renderer/modules/webcodecs/video_frame.cc b/third_party/blink/renderer/modules/webcodecs/video_frame.cc
+index 2194c75..6c81c38 100644
+--- a/third_party/blink/renderer/modules/webcodecs/video_frame.cc
++++ b/third_party/blink/renderer/modules/webcodecs/video_frame.cc
+@@ -66,6 +66,7 @@
+ #include "third_party/blink/renderer/platform/graphics/image.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/sk_image_info_hash.h"
+ #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/unaccelerated_static_bitmap_image.h"
+ #include "third_party/blink/renderer/platform/graphics/video_frame_image_util.h"
+ #include "third_party/blink/renderer/platform/heap/cross_thread_handle.h"
+@@ -1546,6 +1547,35 @@ VideoFrame::CopyToPromise VideoFrame::copyTo(
+     }
+   }
+ 
++  // Aurora(0037): canvas fingerprint noise for the VideoFrame -> CPU readback
++  // path. `new VideoFrame(canvas)` / `new VideoFrame(offscreenCanvas)` followed
++  // by `copyTo()` (or a WebCodecs pipeline that reads the frame back to CPU)
++  // never touches getImageData / toDataURL / WebGL readPixels, so without this
++  // hook a page could hash canvas pixels unperturbed. Only packed RGB layouts
++  // are handled (I420/NV12 YUV frames are left alone: our noise helper works on
++  // packed channels and YUV planes are not exposed to JS as RGBA bytes). The
++  // perturbation is the same pure function of (env seed, x, y) used by the 2D
++  // canvas hooks, so repeated reads stay byte-identical inside an environment.
++  if (StaticBitmapImage::IsCanvasFingerprintNoiseEnabled() &&
++      media::IsRGB(dest_layout.Format())) {
++    const auto sk_info = media::GetSkInfoForFormat(dest_layout.Format());
++    const SkColorType color_type =
++        sk_info.plane_color_types[media::VideoFrame::Plane::kARGB];
++    const int width = src_rect.width();
++    const int height = src_rect.height();
++    const size_t stride = dest_layout.Stride(0);
++    const size_t offset = dest_layout.Offset(0);
++    if (width > 0 && height > 0 && offset <= buffer.size()) {
++      const SkImageInfo info =
++          SkImageInfo::Make(width, height, color_type, kUnpremul_SkAlphaType);
++      if (info.minRowBytes() == stride &&
++          buffer.size() - offset >= stride * static_cast<size_t>(height)) {
++        StaticBitmapImage::ShuffleSubchannelColorData(
++            buffer.data() + offset, info, 0, 0);
++      }
++    }
++  }
++
+   return ToResolvedPromise<IDLSequence<PlaneLayout>>(
+       script_state, ConvertLayout(dest_layout));
+ }
+-- 
+2.43.0
+

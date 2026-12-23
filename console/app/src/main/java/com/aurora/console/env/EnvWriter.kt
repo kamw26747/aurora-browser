@@ -4,6 +4,7 @@ import android.content.Context
 import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.seed.EnvSeed
 import com.aurora.console.vault.MasterSeedVault
+import com.aurora.console.vault.ProxyCredentialVault
 import java.io.File
 import java.io.IOException
 
@@ -17,6 +18,7 @@ import java.io.IOException
 class EnvWriter(
     context: Context,
     private val vault: MasterSeedVault = MasterSeedVault(context),
+    private val proxyVault: ProxyCredentialVault = ProxyCredentialVault(context),
 ) {
     private val filesDir: File = context.filesDir
 
@@ -25,7 +27,10 @@ class EnvWriter(
     fun write(profile: FingerprintProfile): File {
         val master = vault.getOrCreateMasterSeed()
         val seedHex = EnvSeed.envSeedHex(master, profile.envId)
-        val content = EnvSwitches.render(profile, seedHex)
+        // 0038:代理凭据(账号密码)单独存在 Keystore 加密的 ProxyCredentialVault,
+        // 渲染时以 user:pass@ 形式写进代理开关;没有凭据时与 0020 完全一致。
+        val proxyCredentials = runCatching { proxyVault.get(profile.envId) }.getOrNull()
+        val content = EnvSwitches.render(profile, seedHex, proxyCredentials)
         val dir = AuroraEnvPaths.envDir(filesDir, profile.envId)
         if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建环境目录: ${dir.absolutePath}")
         restrictDir(dir)
@@ -49,6 +54,7 @@ class EnvWriter(
     /** 删除环境目录(只删该 envId 的目录,不做递归通配)。 */
     @Synchronized
     fun delete(envId: String) {
+        runCatching { proxyVault.delete(envId) }
         val dir = AuroraEnvPaths.envDir(filesDir, envId)
         if (dir.isDirectory) dir.deleteRecursively()
     }

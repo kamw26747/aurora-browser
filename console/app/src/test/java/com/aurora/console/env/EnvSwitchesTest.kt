@@ -6,6 +6,7 @@ import com.aurora.console.model.NetworkSettings
 import com.aurora.console.model.NoiseSettings
 import com.aurora.console.ui.TemplateKind
 import com.aurora.console.ui.templateProfile
+import com.aurora.console.vault.ProxyCredentials
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -66,6 +67,8 @@ class EnvSwitchesTest {
         // 0021 媒体设备枚举伪装:PHONE 模板是 virtual 摄像头+麦克风,count=2 上限
         assertTrue("--fingerprint-media-video-count=2" in lines)
         assertTrue("--fingerprint-media-audio-count=2" in lines)
+        // 0036:扬声器上限 = device_count
+        assertTrue("--fingerprint-media-audio-output-count=2" in lines)
         // 0022 传感器读数伪装:默认开启
         assertTrue("--fingerprint-sensors" in lines)
         // 默认全开:不写 disable-spoofing
@@ -206,6 +209,41 @@ class EnvSwitchesTest {
             EnvSwitches.proxyOf(NetworkSettings("http", "p", 70000))
         }
 
+        // 0038:代理账密内嵌 user:pass@(userinfo 百分号编码)
+        val creds = ProxyCredentials("user", "p@ss:w/d%")
+        assertEquals(
+            "http://user:p%40ss%3Aw%2Fd%25@proxy.example.net:8080",
+            EnvSwitches.proxyOf(NetworkSettings("http", "proxy.example.net", 8080), creds),
+        )
+        assertEquals(
+            "https://user:p%40ss%3Aw%2Fd%25@proxy.example.net:8080",
+            EnvSwitches.proxyOf(NetworkSettings("https", "proxy.example.net", 8080), creds),
+        )
+        // SOCKS5 不下发账密(0038 只覆盖 HTTP/HTTPS 407)
+        assertEquals(
+            "socks5://10.0.0.1:1080",
+            EnvSwitches.proxyOf(NetworkSettings("socks5", "10.0.0.1", 1080), creds),
+        )
+        // 空用户名 = 不使用认证(与无凭据一致)
+        assertEquals(
+            "http://proxy.example.net:8080",
+            EnvSwitches.proxyOf(NetworkSettings("http", "proxy.example.net", 8080), ProxyCredentials("", "x")),
+        )
+        // userinfo 编码:unreserved 原样,其余 UTF-8 字节 %XX 大写
+        assertEquals("aZ09-._~", EnvSwitches.encodeUserInfo("aZ09-._~"))
+        assertEquals("a%20b%3A%40%25%2F%3F%23", EnvSwitches.encodeUserInfo("a b:@%/?#"))
+        assertEquals("%E4%B8%AD%E6%96%87", EnvSwitches.encodeUserInfo("中文"))
+
+        // 渲染:带凭据的 HTTP 代理输出带 userinfo 的开关
+        val authNet = phone().copy(
+            network = phone().network.copy(proxyType = "http", proxyHost = "proxy.example.net", proxyPort = 8080)
+        )
+        val authLines = switchLines(EnvSwitches.render(authNet, seed, ProxyCredentials("u1", "p 1")))
+        assertTrue("--fingerprint-proxy=http://u1:p%201@proxy.example.net:8080" in authLines)
+        // 没有凭据时与 0020 完全一致
+        val plainLines = switchLines(EnvSwitches.render(authNet, seed))
+        assertTrue("--fingerprint-proxy=http://proxy.example.net:8080" in plainLines)
+
         // 直连的 Profile 不渲染 --fingerprint-proxy
         val direct = phone().copy(network = phone().network.copy(proxyType = ""))
         assertTrue(switchLines(EnvSwitches.render(direct, seed)).none { it.startsWith("--fingerprint-proxy") })
@@ -248,6 +286,14 @@ class EnvSwitchesTest {
             4 to 0,
             EnvSwitches.mediaCountsOf(MediaSettings("virtual:pattern", "none", 4)),
         )
+        // 0036:扬声器上限跟 device_count(与 microphone none 解耦)
+        assertEquals(0, EnvSwitches.mediaOutputCountOf(MediaSettings("none", "none", 0)))
+        assertEquals(3, EnvSwitches.mediaOutputCountOf(MediaSettings("none", "virtual:silence", 3)))
+        assertEquals(8, EnvSwitches.mediaOutputCountOf(MediaSettings("virtual:file", "virtual:file", 8)))
+        assertThrows(IllegalArgumentException::class.java) {
+            EnvSwitches.mediaOutputCountOf(MediaSettings("virtual:file", "none", 9))
+        }
+
         // 边界:device_count 允许 0..8
         assertEquals(8 to 8, EnvSwitches.mediaCountsOf(MediaSettings("virtual:file", "virtual:file", 8)))
         assertThrows(IllegalArgumentException::class.java) {
@@ -272,6 +318,8 @@ class EnvSwitchesTest {
         val camLines = switchLines(EnvSwitches.render(withCam, seed))
         assertTrue("--fingerprint-media-video-count=1" in camLines)
         assertTrue("--fingerprint-media-audio-count=0" in camLines)
+        // 0036:无麦克风仍有扬声器,上限仍为 device_count=1
+        assertTrue("--fingerprint-media-audio-output-count=1" in camLines)
     }
 
     @Test

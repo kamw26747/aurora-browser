@@ -3,6 +3,8 @@ package com.aurora.console.data
 import android.content.Context
 import com.aurora.console.env.EnvWriter
 import com.aurora.console.model.FingerprintProfile
+import com.aurora.console.vault.ProxyCredentialVault
+import com.aurora.console.vault.ProxyCredentials
 import org.json.JSONObject
 import java.io.File
 
@@ -15,6 +17,7 @@ import java.io.File
 class ProfileStore(context: Context) {
 
     private val envWriter = EnvWriter(context)
+    private val proxyVault = ProxyCredentialVault(context)
 
     private val dir: File = File(context.filesDir, "profiles").apply {
         if (!exists()) mkdirs()
@@ -39,6 +42,18 @@ class ProfileStore(context: Context) {
         }
         // 内核按 (路径, mtime) 缓存清单;每次保存都重写清单与 mtime,revision 变化随即生效。
         envWriter.write(profile)
+    }
+
+    /**
+     * 0038:读取/写入某环境的代理账号密码。凭据不写进 profile JSON,只存
+     * [ProxyCredentialVault](Keystore AES-GCM);渲染清单时由 EnvWriter 取出拼进
+     * `--fingerprint-proxy`。必须在 [save] 之前调用,EnvWriter.write 才会带上。
+     */
+    fun proxyCredentials(envId: String): ProxyCredentials? =
+        runCatching { proxyVault.get(envId) }.getOrNull()
+
+    fun saveProxyCredentials(envId: String, credentials: ProxyCredentials?) {
+        runCatching { proxyVault.put(envId, credentials) }
     }
 
     fun delete(envId: String): Boolean {
