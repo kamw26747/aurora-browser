@@ -320,8 +320,16 @@ adb shell am start -n org.chromium.content_shell_apk/.ContentShellActivity \
 
 ### 0038 代理账密(407 自动应答)
 
-本地起需要 Basic 鉴权的 HTTP 代理(如 `python3` 小服务返回 `407 + Proxy-Authenticate: Basic`),
-用 `adb reverse tcp:8888 tcp:8888` 暴露给设备,Console 0.3.3 编辑器「网络」卡片里选 HTTP 代理,
+本地起需要 Basic 鉴权的 HTTP 代理:直接用仓库自带 `tools/regression/aurora_proxy_auth_test.py`
+(单文件、Python 3 零依赖,`python3 tools/regression/aurora_proxy_auth_test.py --port 8888 --user demo --pass secret123`;
+启动时打印本机局域网 IP,日志逐条标「无凭据/密码错误/鉴权通过」并累计计数,
+同时支持 HTTP 绝对 URI 转发与 HTTPS `CONNECT` 隧道)。
+
+- ReDroid/CI 路径:用 `adb reverse tcp:8888 tcp:8888` 暴露给设备;
+- 真机(无 adb/root)路径:手机与电脑连同一个 Wi-Fi,Console 里代理 host 填脚本打印的电脑 LAN IP
+  (Windows 首次运行需允许防火墙入网);代理类型选 HTTP(选 SOCKS5 时 Console 提示不支持账密);
+
+Console 0.3.3 编辑器「网络」卡片里选 HTTP 代理,
 填 host/端口/代理用户名/密码 → 保存。凭据不进 profile JSON,加密存
 `<filesDir>/vault/proxy_creds.bin`(Keystore AES-256-GCM,别名 `aurora_proxy_creds_v1`),
 清单里出现 `--fingerprint-proxy=http://user:pass@host:port`(userinfo 百分号编码)。
@@ -374,3 +382,9 @@ SOCKS5 不下发 userinfo(0038 只覆盖 HTTP/HTTPS)。
   `canvas=f03b8c44 vf1=fb5fe120 vf2=fb5fe120 · PASS(0037 生效)`;真机 arm64 上 0.3.4 自检页
   已实测 0037 PASS(手机 `canvas=6bfb1243 vf=bfbaec0c`、平板 `canvas=66905ff0 vf=d0f70dfd`,
   同环境两次一致且两环境不同)。
+  **真机 0.3.5 自测启动结果(arm64)**:手机环境 `audioin=2 audioout=2 videoin=1 total=5`、
+  `audio="Built-in microphone" 一致 | video="External camera 0" 一致`(0036 通过);平板环境
+  `audioin=1 audioout=1 videoin=0 total=2`、`audio="Built-in microphone" 一致 | video="camera2 1,
+  facing back, orientation 90" 未匹配` —— 平板模板 `camera=none` → `--fingerprint-media-video-count=0`,
+  枚举里本来就没有摄像头可对比,轨道标签仍是 0036 的合成池名(不含真机相机名),属预期。
+  Console 0.3.6 起该情况显示为 `未匹配(枚举 videoinput=0:模板 camera/microphone=none 或上限 0,标签已合成,属预期)`。

@@ -26,6 +26,15 @@ class SelfTestPageTest {
     }
 
     @Test
+    fun marksEnumerationDepletedTrackAsExpected() {
+        // 0.3.6: 模板把 camera/microphone 上限收敛到 0 时,枚举里没有同类设备可对比,
+        // track.label 仍应是合成池名(0036),文案要说明"属预期"而不是含糊的"未匹配"。
+        assertTrue(page.contains("枚举 ' + kindKey + '=0"))
+        assertTrue(page.contains("属预期"))
+        assertTrue(page.contains("kindCount"))
+    }
+
+    @Test
     fun selfContainedAndEnvQuoted() {
         assertFalse(page.contains("http://"))
         assertFalse(page.contains("https://"))

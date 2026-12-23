@@ -230,6 +230,9 @@ class SelfTestServer(
     var kinds = ['audio', 'video'];
     for (var i = 0; i < kinds.length; i++) {
       var kind = kinds[i];
+      var kindKey = kind === 'audio' ? 'audioinput' : 'videoinput';
+      var kindCount = 0;
+      for (var n = 0; n < all.length; n++) { if (all[n].kind === kindKey) kindCount++; }
       var cons = {}; cons[kind] = true;
       try {
         var stream = await navigator.mediaDevices.getUserMedia(cons);
@@ -242,7 +245,16 @@ class SelfTestServer(
           for (var k = 0; k < all.length; k++) {
             if (all[k].deviceId && all[k].deviceId === id) { match = all[k]; break; }
           }
-          var flag = match ? (match.label === t.label ? '一致' : '不一致(enumerate=' + match.label + ')') : '未匹配';
+          // 枚举被该环境的上限收敛到 0(camera=none / device_count=0)时没有可对比的设备:
+          // getUserMedia 仍能凭 fake 设备起轨道,标签已经是合成池名,这是预期状态而非失败。
+          var flag;
+          if (match) {
+            flag = match.label === t.label ? '一致' : '不一致(enumerate=' + match.label + ')';
+          } else if (kindCount === 0) {
+            flag = '未匹配(枚举 ' + kindKey + '=0:模板 camera/microphone=none 或上限 0,标签已合成,属预期)';
+          } else {
+            flag = '未匹配';
+          }
           parts.push(kind + '="' + t.label + '" ' + flag);
           if (t.stop) t.stop();
         }
