@@ -1,0 +1,84 @@
+From 004100410041004100410041004100410041004100410041 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:00:00 +0800
+Subject: [PATCH] 0041: Chrome 层遥测/后台外联默认关闭(组件更新/Variations/Domain Reliability/Sync/后台网络)
+
+背景:切 chrome_public_apk 后新增的 Chrome 层会带来 content_shell 没有的后台
+外联面(docs/07 0039 备注里列为 M2 待办):
+  - 组件更新器(update.googleapis.com 等);
+  - Variations/Finch seed 周期性拉取;
+  - Domain Reliability 上报;
+  - Sync 服务;
+  - 翻译/升级检测/内网重定向检测/Safe Browsing 协议配置更新等后台网络任务。
+M2a 验收要求"关键开关关 + 抓包确认无意外外联",先把能由官方命令行开关关闭的
+通道全部默认关掉。
+
+改动(仅 AsyncInitializationActivity.java,在 0040 的引导处追加):
+- 新增 appendAuroraChromeSwitch(name):不存在时才追加,避免重复;
+- 所有 Aurora Chrome 启动(无论是否带 env extra)默认追加:
+    disable-background-networking
+    disable-component-update
+    disable-variations-seed-fetch
+    disable-domain-reliability
+    disable-sync
+  (0040 的 disable-fre 改用同一 helper)。
+- 时机说明:这些开关在 Activity.onCreate 最前面追加,晚于 Application 阶段的
+  FeatureList 初始化,但早于 ChromeMain 与各服务初始化;源码确认读取点:
+  chrome_browser_main.cc(IsComponentUpdateEnabled)、
+  variations_service.cc(kDisableVariationsSeedFetch)、
+  domain_reliability/service_factory.cc、components/sync/base/command_line_switches.cc,
+  kDisableBackgroundNetworking 被 translate_service/intranet_redirect_detector/
+  upgrade_detector/safe_browsing protocol config 等检查。依赖 FeatureList 的
+  --disable-features 类开关不在此处理(需要更早时机或代码层硬关)。
+
+验证:待下一轮 x64 chrome 包 ReDroid 复验(启动自检页 + 网络抓包对照:组件更新/
+Variations/Domain Reliability/Sync 无外联)。
+
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index b4c1634..7a07d88 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -485,9 +485,24 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         }
+         // 所有 Aurora Chrome 启动都跳过首次运行引导;Chrome 自身的 CommandLine 开关由
+         // FirstRunFlowSequencer.checkIfFirstRunIsNecessary() 读取。
+-        if (!CommandLine.getInstance().hasSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)) {
+-            CommandLine.getInstance().appendSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE);
+-        }
++        appendAuroraChromeSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE);
++        // Aurora(0041): Chrome 层遥测/后台外联默认关闭(所有 Aurora Chrome 启动,
++        // 与 Shell 形态 0023 的目标一致;在浏览器主进程启动前追加,ChromeMain 与各
++        // 服务初始化时读取):
++        //   disable-background-networking  - 后台网络任务总开关(翻译/升级检测/内网
++        //     重定向检测/Safe Browsing 协议配置更新等均检查它)
++        //   disable-component-update       - 组件更新器(update.googleapis.com)
++        //   disable-variations-seed-fetch  - Finch/Variations seed 拉取
++        //   disable-domain-reliability     - Domain Reliability 上报
++        //   disable-sync                   - Sync 服务
++        // 注意:这些开关在 Activity.onCreate 阶段追加,晚于 Application 阶段的
++        // FeatureList 初始化,但早于 ChromeMain/各服务初始化,对上述开关均有效;
++        // 依赖 FeatureList 的 --disable-features 不在此列(另按需在代码层关闭)。
++        appendAuroraChromeSwitch("disable-background-networking");
++        appendAuroraChromeSwitch("disable-component-update");
++        appendAuroraChromeSwitch("disable-variations-seed-fetch");
++        appendAuroraChromeSwitch("disable-domain-reliability");
++        appendAuroraChromeSwitch("disable-sync");
+         String envId = intent.getStringExtra(AURORA_ENV_ID_KEY);
+         String[] switches = intent.getStringArrayExtra(AURORA_ENV_SWITCHES_KEY);
+         if (envId == null || envId.isEmpty() || switches == null || switches.length == 0) {
+@@ -522,6 +537,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return true;
+     }
+ 
++    private static void appendAuroraChromeSwitch(String switchName) {
++        if (!CommandLine.getInstance().hasSwitch(switchName)) {
++            CommandLine.getInstance().appendSwitch(switchName);
++        }
++    }
++
+     /**
+      * Aurora(0040): 同一进程收到不同 envId 的新 Intent 时(Chrome 单进程单 Profile),
+      * 结束任务并杀掉本进程,让 Console 重新启动得到干净的新进程;同 envId 返回 false
+-- 
+2.43.0
