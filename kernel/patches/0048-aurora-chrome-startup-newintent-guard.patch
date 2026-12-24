@@ -1,0 +1,16 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 5cbe880..c6c4b4b 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -1021,6 +1021,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     public final void onNewIntent(Intent intent) {
+         if (intent == null) return;
+         if (ShareHelper.isCleanerIntent(intent)) return;
++        // Aurora(0047): 启动期(INITIALIZATION)收到换环境/停止环境 Intent 时,上游
++        // IGNORE_NEW_INTENTS_DURING_STARTUP 会直接 return,导致 ChromeTabbedActivity
++        // 的两参 onNewIntent 守卫永远收不到、换环境请求被静默丢弃。这里在忽略判断
++        // 之前先跑 0040/0044 守卫:换 envId 时旧进程广播并由 Console 冷启新环境。
++        if (maybeBlockAuroraEnvChange(this, intent)) return;
+         // https://crbug.com/576124265: Don't replace the intent during startup
+         // or we get an inconsistent view of state during startup.
+         if (!mStateInitialized && !IntentUtils.isTrustedIntentFromSelf(intent)
