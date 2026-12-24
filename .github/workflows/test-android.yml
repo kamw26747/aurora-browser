@@ -18,12 +18,12 @@ on:
       env_a:
         description: "First synthetic envId (Android persona profile, switch target)"
         required: true
-        default: "env_probe_android"
+        default: "env_01JQZPRBANDRD000000000000A"
         type: string
       env_b:
         description: "Second synthetic envId (Windows desktop persona profile, launched first)"
         required: true
-        default: "env_probe_windows"
+        default: "env_01JQZPRBWNDWS000000000000B"
         type: string
   push:
     branches:
@@ -47,8 +47,8 @@ jobs:
     env:
       APK_ARCH: ${{ inputs.arch || 'x64' }}
       APK_TAG: ${{ inputs.apk_tag || 'aurora-b31e66e88d4469faff21e27111387f2879f31d89' }}
-      ENV_A: ${{ inputs.env_a || 'env_probe_android' }}
-      ENV_B: ${{ inputs.env_b || 'env_probe_windows' }}
+      ENV_A: ${{ inputs.env_a || 'env_01JQZPRBANDRD000000000000A' }}
+      ENV_B: ${{ inputs.env_b || 'env_01JQZPRBWNDWS000000000000B' }}
       PORT: "8765"
     steps:
       - name: Checkout repository (read-only test inputs)
@@ -63,8 +63,8 @@ jobs:
           echo "arch=$APK_ARCH tag=$APK_TAG env_a=$ENV_A env_b=$ENV_B"
           test "$APK_ARCH" = "x64" || { echo "only arch=x64 is supported on the x86_64 emulator"; exit 1; }
           [[ "$APK_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad apk_tag"; exit 1; }
-          [[ "$ENV_A" =~ ^[A-Za-z0-9_]{1,64}$ ]] || { echo "bad env_a (expected [A-Za-z0-9_])"; exit 1; }
-          [[ "$ENV_B" =~ ^[A-Za-z0-9_]{1,64}$ ]] || { echo "bad env_b (expected [A-Za-z0-9_])"; exit 1; }
+          [[ "$ENV_A" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_a (expected schema env_id: env_ + 26 Crockford chars)"; exit 1; }
+          [[ "$ENV_B" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_b (expected schema env_id: env_ + 26 Crockford chars)"; exit 1; }
           test "$ENV_A" != "$ENV_B" || { echo "env_a and env_b must differ"; exit 1; }
           {
             echo "workflow_file=.github/workflows/test-android.yml"
@@ -421,8 +421,8 @@ jobs:
           WORK="${WORK:-/tmp/aurora-smoke}"
           APK_DIR="${APK_DIR:-/tmp/aurora-apk}"
           PORT="${PORT:-8765}"
-          ENV_A="${ENV_A:-env_probe_android}"
-          ENV_B="${ENV_B:-env_probe_windows}"
+          ENV_A="${ENV_A:-env_01JQZPRBANDRD000000000000A}"
+          ENV_B="${ENV_B:-env_01JQZPRBWNDWS000000000000B}"
           NAME_A="Probe-Android-A"
           NAME_B="Probe-Windows-B"
           CHROME_PKG="org.chromium.chrome"
@@ -472,6 +472,7 @@ jobs:
             sed -n '1,8p' "$f"
           }
           console_prefs() { # console_prefs LABEL
+            adb exec-out run-as "$CONSOLE_PKG" cat files/aurora-launch-error.txt > "$OUT/console-launch-error-$1.txt" 2>/dev/null || true
             adb exec-out run-as "$CONSOLE_PKG" cat shared_prefs/aurora_console_launch.xml > "$OUT/console-launch-prefs-$1.xml" 2>/dev/null || true
             adb exec-out run-as "$CONSOLE_PKG" cat shared_prefs/aurora_console_slots.xml > "$OUT/console-slot-prefs-$1.xml" 2>/dev/null || true
           }
