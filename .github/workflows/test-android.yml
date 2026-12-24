@@ -768,7 +768,7 @@ jobs:
           mark "direct switch: while Windows process alive, send Android INTENT (env A)"
           adb logcat -c >/dev/null 2>&1 || true
           chrome_state 05-before-direct-switch
-          launch_env "$ENV_A" "$OUT/switches-android.txt" "$PROBE_BASE?tag=switch-android-intent" "$OUT/launch-switch-android-intent.txt"
+          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=switch-android-intent" "$OUT/launch-switch-android-intent.txt"
           : > "$OUT/direct-switch-pid-timeline.txt"
           for i in $(seq 0 39); do
             echo "$(date -u +%FT%TZ.%3N) step=$i chrome_pid=[$(getpid "$CHROME_PKG")]" >> "$OUT/direct-switch-pid-timeline.txt"
@@ -786,7 +786,7 @@ jobs:
           # if old process survived, force-stop so cold state is deterministic
           adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
           sleep 2
-          launch_env "$ENV_A" "$OUT/switches-android.txt" "$PROBE_BASE?tag=android-cold" "$OUT/launch-android-cold.txt"
+          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=android-cold" "$OUT/launch-android-cold.txt"
           wait_report "android-cold" 90 || true
           sleep 1
           snap 09-probe-android-cold
