@@ -1,0 +1,102 @@
+From 005000500050005000500050005000500050005000500050 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 00:30:00 +0800
+Subject: [PATCH] desktop touch pointer prefs (maxTouchPoints=0, no ontouchstart, fine, hover)
+
+Aurora(0050): 桌面人格下 UA/UA-CH 已是 Windows,但触摸/指针特征仍暴露
+Android 宿主:maxTouchPoints=5、'ontouchstart' in window=true、pointer coarse、
+hover none(模拟器探针实测)。根因:WebPreferences 的
+touch_event_feature_detection_enabled / pointer_events_max_touch_points /
+available_pointer_types / available_hover_types 由 SlowWebPreferenceCache 从
+ui::MaxTouchPoints()/触屏可用性取值(Android 真机),不读任何指纹开关。
+改动(仅 web_contents_impl.cc 的 WebContentsImpl::ComputeWebPreferences,返回前):
+按当前环境 ReadEnvSwitchesForPartition(GetBrowserContext()->GetPath()) 装
+ScopedFingerprintSwitchOverrides;若 --fingerprint-form-factors=desktop 或
+--fingerprint-platform=windows|macos|linux(且未被 android 覆盖),覆盖 prefs:
+  touch_event_feature_detection_enabled = false  (无 ontouchstart)
+  pointer_events_max_touch_points = 0            (maxTouchPoints=0)
+  available_pointer_types = ui::POINTER_TYPE_FINE
+  primary_pointer_type = kPointerFineType        (pointer: fine)
+  available_hover_types = ui::HOVER_TYPE_HOVER
+  primary_hover_type = kHoverHoverType           (hover: hover)
+不改 SlowWebPreferenceCache 本身;该 cache 仍按 Android 宿主算默认值,这里只在
+按环境组装 WebPreferences 时覆盖,切回 Android 环境照常(不残留)。
+依赖:0003/0004b(ReadEnvSwitchesForPartition/ScopedFingerprintSwitchOverrides)、
+0018b(fingerprint-form-factors)。
+验证:模拟器 Windows 人格探针 maxTouchPoints=0、无 ontouchstart、pointer fine、
+hover hover;Android 环境仍为 5/coarse/none。
+
+阶段: P0-2(触摸特征旁证);实测状态见 kernel/patches/README.md 0050 行。
+---
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+index 01503bd..8568771 100644
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -66,6 +66,7 @@
+ #include "components/input/render_widget_host_input_event_router.h"
+ #include "components/input/switches.h"
+ #include "components/input/utils.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/url_formatter/url_formatter.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/host/host_frame_sink_manager.h"
+@@ -108,6 +109,7 @@
+ #include "content/browser/preloading/prerender/prerender_metrics.h"
+ #include "content/browser/preloading/prerender/prerender_new_tab_handle.h"
+ #include "content/browser/renderer_host/agent_scheduling_group_host.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/browser/renderer_host/cross_process_frame_connector.h"
+ #include "content/browser/renderer_host/frame_token_message_queue.h"
+ #include "content/browser/renderer_host/frame_tree_node.h"
+@@ -4363,6 +4365,48 @@ const blink::web_pref::WebPreferences WebContentsImpl::ComputeWebPreferences(
+ 
+   GetContentClient()->browser()->OverrideWebPreferences(
+       this, *main_frame->GetSiteInstance(), &prefs);
++
++#if BUILDFLAG(IS_ANDROID)
++  // Aurora(0050): 桌面人格(Windows/Linux/macOS 平台或 desktop form-factors)下,
++  // 触摸/指针特征必须对齐桌面:maxTouchPoints=0、无 ontouchstart、pointer:fine、
++  // hover:hover。Android 宿主的 WebPreferences 默认来自进程级
++  // SlowWebPreferenceCache(真机触摸屏:5 点、coarse、无 hover),与 0004 的桌面
++  // UA / UA-CH 相互矛盾,是识破伪装的旁证。这里按当前环境(partition)的开关覆盖,
++  // 不改 SlowWebPreferenceCache 本身,切换环境后自然按新环境重新计算。
++  {
++    std::vector<std::pair<std::string, std::string>> env_switches;
++    if (BrowserContext* browser_context = GetBrowserContext()) {
++      env_switches =
++          aurora::ReadEnvSwitchesForPartition(browser_context->GetPath());
++    }
++    ungoogled::ScopedFingerprintSwitchOverrides scoped_switches(
++        std::move(env_switches));
++    bool desktop = false;
++    if (ungoogled::HasFingerprintSwitch(switches::kFingerprintFormFactors)) {
++      desktop = base::ToLowerASCII(ungoogled::GetFingerprintSwitchValue(
++                    switches::kFingerprintFormFactors)) == "desktop";
++    }
++    if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
++      const std::string platform = base::ToLowerASCII(
++          ungoogled::GetFingerprintSwitchValue(switches::kFingerprintPlatform));
++      if (platform == "windows" || platform == "macos" || platform == "linux") {
++        desktop = true;
++      } else if (platform == "android") {
++        desktop = false;
++      }
++    }
++    if (desktop) {
++      prefs.touch_event_feature_detection_enabled = false;
++      prefs.pointer_events_max_touch_points = 0;
++      prefs.available_pointer_types = ui::POINTER_TYPE_FINE;
++      prefs.primary_pointer_type =
++          blink::mojom::PointerType::kPointerFineType;
++      prefs.available_hover_types = ui::HOVER_TYPE_HOVER;
++      prefs.primary_hover_type = blink::mojom::HoverType::kHoverHoverType;
++    }
++  }
++#endif  // BUILDFLAG(IS_ANDROID)
++
+   return prefs;
+ }
+ 
+-- 
+2.39.5
+

@@ -1,0 +1,65 @@
+From 004900490049004900490049004900490049004900490049 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 00:30:00 +0800
+Subject: [PATCH] browser-side UA string honors per-env fingerprint switches
+
+Aurora(0049): Windows/桌面人格下 navigator.userAgent 仍下发
+"Mozilla/5.0 (Linux; Android 10; K) ... Mobile"(而 navigator.platform=Win32、
+UA-CH=Windows/19.0.0 已按环境生效)。根因:renderer 的 user_agent_ 来自浏览器进程
+RenderProcessHostImpl::Init 经 mojo InitializeRenderer 下发的
+GetContentClient()->browser()->GetUserAgent();该调用没有 context,
+GetUnifiedPlatform()/GetUserAgentPlatform() 读不到环境清单,只看到进程命令行
+(全局默认 = Android)。
+改动(仅 render_process_host_impl.cc 一处):InitializeRenderer(...) 外包一层
+ungoogled::ScopedFingerprintSwitchOverrides(
+    aurora::ReadEnvSwitchesForPartition(GetBrowserContext()->GetPath()))
+与 0004b 在 navigation_request/client_hints 同款;浏览器进程按本 partition 的
+aurora-env.switches 计算 GetUserAgent() 与 GetUserAgentMetadata()。Android 环境
+行为不变;换环境 = 新 Profile 目录 + 冷启进程,自然按新环境清单重算。
+依赖:0003/0004/0004b(ReadEnvSwitchesForPartition、ScopedFingerprintSwitchOverrides)、
+0018b(fingerprint-form-factors=desktop 去 Mobile)。
+验证:模拟器 Windows 人格探针 navigator.userAgent 含 Windows NT 10.0、无
+Android/Mobile;Android 环境仍为 "Android 10; K ... Mobile"。
+
+阶段: P0-1(UA 串泄漏);实测状态见 kernel/patches/README.md 0049 行。
+---
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 0e62c0b..85abf07 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -2131,12 +2131,26 @@ bool RenderProcessHostImpl::Init() {
+   uint64_t trace_id = base::Token::CreateRandom().high();
+   TRACE_EVENT("navigation", "RenderProcessHostImpl::Init",
+               perfetto::Flow::Global(trace_id));
+-  GetRendererInterface()->InitializeRenderer(
+-      GetContentClient()->browser()->GetUserAgent(),
+-      GetContentClient()->browser()->GetUserAgentMetadata(),
+-      storage_partition_impl_->cors_exempt_header_list(),
+-      GetContentClient()->browser()->GetOriginTrialsSettings(), cpu_tier,
+-      trace_id);
++  // Aurora(0049): 传给 renderer 的 navigator.userAgent / UA-CH 元数据也按本进程
++  // 所属环境(partition 的 aurora-env.switches)计算。此前只在 renderer 本地给
++  // JS UA-CH 补了指纹(0004),而 user_agent_ 来自浏览器进程这里的
++  // GetUserAgent()->GetUnifiedPlatform(),读不到环境清单,Windows 人格下仍下发
++  // "Android 10; K ... Mobile" 的 UA 串,与 platform=Win32/UA-CH=Windows 矛盾。
++  std::vector<std::pair<std::string, std::string>> env_switches;
++  if (BrowserContext* browser_context = GetBrowserContext()) {
++    env_switches =
++        aurora::ReadEnvSwitchesForPartition(browser_context->GetPath());
++  }
++  {
++    ungoogled::ScopedFingerprintSwitchOverrides scoped_switches(
++        std::move(env_switches));
++    GetRendererInterface()->InitializeRenderer(
++        GetContentClient()->browser()->GetUserAgent(),
++        GetContentClient()->browser()->GetUserAgentMetadata(),
++        storage_partition_impl_->cors_exempt_header_list(),
++        GetContentClient()->browser()->GetOriginTrialsSettings(), cpu_tier,
++        trace_id);
++  }
+ 
+   if (run_renderer_in_process()) {
+     CHECK(g_renderer_main_thread_factory, base::NotFatalUntil::M152);
+-- 
+2.39.5
+
