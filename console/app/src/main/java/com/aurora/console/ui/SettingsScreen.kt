@@ -36,7 +36,8 @@ import com.aurora.console.ui.components.SectionCard
 @Composable
 fun SettingsScreen(
     coreInstalled: Boolean,
-    shellInstalled: Boolean,
+    kernelInstalled: Boolean,
+    kernelName: String,
     profileCount: Int,
     usageBytes: Long,
     selfTestEnabled: Boolean,
@@ -70,8 +71,8 @@ fun SettingsScreen(
                     InfoRow("Core", if (coreInstalled) "已安装" else "未安装")
                     InfoRow("版本 / ABI", if (coreInstalled) "待 AIDL version() 接入" else "—")
                     InfoRow(
-                        "内核包(Content Shell)",
-                        if (shellInstalled) "已安装 · M1 启动桥可用" else "未安装",
+                        "内核包",
+                        if (kernelInstalled) "已安装 · $kernelName" else "未安装",
                     )
                     InfoRow("配置 Schema", "v1")
                 }
@@ -113,7 +114,7 @@ fun SettingsScreen(
             }
             item {
                 SectionCard(title = "关于") {
-                    InfoRow("Console", "0.3.8")
+                    InfoRow("Console", "0.4.0")
                     InfoRow("许可证", "GPL-3.0-or-later")
                     InfoRow("第三方", "见仓库 THIRD_PARTY.md")
                 }

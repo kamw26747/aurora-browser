@@ -13,9 +13,10 @@ import org.json.JSONObject
  * 阶段 0(当前):通过显式 Intent 启动 Core 的浏览器 Activity,把 envId 与配置 JSON 传给 Core;
  * 阶段 1:替换为同签名 AIDL 绑定(launch / stop / listActive / version),并校验调用方签名。
  *
- * M1 启动桥(内核包 `org.chromium.content_shell_apk` 已安装时):直接启对应 Activity 并把环境
- * 清单作为 `commandLineArgs`/`aurora.envSwitches` 注入。0034 起内核支持并行槽,按 `profile.slot`
- * 启 `AuroraEnv0Activity`/`AuroraEnv1Activity`。
+ * M1 启动桥(内核包已安装时):直接启对应 Activity 并把环境清单作为
+ * `commandLineArgs`/`aurora.envSwitches` 注入。M2a 主线为 Aurora Chrome(`org.chromium.chrome`
+ * 且 APK dex 含 `AuroraChrome` 标记,单槽);未装 Aurora Chrome 时装了 Content Shell
+ * (`org.chromium.content_shell_apk`,0034 起支持双槽 `AuroraEnv0/1Activity`)则回退 Shell。
  *
  * R3 可观测性(本文件):启动时默认把内核窗口指向 Console 本机的自检页
  * (`SelfTestServer`,`http://127.0.0.1:<port>/selftest?env=<envId>`);内核里运行的页面采集
@@ -85,11 +86,20 @@ class ControlClient(
         true
     }.getOrDefault(false)
 
-    /** 内核包(content_shell_apk,M1 形态)是否已安装。 */
-    fun isShellInstalled(): Boolean = shell.isInstalled()
+    /** 任一内核包是否已安装(Aurora Chrome 优先,Content Shell 回退)。 */
+    fun isKernelInstalled(): Boolean = shell.isAuroraChrome() || shell.isInstalled()
 
-    /** 0034:内核是否支持并行环境槽(装了 0034+ 内核包才有 AuroraEnv*Activity)。 */
-    fun supportsParallelSlots(): Boolean = shell.isInstalled() && shell.supportsEnvSlots()
+    /** 当前生效的内核名(Aurora Chrome / Content Shell / 未安装)。 */
+    fun kernelName(): String = shell.kernelName()
+
+    /** 当前是否走 Aurora Chrome 形态(M2a 单槽)。 */
+    fun isChromeKernel(): Boolean = shell.isAuroraChrome()
+
+    /**
+     * 0034:内核是否支持并行环境槽(仅 Content Shell 多槽内核;Chrome M2a 为单槽,返回 false)。
+     */
+    fun supportsParallelSlots(): Boolean =
+        !shell.isAuroraChrome() && shell.isInstalled() && shell.supportsEnvSlots()
 
     /**
      * 0036~0038(R4,40 补丁内核包)能力:代理账密 407 自动应答、audiooutput 数量收敛、
@@ -107,7 +117,15 @@ class ControlClient(
 
     /** 停止某个环境(按 profile.slot 只结束该槽,另一个槽继续存活),并清掉它的启动记录。 */
     fun stop(profile: FingerprintProfile): Boolean {
-        if (!isShellInstalled()) return false
+        if (!isKernelInstalled()) return false
+        if (shell.isAuroraChrome()) {
+            val ok = shell.stopChrome()
+            if (ok) {
+                clearRecord(profile.envId)
+                if (records().isEmpty()) SelfTestService.stop(context)
+            }
+            return ok
+        }
         if (!supportsParallelSlots()) {
             Toast.makeText(
                 context,
@@ -125,18 +143,18 @@ class ControlClient(
     }
 
     /** Core 契约或 M1 启动桥至少有一条可用。 */
-    fun canLaunch(): Boolean = isCoreInstalled() || shell.isInstalled()
+    fun canLaunch(): Boolean = isCoreInstalled() || isKernelInstalled()
 
     /**
-     * @param mediaSelfTest true = 追加 content_shell 的 fake 媒体设备开关(R4 自测:真机
-     *   content_shell 不接原生摄像头/麦克风,只有 fake 设备模式下 getUserMedia 才出轨道,
-     *   用于验证 0036 的 track.label 伪装与枚举计数;只影响本次启动,不写入环境清单)。
+     * @param mediaSelfTest true = 追加 fake 媒体设备开关(R4 自测:Content Shell 真机不接
+     *   原生摄像头/麦克风,只有 fake 设备模式下 getUserMedia 才出轨道;Chrome 形态走真实
+     *   权限弹窗,但也支持该一次性开关做合成设备自测;只影响本次启动,不写入环境清单)。
      */
     fun launch(profile: FingerprintProfile, mediaSelfTest: Boolean = false): Boolean {
         if (!isCoreInstalled()) {
-            // M1:Core 壳尚未落地,直接启 content_shell_apk 并把清单开关作为
-            // commandLineArgs 注入(等价 am start --esa,手机无需 adb)。
-            if (!shell.isInstalled()) {
+            // M2a:直接启 Aurora Chrome(优先)或 content_shell_apk 内核,把环境清单作为
+            // aurora.envSwitches 注入(等价 am start --esa,手机无需 adb)。
+            if (!shell.isAuroraChrome() && !shell.isInstalled()) {
                 Toast.makeText(context, "未安装 Aurora Core,也未安装内核包", Toast.LENGTH_SHORT).show()
                 return false
             }

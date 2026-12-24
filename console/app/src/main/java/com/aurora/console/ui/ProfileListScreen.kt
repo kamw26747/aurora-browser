@@ -190,7 +190,7 @@ fun ProfileListScreen(
         ) {
             if (!canLaunch) {
                 Banner(
-                    text = "未检测到 Aurora Core 或内核包(Content Shell):环境可以编辑,但暂时不能启动。",
+                    text = "未检测到 Aurora Core 或内核包(Aurora Chrome / Content Shell):环境可以编辑,但暂时不能启动。",
                     color = status.warn,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )

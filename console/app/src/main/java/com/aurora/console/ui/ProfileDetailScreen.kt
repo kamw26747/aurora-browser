@@ -198,11 +198,11 @@ fun ProfileDetailScreen(
                 item {
                     SectionCard(title = "启动与自检", subtitle = "怎么确认内核真的按这套配置跑起来了") {
                         Text(
-                            text = "1. 点「启动环境」,内核会新开一个 Content Shell 窗口并自动加载本机自检页。\n" +
+                            text = "1. 点「启动环境」,内核会新开一个浏览器窗口并自动加载本机自检页。\n" +
                                 "2. 切到该窗口可直接看到本环境实时的 UA / UA-CH / 语言 / 时区 / 屏幕 / GPU。\n" +
                                 "3. 页面会自动把读数回报给 Console;回到本页下方出现「自检结果」即说明生效。\n" +
-                                "4. 自检页「测麦克风/摄像头标签」若显示 Not supported:content_shell 真机不接原生采集," +
-                                "改用上方「R4 自测启动(假媒体设备)」再点一次(仅本次启动追加 fake 设备开关,不改环境清单)。",
+                                "4. 自检页「测麦克风/摄像头标签」:Aurora Chrome 走真实权限弹窗与原生采集;Content Shell " +
+                                "真机不接原生采集,改用上方「R4 自测启动(假媒体设备)」再点一次(仅本次启动追加 fake 设备开关,不改环境清单)。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -240,8 +240,8 @@ fun ProfileDetailScreen(
                             } else if (record.selfTest) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "等待内核回报… 若超过 10 秒仍未出现,请确认已切到 Content Shell 窗口看到自检页," +
-                                        "且内核包是 0034 及以上版本。",
+                                    text = "等待内核回报… 若超过 10 秒仍未出现,请确认已切到浏览器窗口看到自检页," +
+                                        "且内核包为 Aurora Chrome 或 0034 及以上的 Content Shell。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

@@ -1,10 +1,13 @@
 package com.aurora.console.control
 
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -42,6 +45,22 @@ import com.aurora.console.model.FingerprintProfile
  *   - 环境带 `slot`(0/1),启动时显式组件启对应槽;
  *   - 同槽是别的环境时,先发 [ACTION_STOP_ENV] 结束该槽进程(换环境必须换进程),稍候再启;
  *   - 停止环境 = 发 [ACTION_STOP_ENV],只结束该槽,不影响另一槽。
+ *
+ * M2a(内核补丁 0040~0043)起支持 **Aurora Chrome**(`chrome_public_apk`,包名
+ * `org.chromium.chrome`,入口 `ChromeTabbedActivity`,main 主线形态):
+ *   - 只认带 Aurora 标记(`AuroraChrome` 字符串在 classes*.dex)的 Chrome 包,系统自带
+ *     Chrome 不会被当成内核;检测到 Aurora Chrome 时优先于 Content Shell(回退形态);
+ *   - 启动契约与 Shell 一致:`aurora.envId` + `aurora.envSwitches`(内核 0040 自己写
+ *     `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches` + `--user-data-dir=<envId>/profile`
+ *     + `--disable-fre`);`commandLineArgs` 只放一次性开关(假媒体等,0043 兼容),
+ *     指纹清单只走 `aurora.envSwitches`;
+ *   - Chrome 原生自带 PDF 查看器(0042 编译期开启)与 WebShare,不再追加 Shell 的
+ *     [COMPAT_SWITCHES];
+ *   - M2a 为**单槽**:一个 Chrome 进程只承载一个环境 Profile。换环境前先
+ *     `killBackgroundProcesses("org.chromium.chrome")`,延迟 [CHROME_SWITCH_DELAY_MS]
+ *     等旧进程退出后再用新 envId 启动;同 envId 直接复用进程(Chrome 会开新标签)。
+ *     若旧进程杀不掉(前台服务等),内核 0040 的换环境守卫会 Toast + 杀进程,
+ *     再次点启动即可;双槽并行(M2b)后续补。
  */
 class ShellLauncher(
     private val context: Context,
@@ -56,10 +75,27 @@ class ShellLauncher(
         const val EXTRA_ENV_ID = "aurora.envId"
         /** 0030 契约:环境开关清单的 `String[]`(与 [EXTRA_COMMAND_LINE_ARGS] 同格式)。 */
         const val EXTRA_ENV_SWITCHES = "aurora.envSwitches"
+        /** M2a 契约:Aurora Chrome 包名 / 入口 Activity(0040 export 自 Chrome manifest)。 */
+        const val CHROME_PACKAGE = "org.chromium.chrome"
+        const val CHROME_ACTIVITY = "org.chromium.chrome.browser.ChromeTabbedActivity"
+        /**
+         * 0040/0043 编译进 Chrome APK `classes*.dex` 的日志标记,用来识别"带 Aurora 补丁的
+         * Chrome"而不是系统自带 Chrome(同名包 `org.chromium.chrome`)。
+         */
+        const val CHROME_AURORA_MARKER = "AuroraChrome"
+        /** Chrome 单进程换环境:首次启动 Intent 与 STOP_ENV 后等待的延迟。 */
+        const val CHROME_SWITCH_DELAY_MS = 600L
+        /** 0044:内核守卫杀旧进程并广播后,Console 延迟冷启新环境的延迟(等任务切回前台)。 */
+        const val CHROME_RELAUNCH_DELAY_MS = 700L
+        /** 0044 内核广播:换 envId 时旧进程即将被杀,通知 Console 自动重冷启(extra = 新 envId)。 */
+        const val ACTION_ENV_SWITCH_KILLED = "org.aurora.action.ENV_SWITCH_KILLED"
+        private const val KEY_CHROME_STAMP = "chrome_aurora_stamp"
+        private const val KEY_CHROME_SUPPORTED = "chrome_aurora_supported"
+        private const val KEY_CHROME_OWNER = "chrome_owner"
         /** 0034 契约:并行环境槽 Activity 类名前缀/后缀(`AuroraEnv0Activity` / `AuroraEnv1Activity`)。 */
         const val ENV_ACTIVITY_PREFIX = "org.chromium.content_shell_apk.AuroraEnv"
         const val ENV_ACTIVITY_SUFFIX = "Activity"
-        /** 0034 契约:内核"停止环境"动作(只结束目标槽的进程)。 */
+        /** 0034/0044 契约:内核"停止环境"动作(Shell 结束槽进程;Chrome 结束当前进程)。 */
         const val ACTION_STOP_ENV = "org.aurora.action.STOP_ENV"
         /** 0035 契约:槽 1 独立 privileged 子进程服务类名(41 补丁内核包的组件标记)。 */
         const val SLOT1_PRIVILEGED_SERVICE = "org.chromium.content_shell_apk.AuroraEnv1PrivilegedProcessService0"
@@ -130,11 +166,99 @@ class ShellLauncher(
         context.getSharedPreferences(SLOT_PREFS, Context.MODE_PRIVATE)
     }
 
+    /** 待切换的 Chrome 环境请求:0044 内核守卫广播到达时据此延迟冷启。 */
+    private data class PendingChromeSwitch(
+        val envId: String,
+        val envSwitches: Array<String>,
+        val extraArgs: Array<String>,
+        val url: String?,
+    )
+
+    @Volatile
+    private var pendingChromeSwitch: PendingChromeSwitch? = null
+
+    init {
+        registerChromeSwitchReceiver()
+    }
+
+    /**
+     * 0044:接收内核换环境守卫广播(旧进程收到不同 envId Intent → 广播后自杀)。
+     * 动态注册 + RECEIVER_EXPORTED(内核包是另一个 uid);只有匹配到本机发起的切换
+     * 请求才补发一次冷启,不会重复启动(旧进程已死时才广播)。
+     */
+    private fun registerChromeSwitchReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_ENV_SWITCH_KILLED) return
+                val envId = intent.getStringExtra(EXTRA_ENV_ID) ?: return
+                val pending = pendingChromeSwitch ?: return
+                if (pending.envId != envId) return
+                pendingChromeSwitch = null
+                Handler(Looper.getMainLooper()).postDelayed(
+                    { startChrome(buildChromeIntent(pending), pending.envId) },
+                    CHROME_RELAUNCH_DELAY_MS,
+                )
+            }
+        }
+        val app = context.applicationContext
+        val filter = IntentFilter(ACTION_ENV_SWITCH_KILLED)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                app.registerReceiver(receiver, filter)
+            }
+        }
+    }
+
     fun isInstalled(): Boolean = runCatching {
         @Suppress("DEPRECATION")
         context.packageManager.getPackageInfo(SHELL_PACKAGE, 0)
         true
     }.getOrDefault(false)
+
+    /** Aurora Chrome 包是否已安装(包存在且 `ChromeTabbedActivity` 可解析)。 */
+    fun isChromeInstalled(): Boolean = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(CHROME_PACKAGE, 0)
+        @Suppress("DEPRECATION")
+        context.packageManager.getActivityInfo(ComponentName(CHROME_PACKAGE, CHROME_ACTIVITY), 0)
+        true
+    }.getOrDefault(false)
+
+    /**
+     * 已安装的 `org.chromium.chrome` 是否是 Aurora 的 chrome 内核(而不是系统自带 Chrome):
+     * 扫描 APK `classes*.dex` 是否含 0040/0043 的日志标记 [CHROME_AURORA_MARKER];结果按
+     * APK 更新时间+大小缓存,只在换包后扫一次(dex 约十几 MB,远小于 libchrome.so)。
+     */
+    fun isAuroraChrome(): Boolean {
+        if (!isChromeInstalled()) return false
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val pkg = context.packageManager.getPackageInfo(CHROME_PACKAGE, 0)
+            val sourceDir = pkg.applicationInfo?.sourceDir ?: return false
+            val stamp = "${pkg.lastUpdateTime}:${java.io.File(sourceDir).length()}"
+            val prefs = slotPrefs
+            if (prefs.getString(KEY_CHROME_STAMP, null) == stamp) {
+                return prefs.getBoolean(KEY_CHROME_SUPPORTED, false)
+            }
+            val found = apkContainsMarker(
+                sourceDir,
+                CHROME_AURORA_MARKER.toByteArray(Charsets.US_ASCII),
+                arrayOf(".dex"),
+            )
+            prefs.edit().putString(KEY_CHROME_STAMP, stamp).putBoolean(KEY_CHROME_SUPPORTED, found).apply()
+            found
+        }.getOrDefault(false)
+    }
+
+    /** 当前生效的内核名(Aurora Chrome 优先于 Content Shell;都没有则"未安装")。 */
+    fun kernelName(): String = when {
+        isAuroraChrome() -> "Aurora Chrome"
+        isInstalled() -> "Content Shell"
+        else -> "未安装"
+    }
 
     /** 0034:已安装的内核是否带并行环境槽(存在 `AuroraEnv0Activity`)。 */
     fun supportsEnvSlots(): Boolean = runCatching {
@@ -162,6 +286,9 @@ class ShellLauncher(
      * libcontent_shell_content_view.so)做版本闸门;结果按 APK 更新时间+大小缓存,只在换包后扫一次。
      */
     fun supportsR4Features(): Boolean {
+        // Aurora Chrome 起点即 45 补丁(含 R4 的 0036~0038 通用层补丁),不再扫 260MB lib;
+        // 仅 Shell 旧内核需要按开关字面量区分 38 vs 40 补丁。
+        if (isAuroraChrome()) return true
         if (!isInstalled() || !supportsEnvSlots() || !supportsSlot1Services()) return false
         return runCatching {
             @Suppress("DEPRECATION")
@@ -178,8 +305,12 @@ class ShellLauncher(
         }.getOrDefault(false)
     }
 
-    /** 流式扫描 APK 里的 .so/.dex 是否含指定字节串(不整包读入内存)。 */
-    private fun apkContainsMarker(apkPath: String, needle: ByteArray): Boolean {
+    /** 流式扫描 APK 里的指定后缀条目是否含指定字节串(不整包读入内存)。 */
+    private fun apkContainsMarker(
+        apkPath: String,
+        needle: ByteArray,
+        extensions: Array<String> = arrayOf(".so", ".dex"),
+    ): Boolean {
         if (needle.isEmpty()) return false
         java.util.zip.ZipFile(apkPath).use { zip ->
             val entries = zip.entries()
@@ -189,7 +320,7 @@ class ShellLauncher(
                 val entry = entries.nextElement()
                 if (entry.isDirectory) continue
                 val name = entry.name
-                if (!name.endsWith(".so") && !name.endsWith(".dex")) continue
+                if (extensions.none { name.endsWith(it) }) continue
                 zip.getInputStream(entry).use { input ->
                     var carryLen = 0
                     while (true) {
@@ -232,8 +363,10 @@ class ShellLauncher(
         slotPrefs.getString("owner_${clampSlot(slot)}", null)
 
     /**
-     * 用 [profile] 的环境清单启动内核([url] 省略时打开 [DEFAULT_URL],Content Shell 自带地址栏)。
-     * 支持并行槽的内核按 `profile.slot` 启对应槽(不影响另一槽);旧内核回退单环境路径。
+     * 用 [profile] 的环境清单启动内核([url] 省略时打开 [DEFAULT_URL] 由内核地址栏/空白页接手)。
+     *
+     * 生效内核:检测到带 Aurora 标记的 Chrome 包时走 [launchChrome](M2a 单槽);否则走
+     * Content Shell(支持并行槽的内核按 `profile.slot` 启对应槽;旧内核回退单环境路径)。
      * 失败时已 Toast 说明原因并返回 false。
      */
     fun launch(
@@ -241,8 +374,9 @@ class ShellLauncher(
         url: String? = null,
         extraCommandLineArgs: Array<String> = emptyArray(),
     ): Boolean {
-        if (!isInstalled()) {
-            toast("未安装内核包 $SHELL_PACKAGE")
+        val useChrome = isAuroraChrome()
+        if (!useChrome && !isInstalled()) {
+            toast("未安装内核包 $CHROME_PACKAGE 或 $SHELL_PACKAGE")
             return false
         }
         val switchesFile = try {
@@ -255,6 +389,12 @@ class ShellLauncher(
         if (args.isEmpty()) {
             toast("环境清单为空:${switchesFile.absolutePath}")
             return false
+        }
+        if (useChrome) {
+            // Chrome 形态(0040/0042/0043):指纹清单只走 aurora.envSwitches(内核写自己的
+            // 副本并 --user-data-dir);commandLineArgs 只放一次性开关(假媒体等);
+            // 不追加 COMPAT_SWITCHES —— PDF 查看器由 0042 编译期开启,WebShare 原生具备。
+            return launchChrome(profile, args, extraCommandLineArgs, url)
         }
         // 附加开关只给 commandLineArgs(进程 CommandLine 全局生效),envSwitches 保持
         // 纯环境清单:内核写文件/白名单过滤都不受自测/兼容开关影响。
@@ -269,6 +409,99 @@ class ShellLauncher(
         }
         return launchLegacy(profile, commandLineArgs, args, url)
     }
+
+    /**
+     * M2a:Aurora Chrome 单槽启动(配合内核 0040/0043/0044)。
+     *
+     * Chrome 一个进程只承载一个环境 Profile(0040 的 `sAuroraEnvApplied` 进程内只应用一次),
+     * 而 Android 14+ 起 `killBackgroundProcesses` 只能杀调用方自己的进程(Console 无法先杀
+     * 旧 Chrome)。因此:
+     *   - 同 envId 且无一次性开关 → 直接 VIEW Intent 复用进程(Chrome 会开新标签加载 URL);
+     *   - 同 envId 带一次性开关(假媒体自测,CommandLine 进程内不重读)→ 先发
+     *     [ACTION_STOP_ENV] 请内核结束进程,延迟 [CHROME_SWITCH_DELAY_MS] 冷启;
+     *   - 换环境 / 首次(可能残留旧进程):记录待切换请求并发送新 envId Intent;旧进程仍在时
+     *     内核 0044 守卫广播 [ACTION_ENV_SWITCH_KILLED] 后自杀,接收器延迟
+     *     [CHROME_RELAUNCH_DELAY_MS] 冷启;旧进程已退出时这次直接冷启成功、无广播、不重复启动。
+     */
+    private fun launchChrome(
+        profile: FingerprintProfile,
+        envSwitches: Array<String>,
+        extraCommandLineArgs: Array<String>,
+        url: String?,
+    ): Boolean {
+        val owner = slotPrefs.getString(KEY_CHROME_OWNER, null)
+        val pending = PendingChromeSwitch(profile.envId, envSwitches, extraCommandLineArgs, url)
+        if (owner == profile.envId) {
+            if (extraCommandLineArgs.isEmpty()) {
+                // 同环境复用进程(Chrome 会开新标签加载 URL),CommandLine 不重读。
+                pendingChromeSwitch = null
+                return startChrome(buildChromeIntent(pending), profile.envId)
+            }
+            // 同环境带一次性开关:先让内核结束旧进程,再冷启同环境应用新开关。
+            pendingChromeSwitch = null
+            sendChromeStop()
+            slotPrefs.edit().remove(KEY_CHROME_OWNER).apply()
+            Handler(Looper.getMainLooper()).postDelayed(
+                { startChrome(buildChromeIntent(pending), profile.envId) },
+                CHROME_SWITCH_DELAY_MS,
+            )
+            return true
+        }
+        pendingChromeSwitch = pending
+        // Android 13- 上 killBackgroundProcesses 仍可跨包结束旧进程,先尝试一下;
+        // Android 14+ 该调用无效(Invalid packageName),由 0044 广播路径兜底。
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        runCatching { activityManager?.killBackgroundProcesses(CHROME_PACKAGE) }
+        slotPrefs.edit().remove(KEY_CHROME_OWNER).apply()
+        Handler(Looper.getMainLooper()).postDelayed(
+            { startChrome(buildChromeIntent(pending), profile.envId) },
+            CHROME_SWITCH_DELAY_MS,
+        )
+        return true
+    }
+
+    private fun buildChromeIntent(pending: PendingChromeSwitch): Intent =
+        Intent(Intent.ACTION_VIEW).apply {
+            setClassName(CHROME_PACKAGE, CHROME_ACTIVITY)
+            data = Uri.parse(pending.url?.takeIf { it.isNotBlank() } ?: DEFAULT_URL)
+            if (pending.extraArgs.isNotEmpty()) {
+                putExtra(EXTRA_COMMAND_LINE_ARGS, pending.extraArgs)
+            }
+            putExtra(EXTRA_ENV_ID, pending.envId)
+            putExtra(EXTRA_ENV_SWITCHES, pending.envSwitches)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    private fun startChrome(intent: Intent, envId: String): Boolean = runCatching {
+        context.startActivity(intent)
+        slotPrefs.edit().putString(KEY_CHROME_OWNER, envId).apply()
+        true
+    }.getOrElse {
+        toast("无法启动内核:${it.message}")
+        false
+    }
+
+    /** 0044:停止当前 Aurora Chrome 环境(显式 STOP_ENV,由内核结束任务并杀进程)。 */
+    fun stopChrome(): Boolean {
+        if (!isChromeInstalled()) {
+            toast("未安装内核包 $CHROME_PACKAGE")
+            return false
+        }
+        pendingChromeSwitch = null
+        val ok = sendChromeStop()
+        slotPrefs.edit().remove(KEY_CHROME_OWNER).apply()
+        return ok
+    }
+
+    private fun sendChromeStop(): Boolean = runCatching {
+        context.startActivity(
+            Intent(ACTION_STOP_ENV).apply {
+                setClassName(CHROME_PACKAGE, CHROME_ACTIVITY)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+        true
+    }.getOrDefault(false)
 
     /**
      * 0034:在环境槽里启动。同槽若是别的环境,先结束该槽进程(换环境必须换进程),稍候再启;

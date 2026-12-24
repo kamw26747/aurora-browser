@@ -10,9 +10,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <!-- Android 11+ 包可见性:查询 Core 与 M1 内核包(content_shell_apk)是否安装。 -->
+    <!-- Android 11+ 包可见性:查询 Core、Aurora Chrome(main 主线)与 Content Shell(回退)是否安装。 -->
     <queries>
         <package android:name="com.aurora.core" />
+        <package android:name="org.chromium.chrome" />
         <package android:name="org.chromium.content_shell_apk" />
     </queries>
 

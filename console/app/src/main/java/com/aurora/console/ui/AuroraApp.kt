@@ -38,7 +38,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     val context = LocalContext.current
     var profiles by remember { mutableStateOf(store.list()) }
     var coreInstalled by remember { mutableStateOf(control.isCoreInstalled()) }
-    var shellInstalled by remember { mutableStateOf(control.isShellInstalled()) }
+    var kernelInstalled by remember { mutableStateOf(control.isKernelInstalled()) }
     var canLaunch by remember { mutableStateOf(control.canLaunch()) }
     var launchRecords by remember { mutableStateOf(control.records()) }
     var selfTestEnabled by remember { mutableStateOf(control.selfTestEnabled()) }
@@ -48,7 +48,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     fun reload() {
         profiles = store.list()
         coreInstalled = control.isCoreInstalled()
-        shellInstalled = control.isShellInstalled()
+        kernelInstalled = control.isKernelInstalled()
         canLaunch = control.canLaunch()
     }
 
@@ -109,6 +109,11 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     fun launchAll(targets: List<FingerprintProfile>) {
         if (targets.isEmpty()) return
         if (!control.isCoreInstalled()) {
+            // M2a:Aurora Chrome 为单环境内核(同进程只能承载一个 Profile),不支持并发批量启动
+            if (control.isChromeKernel()) {
+                toast("Aurora Chrome 当前为单环境内核(M2a),批量启动请逐个环境启动")
+                return
+            }
             // 0034: 内核带并行槽时,两个环境可各占一个槽同时运行
             if (!control.supportsParallelSlots()) {
                 toast("批量启动需要 Aurora Core 或多槽内核(当前仅单环境启动桥可用)")
@@ -244,7 +249,8 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
 
             is Screen.Settings -> SettingsScreen(
                 coreInstalled = coreInstalled,
-                shellInstalled = shellInstalled,
+                kernelInstalled = kernelInstalled,
+                kernelName = control.kernelName(),
                 profileCount = profiles.size,
                 usageBytes = store.usageBytes(),
                 selfTestEnabled = selfTestEnabled,
