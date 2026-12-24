@@ -1,0 +1,63 @@
+From 004600460046004600460046004600460046004600460046 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 24 Dec 2026 11:30:00 +0800
+Subject: [PATCH] 0046: 修 0044 冷启动 STOP_ENV 自杀导致系统死循环重拉 Activity
+
+背景(P4 ReDroid 复验 run 51481722457 x64 包 + Console 0.4.0):
+- Chrome 进程已不在(被系统回收/force-stop)时 Console 发来 STOP_ENV,0044 的
+  abortAuroraStopOnColdStart 在 onCreate 里直接 Process.killProcess 并 return;
+  进程在 Activity 启动完成前自杀,ActivityManager 认为启动失败并立刻重试,
+  实测每约 80ms 新建一个进程打印 `stop requested on cold start, finishing` 后自杀,
+  形成死循环(30 秒内拉起数百个 zygote 子进程,CPU 打满)。
+- 触发场景:Console 记录的 owner 仍是某环境但 Chrome 进程已死(系统回收/被强杀),
+  此时点「停止」或「R4 自测启动」(同环境带一次性开关会先发 STOP_ENV)即可复现。
+
+改动:abortAuroraStopOnColdStart 不再杀进程,改为 finishAndRemoveTask() 后返回:
+- 系统看到 Activity 正常 finish,不会重试启动;
+- 该进程未执行任何环境引导(sAuroraEnvApplied 仍为 false),保持空闲;
+- Console 稍后(600ms)发来的真正启动 Intent 无论落在该进程还是新进程,都会走正常
+  onCreate 路径完成环境引导并冷启(buildChromeIntent 的 VIEW Intent 不是 STOP_ENV)。
+- 热路径(onNewIntent 收到 STOP_ENV)不变,仍 finishAndRemoveTask + killProcess;
+  实测单次结束、无重试循环。
+
+验证:下一轮 x64/arm64 chrome 包 ReDroid:Chrome 不在时点 Console「停止」/「R4 自测启动」
+不再出现进程风暴;R4 自测能在冷启后应用 fake 媒体开关;进程存活时点「停止」仍一次退出。
+
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 6e29474..f1c2b3a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -384,9 +384,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     protected final void onCreate(@Nullable Bundle savedInstanceState) {
+         TraceEvent.begin("AsyncInitializationActivity.onCreate()");
+-        // Aurora(0044): Console 的"停止环境"在进程已被系统回收时到达会冷启动本 Activity,
+-        // 这里立即收尾退出,不初始化浏览器 UI。正常运行时由 onNewIntent 路径处理。
+-        if (abortAuroraStopOnColdStart(getIntent())) {
++        // Aurora(0044/0046): Console 的"停止环境"在进程已被系统回收时到达会冷启动本
++        // Activity,这里直接结束任务退出,不初始化浏览器 UI。正常运行时由 onNewIntent 处理。
++        // 不能在此 killProcess:进程在 onCreate 返回前自杀会让系统反复重拉(实测死循环)。
++        if (abortAuroraStopOnColdStart(this, getIntent())) {
+             TraceEvent.end("AsyncInitializationActivity.onCreate()");
+             return;
+         }
+         // Aurora(0040): 环境引导必须在任何 Chrome 启动逻辑(含首次运行判定/浏览器
+@@ -579,11 +580,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     /**
+-     * Aurora(0044): 冷启动收到 Console 的停止环境请求(进程已死时停止操作会拉起空进程)时,
+-     * 直接结束任务并退出,不展示浏览器 UI。
++     * Aurora(0044/0046): 冷启动收到 Console 的停止环境请求(进程已死时停止操作会拉起空进程)时,
++     * 直接结束任务并退出,不展示浏览器 UI;不在此杀进程,避免系统反复重拉 Activity。
+      */
+-    private static boolean abortAuroraStopOnColdStart(@Nullable Intent intent) {
++    private static boolean abortAuroraStopOnColdStart(
++            AsyncInitializationActivity activity, @Nullable Intent intent) {
+         if (intent == null || !AURORA_ACTION_STOP_ENV.equals(intent.getAction())) return false;
+         Log.i(AURORA_TAG, "stop requested on cold start, finishing");
+-        android.os.Process.killProcess(android.os.Process.myPid());
++        activity.finishAndRemoveTask();
+         return true;
+     }
+ 
+-- 
+2.43.0
