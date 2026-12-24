@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.widget.Toast
 import com.aurora.console.env.EnvWriter
 import com.aurora.console.model.FingerprintProfile
@@ -68,6 +69,7 @@ class ShellLauncher(
 ) {
 
     companion object {
+        private const val TAG = "AuroraConsole"
         const val SHELL_PACKAGE = "org.chromium.content_shell_apk"
         const val SHELL_ACTIVITY = "org.chromium.content_shell_apk.ContentShellActivity"
         const val EXTRA_COMMAND_LINE_ARGS = "commandLineArgs"
@@ -376,18 +378,18 @@ class ShellLauncher(
     ): Boolean {
         val useChrome = isAuroraChrome()
         if (!useChrome && !isInstalled()) {
-            toast("未安装内核包 $CHROME_PACKAGE 或 $SHELL_PACKAGE")
+            fail("core_not_installed: 未安装内核包 $CHROME_PACKAGE 或 $SHELL_PACKAGE")
             return false
         }
         val switchesFile = try {
             envWriter.write(profile)
         } catch (e: Exception) {
-            toast("写环境清单失败:${e.message}")
+            fail("write_switches_failed: envId=${profile.envId}: ${e.javaClass.simpleName}: ${e.message}")
             return false
         }
         val args = switchesToArgs(switchesFile.readText(Charsets.UTF_8))
         if (args.isEmpty()) {
-            toast("环境清单为空:${switchesFile.absolutePath}")
+            fail("empty_switches: ${switchesFile.absolutePath} bytes=${switchesFile.length()} envId=${profile.envId}")
             return false
         }
         if (useChrome) {
@@ -477,14 +479,14 @@ class ShellLauncher(
         slotPrefs.edit().putString(KEY_CHROME_OWNER, envId).apply()
         true
     }.getOrElse {
-        toast("无法启动内核:${it.message}")
+        fail("start_chrome_failed: envId=$envId: ${it.javaClass.simpleName}: ${it.message}")
         false
     }
 
     /** 0044:停止当前 Aurora Chrome 环境(显式 STOP_ENV,由内核结束任务并杀进程)。 */
     fun stopChrome(): Boolean {
         if (!isChromeInstalled()) {
-            toast("未安装内核包 $CHROME_PACKAGE")
+            fail("chrome_not_installed: 未安装内核包 $CHROME_PACKAGE")
             return false
         }
         pendingChromeSwitch = null
@@ -564,7 +566,7 @@ class ShellLauncher(
             slotPrefs.edit().putString("owner_$slot", profile.envId).apply()
             true
         }.getOrElse {
-            toast("无法启动内核:${it.message}")
+            fail("start_slot_failed: envId=${profile.envId}: ${it.javaClass.simpleName}: ${it.message}")
             false
         }
     }
@@ -620,11 +622,22 @@ class ShellLauncher(
             context.startActivity(intent)
             true
         }.getOrElse {
-            toast("无法启动内核:${it.message}")
+            fail("start_slot_failed: envId=${profile.envId}: ${it.javaClass.simpleName}: ${it.message}")
             false
         }
     }
 
     private fun toast(text: String) =
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    /** 失败原因同时进 logcat 与 filesDir 文本,便于 emulator smoke 的 artifact 取证。 */
+    private fun fail(text: String) {
+        Log.e(TAG, "launch failed: $text")
+        runCatching {
+            java.io.File(context.filesDir, "aurora-launch-error.txt")
+                .appendText("${System.currentTimeMillis()} $text\n")
+        }
+        toast(text)
+    }
+
 }
