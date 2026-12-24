@@ -1,0 +1,131 @@
+From 005200520052005200520052005200520052005200520052 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 07:55:00 +0800
+Subject: [PATCH] desktop font filter (hide Android aliases and AOSP families)
+
+Aurora(0052): 桌面人格字体隔离(P1-2),扩展 0017。
+实测 win-direct: 旧探测法 fontsTrue={Arial,Tahoma,Verdana,Times New Roman,
+Courier New};新探测法(缺失族基线)证实这些是 Android fontconfig 别名解析到
+Roboto/Noto 的结果,且 Roboto/Noto/Droid 等 AOSP 族名同样可被 fonts.check
+探测。0017 只在 platform=android 时启用"非 AOSP 族返回 nullptr";桌面人格
+走了原路。改动 third_party/blink/renderer/platform/fonts/font_cache.cc:
+- 抽 IsCssGenericFamily()(sans-serif/serif/monospace/system-ui/ui-*/...);
+  IsStockAndroidFontFamily() 改为先调用它,行为不变。
+- 新增 IsDesktopFontFilterEnabled()(--fingerprint、--disable-spoofing 不含
+  "font"、platform=windows|macos|linux 或 form-factors=desktop)。
+- GetFontPlatformData(): 桌面人格下对"非通用族名"一律 return nullptr
+  (Blink 走 fallback,与机器上未安装该字体表现一致),不再暴露任何 Android
+  别名或 AOSP 字体名;Android 人格仍走 0017 原白名单。
+说明:不加随附字体包时桌面系统字体在 Android 宿主上本就不存在,此补丁只让
+探测结果"无名可查、只剩通用族",不伪造 Arial 等可安装字体。
+验证目标:win-direct fontsTrue2=0;android-cold 仍 fontsTrue=0 且 Roboto/
+Noto 仍可正常渲染(通用 sans-serif 不拦截)。
+
+---
+ .../renderer/platform/fonts/font_cache.cc     | 63 ++++++++++++++++---
+ 1 file changed, 56 insertions(+), 7 deletions(-)
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 148f2b4..53a7a61 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -164,21 +164,28 @@ namespace {
+ // families; vendor skins add their own (SamsungOne, MiSans, HarmonyOS Sans,
+ // Oppo Sans, ...). Only the stock set is exposed when the fingerprint platform
+ // is android, so the font list stops identifying the OEM ROM.
+-bool IsStockAndroidFontFamily(const std::string& family) {
+-  // CSS generic families and Blink's built-ins are not real font names and
+-  // must always resolve through the normal path.
++bool IsCssGenericFamily(const std::string& lower) {
+   static const char* const kAlwaysAllowed[] = {
+       "sans-serif",  "serif",      "monospace",     "cursive",
+       "fantasy",     "system-ui",  "-webkit-standard", "-webkit-body",
+       "-webkit-pictograph", "math", "ui-sans-serif", "ui-serif",
+       "ui-monospace", "ui-rounded", "emoji",        "fangsong",
+   };
+-  const std::string lower = base::ToLowerASCII(family);
+   for (const char* allowed : kAlwaysAllowed) {
+     if (lower == allowed) {
+       return true;
+     }
+   }
++  return false;
++}
++
++bool IsStockAndroidFontFamily(const std::string& family) {
++  // CSS generic families and Blink's built-ins are not real font names and
++  // must always resolve through the normal path.
++  const std::string lower = base::ToLowerASCII(family);
++  if (IsCssGenericFamily(lower)) {
++    return true;
++  }
+   static const char* const kPrefixes[] = {
+       "roboto",       // Roboto, Roboto Condensed/Slab/Mono/Flex
+       "noto",         // Noto Sans/Serif/CJK/Color Emoji/Symbols/script
+@@ -212,6 +219,40 @@ bool IsAndroidFontFilterEnabled() {
+              switches::kFingerprintPlatform)) == "android";
+ }
+ 
++// Aurora(0052): 桌面人格(Windows/Linux/macOS 平台或 desktop form-factors)跑在
++// Android 宿主上时,宿主 fontconfig 仍会把 Arial/Tahoma/Verdana/Times New
++// Roman/Courier New 等别名解析到 Roboto/Noto/... 系统字体(实测 win-direct
++// fontsTrue=5),且 Roboto/Noto/Droid 等 AOSP 族名也能被 fonts.check 探测到。
++// 桌面系统本不该有这些 Android 字体:桌面人格下屏蔽所有非 CSS 通用族名,
++// 让它们统一走 Blink 的 fallback(与"机器上没装该字体"表现一致)。
++bool IsDesktopFontFilterEnabled() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprint)) {
++    return false;
++  }
++  if (command_line->HasSwitch(switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++              .find("font") != std::string::npos) {
++    return false;
++  }
++  bool desktop = false;
++  if (command_line->HasSwitch(switches::kFingerprintFormFactors)) {
++    desktop = base::ToLowerASCII(command_line->GetSwitchValueASCII(
++                  switches::kFingerprintFormFactors)) == "desktop";
++  }
++  if (command_line->HasSwitch(switches::kFingerprintPlatform)) {
++    const std::string platform = base::ToLowerASCII(
++        command_line->GetSwitchValueASCII(switches::kFingerprintPlatform));
++    if (platform == "windows" || platform == "macos" || platform == "linux") {
++      desktop = true;
++    } else if (platform == "android") {
++      desktop = false;
++    }
++  }
++  return desktop;
++}
++
+ }  // namespace
+ 
+ const FontPlatformData* FontCache::GetFontPlatformData(
+@@ -230,11 +271,19 @@ const FontPlatformData* FontCache::GetFontPlatformData(
+   // Aurora(0017): hide non-AOSP font families under platform=android so the
+   // exposed font list matches a stock device. Returning nullptr makes Blink
+   // fall back exactly as it would for a font the device does not have.
++  // Aurora(0052): desktop 人格反过来屏蔽所有非通用族名(Android 别名/AOSP 字体
++  // 在桌面系统上本不存在),避免桌面人格被探出 Android 字体。
+   if (creation_params.CreationType() == FontFaceCreationType::kFamily &&
+       alternate_font_name != AlternateFontName::kLastResort &&
+-      !creation_params.Family().empty() && IsAndroidFontFilterEnabled() &&
+-      !IsStockAndroidFontFamily(creation_params.Family().Utf8())) {
+-    return nullptr;
++      !creation_params.Family().empty()) {
++    const std::string family = creation_params.Family().Utf8();
++    if (IsAndroidFontFilterEnabled() && !IsStockAndroidFontFamily(family)) {
++      return nullptr;
++    }
++    if (IsDesktopFontFilterEnabled() &&
++        !IsCssGenericFamily(base::ToLowerASCII(family))) {
++      return nullptr;
++    }
+   }
+ 
+   return font_platform_data_cache_.GetOrCreateFontPlatformData(
+-- 
+2.39.5
+

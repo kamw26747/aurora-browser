@@ -1,0 +1,166 @@
+From 005300530053005300530053005300530053005300530053 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 07:55:00 +0800
+Subject: [PATCH] chrome media device ID salt honors env switches (counts/labels)
+
+Aurora(0053): Chrome 包 mediaDevices 计数/盐未生效(P1-3)。
+实测(51648298765 产物 console-records):Console 下发
+--fingerprint-media-video-count=0 / audio-count=0 / audio-output-count=0,
+Chrome 自检页 enumerateDevices 仍为 audioin=1 audioout=1 videoin=1 total=3
+(原生机型计数),deviceId 盐来自 Chrome 自己的实现。
+根因:ChromeContentBrowserClient::GetMediaDeviceIDSalt 覆盖了 content 默认
+实现,只做 cookie 驱动的 ephemeral/persistent 判定;0021/0036 在
+ContentBrowserClient 基类 AuroraMediaDeviceIDSaltForContext 里按环境种子算
+的盐(含 :v/:a/:s 数量上限)在 Chrome 包上完全不执行。
+改动 chrome/browser/chrome_content_browser_client.cc 该函数开头:按同一
+格式(与 content 侧逐字节一致)从 partition 的 aurora-env.switches 计算
+"aurora:<HMAC-SHA256(key,"aurora:v1:media-device-id-salt")>[:v<n>][:a<n>][:s<n>]",
+非空则 callback.Run(true, salt) 提前返回;未配媒体开关/被 disable-spoofing
+含 "media" 时返回空串,继续走 Chrome 原生 cookie 逻辑。chrome/browser/DEPS
+的 chrome_content_browser_client.cc 特例放行 4 个头文件。
+说明:不改动 numbers 解析/截断管线(0021/0036 已在 media_devices_util /
+media_devices_manager 实现),Chrome 侧拿到盐后同一管线自动截断计数并让
+enumerateDevices 的 deviceId/groupId 与 getUserMedia track.label 同源自洽。
+验证目标:win-direct mediaDevices.counts={videoinput:0,audioinput:0,
+audiooutput:0}(或无设备占位)且 deviceId 为 aurora 盐派生、两轮同环境一致;
+android-cold 仍维持环境声明计数(console 对 Android 环境同样下发三开关)。
+
+---
+ chrome/browser/DEPS                           |  5 +
+ .../browser/chrome_content_browser_client.cc  | 92 +++++++++++++++++++
+ 2 files changed, 97 insertions(+)
+
+diff --git a/chrome/browser/DEPS b/chrome/browser/DEPS
+index fbd8d03..0ab9a7a 100644
+--- a/chrome/browser/DEPS
++++ b/chrome/browser/DEPS
+@@ -636,6 +636,11 @@ specific_include_rules = {
+     "+ash/shell.h",
+     "+chrome/windows_services/elevated_tracing_service/public/mojom/elevated_tracing_service.mojom.h",
+     "+content/public/browser/tts_controller.h",
++    # Aurora(0053): media device ID salt honors env switches on Chrome.
++    "+base/containers/span.h",
++    "+components/ungoogled/ungoogled_switches.h",
++    "+content/browser/renderer_host/aurora_env_switches.h",
++    "+crypto/hmac.h",
+   ],
+   "chrome_navigation_browsertest.cc" : [
+     "+content/common/content_navigation_policy.h",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index db61733..06b7ac6 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -37,6 +37,13 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/self_deleting.h"
++#include <array>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "components/ungoogled/ungoogled_switches.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
++#include "crypto/hmac.h"
+ #include "base/metrics/field_trial_params.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/no_destructor.h"
+@@ -8505,11 +8512,96 @@ void ChromeContentBrowserClient::AugmentNavigationDownloadPolicy(
+                                                       download_policy);
+ }
+ 
++namespace {
++
++// Aurora(0053): ChromeContentBrowserClient 覆盖了 content 默认的
++// GetMediaDeviceIDSalt(cookie 设置驱动的 ephemeral/persistent 判定),
++// 0021/0036 在 ContentBrowserClient 基类里按环境种子算的盐在 Chrome 包里
++// 完全走不到 —— 实测 Console 下发 media-video/audio/audio-output=0,自检页
++// enumerateDevices 仍是 audioin=1 audioout=1 videoin=1 total=3(原生机型计数),
++// 且 deviceId 盐随宿主变化。这里复用同一套环境盐格式(与
++// content/browser/.../content_browser_client.cc 的
++// AuroraMediaDeviceIDSaltForContext 逐字节一致):
++//   "aurora:<HMAC-SHA256(seed,"aurora:v1:media-device-id-salt")>[:v<n>][:a<n>][:s<n>]"
++// 未配置媒体开关时返回空串,继续走 Chrome 原生 cookie 判定。
++std::string AuroraChromeMediaDeviceIDSaltForContext(
++    content::BrowserContext* context) {
++  const base::FilePath path = context ? context->GetPath() : base::FilePath();
++  if (path.empty()) {
++    return std::string();
++  }
++  const std::vector<std::pair<std::string, std::string>> env_switches =
++      content::aurora::ReadEnvSwitchesForPartition(path);
++
++  std::string disable_spoofing;
++  std::string seed;
++  int video_cap = -1;
++  int audio_cap = -1;
++  int audio_output_cap = -1;
++  bool has_media_switch = false;
++  for (const auto& [name, value] : env_switches) {
++    if (name == switches::kDisableSpoofing) {
++      disable_spoofing = value;
++    } else if (name == switches::kFingerprint) {
++      seed = value;
++    } else if (name == switches::kFingerprintMediaVideoCount) {
++      if (base::StringToInt(value, &video_cap) && video_cap >= 0 &&
++          video_cap <= 8) {
++        has_media_switch = true;
++      }
++    } else if (name == switches::kFingerprintMediaAudioCount) {
++      if (base::StringToInt(value, &audio_cap) && audio_cap >= 0 &&
++          audio_cap <= 8) {
++        has_media_switch = true;
++      }
++    } else if (name == switches::kFingerprintMediaAudioOutputCount) {
++      if (base::StringToInt(value, &audio_output_cap) &&
++          audio_output_cap >= 0 && audio_output_cap <= 8) {
++        has_media_switch = true;
++      }
++    }
++  }
++  if (!has_media_switch ||
++      disable_spoofing.find("media") != std::string::npos) {
++    return std::string();
++  }
++
++  const std::string key = seed.empty() ? path.value() : seed;
++  crypto::hmac::HmacSigner signer(crypto::hash::kSha256,
++                                  base::as_byte_span(key));
++  signer.Update(base::as_byte_span(std::string_view(
++      "aurora:v1:media-device-id-salt")));
++  std::array<uint8_t, crypto::hash::kSha256Size> digest;
++  signer.Finish(digest);
++  std::string salt = "aurora:" + base::HexEncodeLower(digest);
++  if (video_cap >= 0) {
++    salt += ":v" + base::NumberToString(video_cap);
++  }
++  if (audio_cap >= 0) {
++    salt += ":a" + base::NumberToString(audio_cap);
++  }
++  if (audio_output_cap >= 0) {
++    salt += ":s" + base::NumberToString(audio_output_cap);
++  }
++  return salt;
++}
++
++}  // namespace
++
+ void ChromeContentBrowserClient::GetMediaDeviceIDSalt(
+     content::RenderFrameHost* rfh,
+     const net::SiteForCookies& site_for_cookies,
+     const blink::StorageKey& storage_key,
+     base::OnceCallback<void(bool, const std::string&)> callback) {
++  // Aurora(0053): 环境配了媒体设备枚举伪装时,先返回环境盐(与 content 默认
++  // 实现同语义,声明 persistent);否则保持 Chrome 原生 cookie 判定逻辑。
++  const std::string aurora_salt =
++      AuroraChromeMediaDeviceIDSaltForContext(rfh->GetBrowserContext());
++  if (!aurora_salt.empty()) {
++    std::move(callback).Run(/*are_persistent_device_ids_allowed=*/true,
++                            aurora_salt);
++    return;
++  }
+   base::WeakPtr<content::BrowserContext> browser_context =
+       rfh->GetBrowserContext()->GetWeakPtr();
+   const std::string ephemeral_salt = browser_context->UniqueId();
+-- 
+2.39.5
+

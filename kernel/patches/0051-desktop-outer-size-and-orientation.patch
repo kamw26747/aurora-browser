@@ -1,0 +1,202 @@
+From 005100510051005100510051005100510051005100510051 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 07:55:00 +0800
+Subject: [PATCH] desktop outer size and orientation (outer==screen, landscape)
+
+Aurora(0051): 桌面人格(P1-1 视口一致性 + orientation 残留)。
+实测 win-direct: inner=1920x1080(screen=1920x1080) 但 outer=393x851(宿主
+窗口 RootWindowRect 的 CSS 尺寸),screen.orientation.type=portrait-primary。
+根因:0018c 的设备仿真(EnableDeviceEmulation)只改 visual viewport/inner,
+LocalDOMWindow::outerWidth/outerHeight 仍读 RootWindowRect;orientation 由
+宿主 Sensor 方向决定。改动两处(均在 --fingerprint 已设、--disable-spoofing
+不含 "screen"、桌面形态[platform=windows|macos|linux 或 form-factors=desktop]
+且 screen 宽高合法时生效;Android 人格保持原值):
+1) core/frame/local_dom_window.cc: outerHeight()/outerWidth() 开头调用
+   AuroraDesktopOuterSize(),返回 --fingerprint-screen-width/-height;
+   inner==outer==screen,window.screenX/Y 不动。
+2) modules/screen_orientation/screen_orientation.cc: type() 返回
+   landscape-primary、angle() 返回 0;该模块 DEPS 放行 +base/command_line.h
+   与 +components/ungoogled/ungoogled_switches.h。
+验证目标:win-direct outerWidth/outerHeight=1920/1080、orientation=
+landscape-primary、angle=0;android-cold 仍 448x913/portrait-primary。
+依赖:0018(screen 开关)、0018c(inner 仿真)、0050(桌面判定同款)。
+
+---
+ .../renderer/core/frame/local_dom_window.cc   | 66 +++++++++++++++++++
+ .../renderer/modules/screen_orientation/DEPS  |  2 +
+ .../screen_orientation/screen_orientation.cc  | 44 +++++++++++++
+ 3 files changed, 112 insertions(+)
+
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index 1627a04..3b1f90a 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -1692,6 +1692,60 @@ bool LocalDOMWindow::alwaysOnTopPopup() const {
+          GetFrame()->GetPage() && GetFrame()->GetPage()->AlwaysOnTopPopup();
+ }
+ 
++namespace {
++
++// Aurora(0051): 桌面人格下 window.outerWidth/outerHeight 对齐伪装的 screen
++// 尺寸。0018c 的设备仿真只改 visual viewport(inner/visualViewport),outer*
++// 仍取宿主窗口 RootWindowRect(模拟器/手机上就是 393x851),与 screen=1920x1080
++// 的 Windows 人格自相矛盾。仅当 --fingerprint 已设、--disable-spoofing 不含
++// "screen"、形态/平台判定为桌面、且 screen width/height 均合法时覆盖;
++// Android 人格保持原值(inner==outer 由宿主窗口自然成立)。
++bool AuroraDesktopOuterSize(int* width, int* height) {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(::switches::kFingerprint)) {
++    return false;
++  }
++  if (command_line->HasSwitch(::switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(::switches::kDisableSpoofing)
++              .find("screen") != std::string::npos) {
++    return false;
++  }
++  bool desktop = false;
++  if (command_line->HasSwitch(::switches::kFingerprintFormFactors)) {
++    desktop = command_line->GetSwitchValueASCII(
++                  ::switches::kFingerprintFormFactors) == "desktop";
++  }
++  if (command_line->HasSwitch(::switches::kFingerprintPlatform)) {
++    const std::string platform =
++        command_line->GetSwitchValueASCII(::switches::kFingerprintPlatform);
++    if (platform == "windows" || platform == "macos" || platform == "linux") {
++      desktop = true;
++    } else if (platform == "android") {
++      desktop = false;
++    }
++  }
++  if (!desktop) {
++    return false;
++  }
++  int w = 0;
++  int h = 0;
++  if (!base::StringToInt(command_line->GetSwitchValueASCII(
++                             ::switches::kFingerprintScreenWidth),
++                         &w) ||
++      !base::StringToInt(command_line->GetSwitchValueASCII(
++                             ::switches::kFingerprintScreenHeight),
++                         &h) ||
++      w <= 0 || h <= 0) {
++    return false;
++  }
++  *width = w;
++  *height = h;
++  return true;
++}
++
++}  // namespace
++
+ int LocalDOMWindow::outerHeight() const {
+   if (!GetFrame()) {
+     return 0;
+@@ -1705,6 +1759,12 @@ int LocalDOMWindow::outerHeight() const {
+     return innerHeight();
+   }
+ 
++  int aurora_width = 0;
++  int aurora_height = 0;
++  if (AuroraDesktopOuterSize(&aurora_width, &aurora_height)) {
++    return aurora_height;
++  }
++
+   Page* page = frame->GetPage();
+   if (!page) {
+     return 0;
+@@ -1737,6 +1797,12 @@ int LocalDOMWindow::outerWidth() const {
+     return innerWidth();
+   }
+ 
++  int aurora_width = 0;
++  int aurora_height = 0;
++  if (AuroraDesktopOuterSize(&aurora_width, &aurora_height)) {
++    return aurora_width;
++  }
++
+   Page* page = frame->GetPage();
+   if (!page) {
+     return 0;
+diff --git a/third_party/blink/renderer/modules/screen_orientation/DEPS b/third_party/blink/renderer/modules/screen_orientation/DEPS
+index ed82450..76d94c4 100644
+--- a/third_party/blink/renderer/modules/screen_orientation/DEPS
++++ b/third_party/blink/renderer/modules/screen_orientation/DEPS
+@@ -1,4 +1,6 @@
+ include_rules = [
++    "+base/command_line.h",
++    "+components/ungoogled/ungoogled_switches.h",
+     "+services/device/public/mojom/screen_orientation.mojom-blink.h",
+     "+services/device/public/mojom/screen_orientation.mojom-blink-forward.h",
+     "-third_party/blink/renderer/modules",
+diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+index fce1a97..2a7afe5 100644
+--- a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+@@ -6,7 +6,9 @@
+ 
+ #include <memory>
+ 
++#include "base/command_line.h"
+ #include "base/memory/raw_ptr_exclusion.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "services/network/public/mojom/web_sandbox_flags.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+@@ -87,11 +89,53 @@ ExecutionContext* ScreenOrientation::GetExecutionContext() const {
+   return ExecutionContextClient::GetExecutionContext();
+ }
+ 
++namespace {
++
++// Aurora(0051): 桌面人格(Windows/Linux/macOS 平台或 desktop form-factors)下,
++// screen.orientation 不应再报 Android 宿主的 portrait-primary/90(见 P0 探针
++// orientation=portrait-primary)。桌面 Windows 的真实取值是 landscape-primary/
++// angle 0;仅在 --fingerprint 已设且 --disable-spoofing 不含 "screen" 时生效。
++bool AuroraDesktopOrientationEnabled() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(::switches::kFingerprint)) {
++    return false;
++  }
++  if (command_line->HasSwitch(::switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(::switches::kDisableSpoofing)
++              .find("screen") != std::string::npos) {
++    return false;
++  }
++  bool desktop = false;
++  if (command_line->HasSwitch(::switches::kFingerprintFormFactors)) {
++    desktop = command_line->GetSwitchValueASCII(
++                  ::switches::kFingerprintFormFactors) == "desktop";
++  }
++  if (command_line->HasSwitch(::switches::kFingerprintPlatform)) {
++    const std::string platform =
++        command_line->GetSwitchValueASCII(::switches::kFingerprintPlatform);
++    if (platform == "windows" || platform == "macos" || platform == "linux") {
++      desktop = true;
++    } else if (platform == "android") {
++      desktop = false;
++    }
++  }
++  return desktop;
++}
++
++}  // namespace
++
+ V8OrientationType ScreenOrientation::type() const {
++  if (AuroraDesktopOrientationEnabled()) {
++    return V8OrientationType::Enum::kLandscapePrimary;
++  }
+   return V8OrientationType(OrientationTypeToV8Enum(type_));
+ }
+ 
+ uint16_t ScreenOrientation::angle() const {
++  if (AuroraDesktopOrientationEnabled()) {
++    return 0;
++  }
+   return angle_;
+ }
+ 
+-- 
+2.39.5
+
