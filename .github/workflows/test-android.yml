@@ -266,6 +266,42 @@ jobs:
             out.fontsDetected = {};
             try { for (const f of fontNames) out.fontsDetected[f] = detectFont(f); } catch(e) { out.fontsError = String(e); }
             out.fontsTrue = Object.keys(out.fontsDetected).filter(k => out.fontsDetected[k]);
+            // Aurora P1 probe: robust font test against a family that never exists,
+            // plus the measured widths so aliases (e.g. Android fontconfig mapping
+            // Arial->Roboto) can be told apart from a real install.
+            out.fontsDetected2 = {};
+            out.fontWidths = {};
+            try {
+              const cm = document.createElement('canvas');
+              const cx = cm.getContext('2d');
+              const probeText = 'mmmmmmmmmmlliWWWWWWWWWWFFFFFFFFF';
+              cx.font = '72px "AuroraMissingFamily9f3b"';
+              const missingW = cx.measureText(probeText).width;
+              for (const f of fontNames) {
+                cx.font = '72px "' + f + '", "AuroraMissingFamily9f3b"';
+                const w = cx.measureText(probeText).width;
+                out.fontsDetected2[f] = Math.abs(w - missingW) > 1.0;
+                if (out.fontsDetected2[f]) out.fontWidths[f] = Math.round(w * 100) / 100;
+              }
+              out.fontsMissingBaselineWidth = missingW;
+            } catch(e) { out.fonts2Error = String(e); }
+            out.fontsTrue2 = Object.keys(out.fontsDetected2).filter(k => out.fontsDetected2[k]);
+            // Aurora P1 probe: mediaDevices enumeration counts/labels/ids
+            try {
+              out.mediaDevices = {supported: !!(navigator.mediaDevices && navigator.mediaDevices.enumerateDevices)};
+              if (out.mediaDevices.supported) {
+                const devs = await navigator.mediaDevices.enumerateDevices();
+                const counts = {};
+                for (const dv of devs) counts[dv.kind] = (counts[dv.kind] || 0) + 1;
+                out.mediaDevices.count = devs.length;
+                out.mediaDevices.counts = counts;
+                out.mediaDevices.labels = devs.map(dv => dv.kind + '|' + (dv.label || ''));
+                out.mediaDevices.deviceIds = devs.map(dv => dv.kind + '|' + (dv.deviceId || '').slice(0, 12));
+              }
+            } catch(e) { out.mediaDevicesError = String(e); }
+            out.screenX = window.screenX; out.screenY = window.screenY; out.screenLeft = window.screenLeft; out.screenTop = window.screenTop;
+            out.clientWidth = document.documentElement.clientWidth; out.clientHeight = document.documentElement.clientHeight;
+            out.visualViewport = window.visualViewport ? {width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale} : null;
             try {
               st.textContent = JSON.stringify(out, null, 2);
               await fetch('/report?tag=' + encodeURIComponent(tag), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(out)});
@@ -828,7 +864,15 @@ jobs:
               print("  webgl:", json.dumps(d.get("webgl"), ensure_ascii=False))
               ft = d.get("fontsTrue") or []
               print("  fontsTrue(%d): %s" % (len(ft), ", ".join(ft)))
-              for k in ("uaDataLowError","uaDataHighError","webglError","fontsError"):
+              ft2 = d.get("fontsTrue2") or []
+              print("  fontsTrue2(%d): %s" % (len(ft2), ", ".join(ft2)))
+              print("  fontWidths:", json.dumps(d.get("fontWidths"), ensure_ascii=False))
+              print("  fontMissingBaselineWidth:", d.get("fontsMissingBaselineWidth"))
+              print("  mediaDevices:", json.dumps(d.get("mediaDevices"), ensure_ascii=False))
+              print("  screenXY:", d.get("screenX"), d.get("screenY"), d.get("screenLeft"), d.get("screenTop"))
+              print("  documentClient:", d.get("clientWidth"), d.get("clientHeight"))
+              print("  visualViewport:", json.dumps(d.get("visualViewport"), ensure_ascii=False))
+              for k in ("uaDataLowError","uaDataHighError","webglError","fontsError","fonts2Error","mediaDevicesError"):
                   if d.get(k): print(f"  {k}: {d[k]}")
           for tag in ("win-direct", "switch-android-intent", "android-cold"):
               summarize(tag)
