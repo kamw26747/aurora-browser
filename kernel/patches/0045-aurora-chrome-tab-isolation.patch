@@ -1,0 +1,119 @@
+From 004500450045004500450045004500450045004500450045 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 24 Dec 2026 11:10:00 +0800
+Subject: [PATCH] 0045: Chrome 形态标签会话/缩略图按环境隔离(修 app_tabs 跨环境恢复上一环境标签)
+
+背景(P4 实测 ReDroid,0040~0044 的 x64 包):
+- 用新 envId(env_blank_t,新 Profile)以 about:blank 启动后,DevTools /json 里却出现
+  上一环境(env_KAJ... / env_m2a2_a)的标签:http://localhost:8099/、chrome://flags/、
+  http://127.0.0.1:45849/selftest?env=env_KAJ...;新 Profile 的
+  Default/Tabs/TabDB 里也写入了这些旧 URL。
+- 根因:标签会话持久化目录 `TabStateDirectory` 用 `Context.getDir("tabs")`(app 数据根下
+  `app_tabs`),不随 `--user-data-dir` 切换 Profile,`/data/data/org.chromium.chrome/app_tabs/0/
+  flatbufferv1_tab8` 是所有环境共享的一份;换环境会把上一环境的标签(URL/标题/导航状态)
+  恢复进新环境,构成跨环境泄漏(此前 M2a 文档误判为"同一 Profile 会话恢复")。
+- 同类还有 `app_textures`(标签切换器截图,按 tab id 存,跨环境复用会显示上一环境页面)
+  与 `app_active_tabs`(活动标签元数据,app 级共享)。
+
+改动:
+1) `TabStateDirectory.BaseStateDirectoryHolder` 静态初始化:若命令行带
+   `--user-data-dir`(Aurora Chrome 0040 必带,且 CommandLine 此时已是 native 实现,
+   getSwitchValue 可读到),把基目录改到 `<user-data-dir>/app_tabs`;每个环境 Profile
+   独立保存/恢复自己的标签会话,全局 `app_tabs` 不再承载会话。
+2) `AsyncInitializationActivity.applyAuroraEnvFromIntent` 应用环境时调用
+   `clearAuroraSharedTabCache`:清空 app 数据根下的 `app_textures` / `app_active_tabs` /
+   `app_tabs` 内容(进程刚启动、Chrome 尚未初始化,删除安全),避免 tab id 复用显示
+   上一环境缩略图与残留元数据。
+
+说明:仅 Chrome 形态;不改 manifest、不新增 Java 类。Shell 形态(0030 各环境
+CommandLine 独立、content_shell 无标签会话)不受影响。
+
+验证:下一轮 x64/arm64 chrome 包 ReDroid:
+- A 环境打开多个标签并停在页面 → 切 B 环境(新 Profile)后首次启动只有请求 URL 的
+  about:blank/自检页标签,无 A 的任何 URL;`<B>/profile/app_tabs/0/` 存在且与 A 分离;
+- 同环境 force-stop 重启后本环境标签恢复仍正常(会话持久化在 profile 内);
+- `app_textures` / 老 app_tabs 在切换后被清空。
+
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index a28af93..6e29474 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -550,6 +550,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         CommandLine.getInstance()
+                 .appendSwitchWithValue(
+                         AURORA_USER_DATA_DIR_SWITCH, profileDir.getAbsolutePath());
++        // Aurora(0045): 标签切换器缩略图/活动标签元数据目录在 app 数据根下,不随
++        // --user-data-dir 隔离,按 tab id 复用会显示上一环境的页面截图;标签会话本体
++        // 已由 TabStateDirectory 改存 <profile>/app_tabs。每个新进程应用环境时清一次。
++        clearAuroraSharedTabCache(context);
+         sAuroraEnvId = envId;
+         sAuroraEnvApplied = true;
+         Log.i(
+@@ -622,6 +626,28 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return true;
+     }
+ 
++    /** Aurora(0045): 清理不随 --user-data-dir 隔离的 app 级标签缓存目录内容。 */
++    private static void clearAuroraSharedTabCache(Context context) {
++        File dataDir = context.getDataDir();
++        if (dataDir == null) return;
++        for (String name : new String[] {"app_textures", "app_active_tabs", "app_tabs"}) {
++            File dir = new File(dataDir, name);
++            File[] children = dir.listFiles();
++            if (children == null) continue;
++            for (File child : children) {
++                deleteRecursively(child);
++            }
++        }
++    }
++
++    private static void deleteRecursively(File file) {
++        File[] children = file.isDirectory() ? file.listFiles() : null;
++        if (children != null) {
++            for (File child : children) deleteRecursively(child);
++        }
++        file.delete();
++    }
++
+     /** envId 只允许字母数字与 `.`/`-`/`_`(Console 生成 `env_<26 位>`),拒绝路径分隔符。 */
+     private static boolean isValidAuroraEnvId(String envId) {
+         if (envId.isEmpty() || envId.length() > 64) return false;
+diff --git a/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java b/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
+index d6f61b1..397009e 100644
+--- a/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
++++ b/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
+@@ -9,6 +9,7 @@ import android.text.TextUtils;
+ 
+ import androidx.annotation.VisibleForTesting;
+ 
++import org.chromium.base.CommandLine;
+ import org.chromium.base.ContextUtils;
+ import org.chromium.base.Log;
+ import org.chromium.base.ResettersForTesting;
+@@ -181,9 +182,22 @@ public class TabStateDirectory {
+         private static File sDirectory;
+ 
+         static {
+-            sDirectory =
++            File base =
+                     ContextUtils.getApplicationContext()
+                             .getDir(BASE_STATE_FOLDER, Context.MODE_PRIVATE);
++            // Aurora(0045): 标签会话(标签列表/URL/导航状态)默认落在 app 数据根目录的
++            // app_tabs(由 Context.getDir("tabs") 加上 app_ 前缀),不随 --user-data-dir
++            // 切换 Profile:换环境后 Chrome 会把上一环境的标签恢复进新环境(跨环境泄漏)。
++            // Aurora 环境启动时把基目录改到 <user-data-dir>/app_tabs,每个环境独立
++            // 保存/恢复自己的标签会话。
++            String userDataDir = CommandLine.getInstance().getSwitchValue("user-data-dir");
++            if (userDataDir != null && !userDataDir.isEmpty()) {
++                File envTabs = new File(userDataDir, "app_tabs");
++                if (envTabs.isDirectory() || envTabs.mkdirs()) {
++                    base = envTabs;
++                }
++            }
++            sDirectory = base;
+         }
+     }
+ 
+-- 
+2.43.0
