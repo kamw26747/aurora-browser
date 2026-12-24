@@ -1,0 +1,47 @@
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 7efa9c8..5cbe880 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -395,7 +395,20 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // Aurora(0040): 环境引导必须在任何 Chrome 启动逻辑(含首次运行判定/浏览器
+         // 进程启动)之前执行;Activity 重建会再次进来,由 sAuroraEnvApplied 保证
+         // 同一进程只应用一次。
+-        applyAuroraEnvFromIntent(this, getIntent());
++        // Aurora(0047): 冷启动若携带了环境 Intent 却应用失败(envId/开关非法、清单写入
++        // 失败等),不能继续初始化成无环境 Profile 的 Chrome;按 abortLaunch 同款收尾,
++        // 并保留失败日志供 Console/模拟器冒烟取证。
++        if (!applyAuroraEnvFromIntent(this, getIntent())
++                && getIntent() != null
++                && getIntent().hasExtra(AURORA_ENV_ID_KEY)) {
++            Log.e(
++                    AURORA_TAG,
++                    "failed to apply env launch intent: envId=%s",
++                    getIntent().getStringExtra(AURORA_ENV_ID_KEY));
++            abortAuroraLaunchOnCreate();
++            TraceEvent.end("AsyncInitializationActivity.onCreate()");
++            return;
++        }
+         if (ChromeFeatureList.sClearIntentWhenRecreated.isEnabled()) {
+             setIntent(
+                     IntentHandler.rewriteFromHistoryIntent(
+@@ -580,10 +593,19 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private boolean abortAuroraStopOnColdStart(@Nullable Intent intent) {
+         if (intent == null || !AURORA_ACTION_STOP_ENV.equals(intent.getAction())) return false;
+         Log.i(AURORA_TAG, "stop requested on cold start, finishing");
++        abortAuroraLaunchOnCreate();
++        return true;
++    }
++
++    /**
++     * Aurora(0047): 冷启动阶段放弃初始化的统一收尾(与框架 abortLaunch / 0046 同款):
++     * 不能直接 killProcess(系统会判定启动失败反复重拉),也不能跳过 super.onCreate
++     * (SuperNotCalledException)。此时 sAuroraEnvApplied 为 false,进程不初始化浏览器 UI。
++     */
++    private void abortAuroraLaunchOnCreate() {
+         super.onCreate(null);
+         finishAndRemoveTask();
+         overridePendingTransition(0, R.anim.no_anim);
+-        return true;
+     }
+ 
+     /**
