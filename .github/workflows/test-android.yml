@@ -130,6 +130,36 @@ jobs:
           cp "/tmp/aurora-apk/$INFO" /tmp/aurora-out/
           rm -f /tmp/aurora-apk/*.sha256
 
+      - name: Set up JDK 17 for Console build
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build Console 0.4.0 from repo source (release debug APK is stale 0.3.8)
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME" || true
+          SDKMGR="$(command -v sdkmanager || true)"
+          [ -n "$SDKMGR" ] || SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMGR" ] || { echo "sdkmanager not found"; exit 1; }
+          (yes || true) | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" > /tmp/aurora-out/sdkmanager.log 2>&1 || {
+            echo "sdkmanager failed"; tail -60 /tmp/aurora-out/sdkmanager.log; exit 1; }
+          cd console
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug > /tmp/aurora-out/console-build.log 2>&1 || {
+            echo "Console gradle build failed"; tail -120 /tmp/aurora-out/console-build.log; exit 1; }
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/aurora-apk/aurora-console-built-0.4.0.apk
+          sha256sum /tmp/aurora-apk/aurora-console-built-0.4.0.apk | tee /tmp/aurora-out/console-built-sha256.txt
+          ls -lh /tmp/aurora-apk/aurora-console-built-0.4.0.apk
+          /usr/local/lib/android/sdk/build-tools/35.0.0/aapt2 dump badging /tmp/aurora-apk/aurora-console-built-0.4.0.apk 2>/dev/null | head -3 || true
+          echo "Console 0.4.0 built; this is the only business source involved (built, never modified)"
+
       - name: Write smoke harness (runtime-only files, never committed)
         run: |
           set -euo pipefail
@@ -429,14 +459,17 @@ jobs:
             adb exec-out run-as "$CONSOLE_PKG" cat shared_prefs/aurora_console_launch.xml > "$OUT/console-launch-prefs-$1.xml" 2>/dev/null || true
             adb exec-out run-as "$CONSOLE_PKG" cat shared_prefs/aurora_console_slots.xml > "$OUT/console-slot-prefs-$1.xml" 2>/dev/null || true
           }
-          switches_dump() { # switches_dump LABEL
+          switches_dump() { # switches_dump ENV LABEL
             local env="$1" label="$2"
             adb exec-out run-as "$CONSOLE_PKG" cat "files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-$label.txt" 2>"$OUT/switches-$label.err" || true
             if [ ! -s "$OUT/switches-$label.txt" ]; then
               adb exec-out su 0 cat "/data/data/$CONSOLE_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-$label.txt" 2>>"$OUT/switches-$label.err" || true
             fi
             adb exec-out run-as "$CONSOLE_PKG" ls -l "files/AuroraEnvs/$env" > "$OUT/switches-$label.ls.txt" 2>&1 || true
-            echo "switches[$label] bytes=$(wc -c < "$OUT/switches-$label.txt") sha=$(sha256sum "$OUT/switches-$label.txt" | cut -d' ' -f1)"
+            # kernel (Chrome 0040) writes its own copy under org.chromium.chrome filesDir; adb is root here
+            adb exec-out su 0 cat "/data/data/$CHROME_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-kernel-$label.txt" 2>"$OUT/switches-kernel-$label.err" || true
+            adb shell "su 0 ls -l /data/data/$CHROME_PKG/files/AuroraEnvs/$env" 2>&1 | tr -d '\r' > "$OUT/switches-kernel-$label.ls.txt" || true
+            echo "switches[$label] console_copy_bytes=$(wc -c < "$OUT/switches-$label.txt") sha=$(sha256sum "$OUT/switches-$label.txt" | cut -d' ' -f1) kernel_copy_bytes=$(wc -c < "$OUT/switches-kernel-$label.txt") kernel_sha=$(sha256sum "$OUT/switches-kernel-$label.txt" | cut -d' ' -f1)"
           }
           wait_report() { # wait_report TAG TIMEOUT_SEC
             local tag="$1" lim="${2:-90}" i
@@ -505,10 +538,21 @@ jobs:
 
           mark "install apks"
           {
-            echo "--- console install"
-            adb install -r -g -d "$APK_DIR/aurora-console-debug.apk" 2>&1; echo "console_install_rc=$?"
             echo "--- chrome install"
             adb install -r -g -d "$APK_DIR/aurora-chrome-x64.apk" 2>&1; echo "chrome_install_rc=$?"
+            echo "--- release console install (preserved asset; tag APK is Console 0.3.8)"
+            adb install -r -g -d "$APK_DIR/aurora-console-debug.apk" 2>&1; echo "console_release_install_rc=$?"
+            echo "--- release console version"
+            adb shell dumpsys package "$CONSOLE_PKG" 2>/dev/null | tr -d '\r' | grep -E 'versionCode|versionName' | head -4
+            CONSOLE_BUILT="$APK_DIR/aurora-console-built-0.4.0.apk"
+            if [ -s "$CONSOLE_BUILT" ]; then
+              echo "--- replace release Console with freshly built repo Console 0.4.0 (release asset is stale 0.3.8)"
+              adb uninstall "$CONSOLE_PKG" 2>&1; echo "console_uninstall_rc=$?"
+              adb install -r -g -d "$CONSOLE_BUILT" 2>&1; echo "console_built_install_rc=$?"
+              echo "console_installed_from=built_from_repo_head"
+            else
+              echo "console_installed_from=release_asset (built apk missing)"
+            fi
           } | tee "$OUT/install.txt"
           CHROME_INSTALLED=0; CONSOLE_INSTALLED=0
           adb shell pm path "$CHROME_PKG" 2>/dev/null | grep -q '^package:' && CHROME_INSTALLED=1
@@ -586,24 +630,25 @@ jobs:
           adb shell "am start -W -n $CONSOLE_PKG/$CONSOLE_ACT" > "$OUT/console-start.txt" 2>&1 || true
           cat "$OUT/console-start.txt"
           sleep 4
-          python3 "$WORK/ui.py" has "$NAME_B" 25 2>&1 | tee -a "$OUT/timeline.txt" || true
+          python3 "$WORK/ui.py" has "$NAME_B" 90 2>&1 | tee -a "$OUT/timeline.txt" || true
           dumpui 01-console-list
           snap 01-console-list
-          python3 "$WORK/ui.py" tap "$NAME_B" 10 2>&1 | tee -a "$OUT/timeline.txt" || true
-          sleep 3
+          python3 "$WORK/ui.py" tap "$NAME_B" 25 2>&1 | tee -a "$OUT/timeline.txt" || true
+          sleep 4
           dumpui 02-console-detail-windows
           snap 02-console-detail-windows
           chrome_state 00-before-console-win
           mark "tap launch Windows (Console self-test page)"
-          python3 "$WORK/ui.py" tap "启动环境" 15 2>&1 | tee -a "$OUT/timeline.txt" || true
+          python3 "$WORK/ui.py" tap "启动环境" 25 2>&1 | tee -a "$OUT/timeline.txt" || true
           sleep 2
-          for i in $(seq 1 25); do [ -n "$(getpid "$CHROME_PKG")" ] && break; sleep 1; done
-          sleep 9
+          for i in $(seq 1 50); do [ -n "$(getpid "$CHROME_PKG")" ] && break; sleep 1; done
+          sleep 14
           dismiss_popups
           sleep 1
           snap 03-console-launched-windows
           dumpui 03-console-launched-windows
           chrome_state 01-console-win-launched
+          sleep 6
           console_prefs 01-console-win-launched
           lc 01-console-win-launched
           switches_dump "$ENV_A" android
@@ -621,8 +666,8 @@ jobs:
           sleep 2
           dumpui 05-console-list-before-switch
           snap 05-console-list-before-switch
-          python3 "$WORK/ui.py" tap "$NAME_A" 10 2>&1 | tee -a "$OUT/timeline.txt" || true
-          sleep 3
+          python3 "$WORK/ui.py" tap "$NAME_A" 25 2>&1 | tee -a "$OUT/timeline.txt" || true
+          sleep 4
           dumpui 06-console-detail-android
           snap 06-console-detail-android
           chrome_state 02-before-console-switch
@@ -631,7 +676,7 @@ jobs:
           python3 "$WORK/ui.py" tap "启动环境" 15 2>&1 | tee -a "$OUT/timeline.txt" || true
           # sample pid transitions for ~12s after tap
           : > "$OUT/switch-pid-timeline.txt"
-          for i in $(seq 0 59); do
+          for i in $(seq 0 79); do
             echo "$(date -u +%FT%TZ.%3N) step=$i chrome_pid=[$(getpid "$CHROME_PKG")] console_pid=[$(getpid "$CONSOLE_PKG")] top=[$(adb shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E 'mResumedActivity|topResumedActivity' | sed 's/^ *//')]" >> "$OUT/switch-pid-timeline.txt"
             sleep 0.2
           done
@@ -639,6 +684,7 @@ jobs:
           sleep 1
           snap 07-console-switched-to-android
           dumpui 07-console-switched-to-android
+          sleep 6
           chrome_state 03-after-console-switch
           console_prefs 03-after-console-switch
           lc 03-after-console-switch
@@ -763,6 +809,13 @@ jobs:
               summarize(tag)
           PY
           } 2>&1 | tee "$OUT/summary.txt"
+
+          mark "Console 0.4.0 launch prefs (selftest reports)"
+          for f in "$OUT"/console-launch-prefs-*.xml; do
+            [ -s "$f" ] || continue
+            echo "--- $(basename "$f")"
+            sed 's/></>\n</g' "$f" | grep -oE 'name="rec_[^"]+"|<string[^>]*>.*</string>' | head -20 | cut -c1-2400
+          done | tee "$OUT/console-records.txt"
 
           echo "DONE at $(date -u +%FT%TZ)"
           AURORA_EOF_RUN_SH
