@@ -378,6 +378,22 @@ jobs:
                   end = time.time() + timeout
                   while True:
                       xml = dump()
+                      # Android emulator ANR dialogs ("Pixel Launcher isn't responding", "System UI isn't responding")
+                      # are system windows that cover Compose UI; press "Wait" so the app under test stays alive.
+                      if target != "Wait":
+                          anr = False
+                          for node in iter_nodes(xml):
+                              tx = node.attrib.get("text", "")
+                              if "isn't responding" in tx or "keeps stopping" in tx:
+                                  anr = True; break
+                          if anr:
+                              w = find(xml, "Wait", True)
+                              pt = center(w) if w is not None else None
+                              if pt:
+                                  print("ANR dialog: tap Wait at", pt, flush=True)
+                                  adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                                  time.sleep(0.8)
+                                  continue
                       n = find(xml, target, exact) or find(xml, target, False)
                       if n is not None:
                           pt = center(n)
@@ -469,6 +485,9 @@ jobs:
             # kernel (Chrome 0040) writes its own copy under org.chromium.chrome filesDir; adb is root here
             adb exec-out su 0 cat "/data/data/$CHROME_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-kernel-$label.txt" 2>"$OUT/switches-kernel-$label.err" || true
             adb shell "su 0 ls -l /data/data/$CHROME_PKG/files/AuroraEnvs/$env" 2>&1 | tr -d '\r' > "$OUT/switches-kernel-$label.ls.txt" || true
+            # run-as prints "cat: ... No such file" on the same stream when the file is absent; do not treat that as switches
+            if ! grep -q '^--' "$OUT/switches-$label.txt" 2>/dev/null; then : > "$OUT/switches-$label.txt"; fi
+            if ! grep -q '^--' "$OUT/switches-kernel-$label.txt" 2>/dev/null; then : > "$OUT/switches-kernel-$label.txt"; fi
             echo "switches[$label] console_copy_bytes=$(wc -c < "$OUT/switches-$label.txt") sha=$(sha256sum "$OUT/switches-$label.txt" | cut -d' ' -f1) kernel_copy_bytes=$(wc -c < "$OUT/switches-kernel-$label.txt") kernel_sha=$(sha256sum "$OUT/switches-kernel-$label.txt" | cut -d' ' -f1)"
           }
           wait_report() { # wait_report TAG TIMEOUT_SEC
@@ -482,7 +501,7 @@ jobs:
           }
           dismiss_popups() {
             local t
-            for t in "No thanks" "No, thanks" "Got it" "GOT IT" "Not now" "Continue"; do
+            for t in "No thanks" "No, thanks" "Got it" "GOT IT" "Not now" "Continue" "Wait"; do
               python3 "$WORK/ui.py" tap "$t" 0 >/dev/null 2>&1 || true
             done
           }
@@ -707,6 +726,11 @@ jobs:
 
           launch_env() { # launch_env ENV SWITCH_FILE URL OUTFILE
             local env="$1" sf="$2" url="$3" lf="$4" sw rc bad
+            if ! grep -q '^--' "$sf" 2>/dev/null; then
+              { echo "time=$(date -u +%FT%TZ)"; echo "env=$env"; echo "SKIPPED: switch file $sf has no '--' lines (Console did not write switches)"; echo "url=$url"; } > "$lf"
+              echo "--- launch SKIPPED env=$env: no valid switches in $sf"
+              return 1
+            fi
             bad=$(grep -v '^[[:space:]]*#' "$sf" | tr -d '\r' | grep -c ',' || true)
             sw=$(grep -v '^[[:space:]]*#' "$sf" | grep -v '^[[:space:]]*$' | tr -d '\r' | paste -sd, -)
             {
