@@ -1,3 +1,17 @@
+From 004700470047004700470047004700470047004700470047 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 24 Dec 2026 14:45:00 +0800
+Subject: [PATCH] 0047: abort cold-start when env launch intent fails to apply
+
+Aurora(0047): 0040 在 AsyncInitializationActivity.onCreate 忽略
+applyAuroraEnvFromIntent 的返回值,导致 Intent 带 aurora.envId 但应用失败
+(envId/开关非法、清单目录写失败)时仍继续初始化成无环境 Profile 的 Chrome。
+改动:返回 false 且 Intent 带 aurora.envId 时 Log.e 并走与 0046 同款的
+abortAuroraLaunchOnCreate()(super.onCreate(null); finishAndRemoveTask();
+overridePendingTransition(0, R.anim.no_anim))提前收尾;抽出 0046 共用收尾方法。
+
+阶段: P0 前置(模拟器实测缺口);实测状态见 kernel/patches/README.md 0047 行。
+---
 diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
 index 7efa9c8..5cbe880 100644
 --- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
@@ -45,3 +59,5 @@ index 7efa9c8..5cbe880 100644
      }
  
      /**
+-- 
+2.43.0
