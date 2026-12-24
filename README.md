@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**流水线已在免费 runner 上跑通(拉取/gn/编译/ccache 接力);内核补丁 `0001`~`0018`、`0004b`、`0018b`、`0019`、`0020`~`0023`、`0025`(GN 接线)共 26 条已落地并可在锁定基线 `b31e66e` 上顺序重放(WebGL / canvas / ClientRects / audio / fonts / 屏幕与 DPR / per-env UA 与 UA-CH / form-factors / WebRTC 出口策略 / per-env 网络出口 / 媒体设备枚举 / 传感器合成 / 去遥测);`0024` 评估完成(不动网络栈,天然自洽)。下一步是并行分片实编、`0018c`(视口)与真机验证,完整清单见 [docs/06-待办清单.md](docs/06-待办清单.md)。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
+> 当前状态:**main 主线已切 `chrome_public_apk`(Aurora Chrome,M2a 单槽),48 条补丁(`0001`~`0046`,含 0040~0046 Chrome 环境引导/遥测关闭/PDF 对齐/命令行兼容/换环境握手/标签隔离/冷启动停止修复)在锁定基线 `b31e66e` 上顺序重放通过;Console 0.4.0 通过标记识别 Aurora Chrome 并按环境启动(每个环境独立 Profile/清单,指纹 9 段、通知/摄像头/麦克风权限、getUserMedia、多标签、下载上传已在 ReDroid 实测;creepjs `like headless` 19%)。Shell 41 补丁产物(`aurora-core-*`)保留作回退。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
 
 ## 文档
 
@@ -15,7 +15,7 @@
 | [docs/05-移动端UI设计.md](docs/05-移动端UI设计.md) | Console 的 Compose 界面:信息架构、4 个屏幕规格、设计 token、适配(600dp/200% 字号/RTL/edge-to-edge)、无障碍、代码对应表 |
 | [docs/06-待办清单.md](docs/06-待办清单.md) | 完整待办:内核补丁队列、Console/Core 应用层、构建流水线、真机验证、工程与合规,按优先级与依赖排序 |
 | [docs/07-剩余路线图.md](docs/07-剩余路线图.md) | 分轮路线图与完成记录(R1~R4 已收口、R5/R6 待推进),每轮验收断言、构建纪律、已知缺口与冻结清单 |
-| [docs/08-形态决策.md](docs/08-形态决策.md) | R5 形态决策草案:继续 Aurora Shell(`content_shell_apk`)还是切 `chrome_public_apk`——场景对照、迁移量、构建成本与待拍板问题 |
+| [docs/08-形态决策.md](docs/08-形态决策.md) | R5 形态决策与 M2 执行记录:已拍板切 `chrome_public_apk`(Aurora Chrome),含 P0~P4 补丁(0040~0045)、构建与 ReDroid 验收数据、回退路径 |
 
 ## 仓库结构
 
@@ -25,7 +25,7 @@ aurora-browser/
 ├── kernel/
 │   ├── CHROMIUM_VERSION               # 基线锁定(当前 main)
 │   ├── args/aurora_arm64.gn           # GN 参数(裁剪、ccache、symbol_level=0)
-│   ├── patches/README.md              # 26 条补丁的规划、注入点、验收纪律(移植为主,见 docs/04)
+│   ├── patches/README.md              # 48 条补丁的规划、注入点、验收纪律(移植为主,见 docs/04)
 │   └── aurora/fingerprint/            # 内核侧指纹核心(C++17,可独立编译单测)
 ├── schema/
 │   ├── fingerprint_profile.schema.json
@@ -79,7 +79,7 @@ Actions → **kernel-relay** → Run workflow:
 | 输入 | Phase 0 建议值 |
 |---|---|
 | `chromium_rev` | 先填具体版本 tag(便于复现),或 `main` |
-| `target` | `content_shell_apk`(先打通流水线) |
+| `target` | `chrome_public_apk`(main 主线;回退 Shell 用 `content_shell_apk`) |
 | `stages` | `6` |
 | `first_stage` | `1` |
 | `build_budget_min` | `250` |
@@ -96,9 +96,9 @@ Actions → **kernel-relay** → Run workflow:
 | `scripts/*.sh` 语法与预检只读运行 | ✅ `bash -n` 通过;预检脚本在沙箱内 dry-run 正常给出预算 |
 | `kernel-build.yml` 真实跑通 | 🚧 已在公开仓库实跑:拉取 8.7min / gn gen 14s / siso 约 7.5 万 edge / ccache 增量打包与还原已通;E1~E7 数据持续回填 docs/03 |
 | GN 参数在目标 Chromium 版本上的有效性 | ❌ 未实跑;`gn_gen.sh` 已内置 `gn args --list` 校验步骤,上游改名会立刻暴露 |
-| 内核补丁 | ✅ `0001`~`0018` + `0004b` + `0018b` + `0019`~`0023` + `0025`(GN 接线)共 26 条已落地,`tools/patches_check.py` 在锁定基线 `b31e66e` 上顺序重放通过;`0018c` 待做(`0024` 评估完成:不动网络栈) |
-| Console 构建 | ✅ `assembleDebug` 出 24MB APK,`lintDebug` 0 issue(Compose UI 8 个文件 2115 行) |
-| Console 真机安装与交互 | ❌ 沙箱无模拟器;README/`console/README.md` 已写明运行方式 |
+| 内核补丁 | ✅ 48 条(`0001`~`0046`,含 0004b/0018b/0018c,0040~0046 为 Chrome 形态)在锁定基线 `b31e66e` 上顺序重放通过(`bash tools/verify.sh full`);Shell 形态用 0001~0039(41 条) |
+| Console 构建 | ✅ 0.4.0 `assembleDebug` 出约 24.8MB APK,`testDebugUnitTest` 42 项 + `lintDebug` 通过 |
+| Console 真机安装与交互 | ✅ ReDroid(Android 15)已实测 Console→Aurora Chrome 启动、自检回报、切换环境、停止;真机冒烟见 docs/08 §7.6 |
 
 ## 三个必须知道的风险
 
@@ -111,7 +111,7 @@ Actions → **kernel-relay** → Run workflow:
 1. ~~推到公开 GitHub 跑 Phase 0~~ ✅ 已推送;接力实测值持续回填 docs/03 的 E1~E7。
 2. 写 `0003`(把 15 个开关从全局透传改成按 env 注入渲染进程),随后移植 `002`(UA/UA-CH)与 `018`(时区),在真机上验"渲染进程/Worker/请求头三处一致"。
 3. 批量移植 Canvas / 几何 / WebGL / Audio / 字体 / 硬件,再取 Cromite 补 WebRTC 与 DoH。
-4. 补 Console 的 KeystoreVault 与 AIDL 契约(UI 已有 4 屏:列表/详情/编辑/设置),M2 切 `chrome_public_apk`。
+4. ~~M2 切 `chrome_public_apk`~~ ✅ P4 已合主线;下一步 M2b 双槽并行(0034/0035 迁移到 Chrome)与 R6 Console 产品化(导入导出/代理池/模板)。
 
 ## 许可证
 

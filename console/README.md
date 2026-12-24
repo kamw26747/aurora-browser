@@ -26,7 +26,7 @@ app/src/main/java/com/aurora/console/
 ├── seed/EnvSeed.kt             # HMAC-SHA256(master, "aurora:v1:env|"+envId) -> 64 hex(纯函数)
 ├── vault/MasterSeedVault.kt    # 32B 主种子,Android Keystore AES-256-GCM 包裹后落盘(备选:重新生成)
 ├── control/ControlClient.kt    # 与 Core 的启动契约(Intent action/extras),阶段 1 替换为 AIDL
-└── control/ShellLauncher.kt    # 启动桥:未装 Core 时启 content_shell,注入 aurora.envId/envSwitches(+commandLineArgs)
+└── control/ShellLauncher.kt    # 启动桥:优先 Aurora Chrome(M2a 单槽),回退 Content Shell;注入 aurora.envId/envSwitches(+commandLineArgs)
 ```
 
 ## 开关清单与种子派生
@@ -87,16 +87,28 @@ cd console
 
 ## 启动桥(无 adb 启动内核)
 
-手机上没有 adb/root 时,用 Console 按环境启动内核:
+手机上没有 adb/root 时,用 Console 按环境启动内核(`0.4.0` 起 main 主线为 **Aurora Chrome**):
 
-1. 装 Console(`app-debug.apk`)与内核包 `aurora-core-<arch>.apk`(`org.chromium.content_shell_apk`);
+1. 装 Console(`aurora-console-debug.apk`)与内核包 `aurora-chrome-<arch>.apk`(`org.chromium.chrome`,
+   含 Aurora 标记);回退形态 `aurora-core-<arch>.apk`(`org.chromium.content_shell_apk`)仍兼容;
 2. Console 里新建/编辑环境 → 保存(`ProfileStore.save` 会把清单写进 Console 自己的
    `files/AuroraEnvs/<envId>/aurora-env.switches`);
-3. 点「启动环境」→ `ControlClient.launch()` 发现未装 Core → 回退 `ShellLauncher.launch()`:
-   - `EnvWriter.write(profile)` 重写清单;
+3. 点「启动环境」→ `ControlClient.launch()` 发现未装 Core → `ShellLauncher.launch()`:
+   - 优先检测带 `AuroraChrome` 标记的 Chrome(扫描 APK `classes*.dex`,按更新时间+大小缓存),
+     没有才回退 Content Shell(0.3.8 行为保留);
+   - **Aurora Chrome(0040~0046,单槽)**:`EnvWriter.write(profile)` 重写清单 →
+     `Intent(ACTION_VIEW)` 显式指向 `org.chromium.chrome.browser.ChromeTabbedActivity`,传
+     - `aurora.envId` / `aurora.envSwitches`(内核 0040 写自己的副本、`--user-data-dir=<envId>/profile`、`--disable-fre`,`--disable-*` 遥测默认关);
+     - `commandLineArgs`(仅一次性开关:假媒体自测等,0043);
+     - 换环境:Android 14+ 禁止跨包 `killBackgroundProcesses`,由内核 0044 守卫在旧进程收到新 envId
+       时广播 `org.aurora.action.ENV_SWITCH_KILLED` 后自杀,Console 动态接收器延迟 700ms 冷启新环境
+       (旧进程已退出时首次启动直接成功,不重复启动);
+     - 同环境带一次性开关:先发 `org.aurora.action.STOP_ENV` 结束旧进程再冷启;
+     - 停止:发 `STOP_ENV`,内核 `finishAndRemoveTask` + 杀进程(0044),进程已死时冷启动 STOP_ENV 只结束任务不杀进程,避免系统重试循环(0046);标签会话/缩略图按环境隔离(0045)。
+   - **Content Shell(0034~0039 回退形态,双槽)**:保留原逻辑 ——
    - `killBackgroundProcesses("org.chromium.content_shell_apk")`:Content Shell 是 `singleTask`
      且 `CommandLine` 进程内只初始化一次,不杀进程切环境不会生效;
-   - `Intent(ACTION_VIEW)` 显式指向 `ContentShellActivity`,传 3 个 extra:
+   - `Intent(ACTION_VIEW)` 显式指向 `ContentShellActivity`/`AuroraEnv<slot>Activity`,传 3 个 extra:
      - `aurora.envId`(环境 ID)、`aurora.envSwitches`(清单逐行解析出的 `String[]`);
      - `commandLineArgs`(同值 `String[]`,兼容未含 0030 的旧内核/M1 形态);
      并 `NEW_TASK | CLEAR_TASK`,data 默认 `about:blank`;
