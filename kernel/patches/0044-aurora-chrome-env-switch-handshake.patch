@@ -1,0 +1,127 @@
+From 004400440044004400440044004400440044004400440044 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 24 Dec 2026 10:30:00 +0800
+Subject: [PATCH] 0044: Chrome 形态换环境自动重启 + 停止环境协议(修 Android 14+ 无法杀后台进程)
+
+背景(P4 合主线后 Console 0.4.0 实测,run 51368916490 x64 包 + ReDroid Android 15):
+- Console 从环境 A 切环境 B 时先 `ActivityManager.killBackgroundProcesses("org.chromium.chrome")`
+  再延迟 600ms 启动;实测该 API 自 Android 14 起只能杀调用方自己的后台进程,跨包调用
+  完全无效(Logcat: Invalid packageName)。结果 600ms 后的 B Intent 落进仍在运行的
+  A 进程,被 0040 的 `maybeBlockAuroraEnvChange` 直接杀进程结束,新环境没有启动,
+  用户必须再点一次「启动环境」才能冷启 B(实测日志:`env changed in same process
+  (A -> B)` 后 pid 为空,再点一次才 `env=env_B` 启动成功)。
+- Console 的「停止环境」同样依赖 killBackgroundProcesses,在 Android 14+ 上点停止
+  实际无效。
+
+改动(仅 AsyncInitializationActivity.java,接在 0040/0043 之后):
+1) `maybeBlockAuroraEnvChange`:
+   - 识别 Console 的 `org.aurora.action.STOP_ENV` 动作:直接 finishAndRemoveTask +
+     killProcess,不弹换环境提示(停止环境路径);
+   - 换 envId 路径:杀进程前向 `com.aurora.console` 发显式广播
+     `org.aurora.action.ENV_SWITCH_KILLED`(extra `aurora.envId` = 新 envId);
+     Console 注册接收器,匹配到自己发起的切换请求后延迟重新 startActivity
+     (此时旧进程已退出,新进程冷启并应用新环境 Profile);未装 Console(如 adb
+     手动启动)时退化为原行为,Toast 改为「环境已切换,正在重新启动…」。
+2) `onCreate` 最前面新增 `abortAuroraStopOnColdStart`:Console 停止环境时若 Chrome
+   进程已被系统回收,STOP_ENV Intent 会冷启动 Activity,这里直接结束进程,不初始化
+   浏览器 UI。
+
+说明:不改 manifest、不新增 Java 类;Console 侧 `ShellLauncher` 同步改为:
+   - 换环境先发新 envId 的 VIEW Intent(触发内核守卫广播),监听广播后补发一次冷启;
+   - 同 env 带一次性开关(假媒体自测)时先发 STOP_ENV 杀旧进程再冷启;
+   - 停止环境发 STOP_ENV,不再依赖 killBackgroundProcesses。
+
+验证:下一轮 x64/arm64 chrome 包 ReDroid 复验:Console 切 A→B 仅点一次启动即自动
+切换到 B(日志 `env changed` → 广播 → 新 pid `env=env_B`);停止后 pid 为空;
+Android 13- 设备 killBackgroundProcesses 仍生效时首次启动成功、不会重复启动。
+
+---
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 922206f..a28af93 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -110,6 +110,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     public static final String AURORA_ENV_SWITCHES_KEY = "aurora.envSwitches";
+     // Aurora(0043): 与 Shell 0030 对齐的一次性命令行 extra(不写入环境清单)。
+     public static final String AURORA_COMMAND_LINE_ARGS_KEY = "commandLineArgs";
++    // Aurora(0044): 与 Console 的换环境自动重启 / 停止环境协议。
++    private static final String AURORA_CONSOLE_PACKAGE = "com.aurora.console";
++    private static final String AURORA_ACTION_ENV_SWITCH_KILLED =
++            "org.aurora.action.ENV_SWITCH_KILLED";
++    public static final String AURORA_ACTION_STOP_ENV = "org.aurora.action.STOP_ENV";
+     private static final String AURORA_TAG = "AuroraChrome";
+     private static final String AURORA_ENVS_DIR = "AuroraEnvs";
+     private static final String AURORA_SWITCHES_FILE = "aurora-env.switches";
+@@ -381,6 +386,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     @SuppressLint("MissingSuperCall") // Called in onCreateInternal.
+     protected final void onCreate(@Nullable Bundle savedInstanceState) {
+         TraceEvent.begin("AsyncInitializationActivity.onCreate()");
++        // Aurora(0044): Console 的"停止环境"在进程已被系统回收时到达会冷启动本 Activity,
++        // 这里立即收尾退出,不初始化浏览器 UI。正常运行时由 onNewIntent 路径处理。
++        if (abortAuroraStopOnColdStart(getIntent())) {
++            TraceEvent.end("AsyncInitializationActivity.onCreate()");
++            return;
++        }
+         // Aurora(0040): 环境引导必须在任何 Chrome 启动逻辑(含首次运行判定/浏览器
+         // 进程启动)之前执行;Activity 重建会再次进来,由 sAuroraEnvApplied 保证
+         // 同一进程只应用一次。
+@@ -557,13 +568,32 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0040): 同一进程收到不同 envId 的新 Intent 时(Chrome 单进程单 Profile),
+-     * 结束任务并杀掉本进程,让 Console 重新启动得到干净的新进程;同 envId 返回 false
+-     * 交回 Chrome 正常处理(如新开标签打开链接)。
++     * Aurora(0044): 冷启动收到 Console 的停止环境请求(进程已死时停止操作会拉起空进程)时,
++     * 直接结束任务并退出,不展示浏览器 UI。
++     */
++    private static boolean abortAuroraStopOnColdStart(@Nullable Intent intent) {
++        if (intent == null || !AURORA_ACTION_STOP_ENV.equals(intent.getAction())) return false;
++        Log.i(AURORA_TAG, "stop requested on cold start, finishing");
++        android.os.Process.killProcess(android.os.Process.myPid());
++        return true;
++    }
++
++    /**
++     * Aurora(0040/0044): 同一进程收到不同 envId 的新 Intent 时(Chrome 单进程单 Profile),
++     * 发送广播通知 Console 自动用新环境重新冷启,结束任务并杀掉本进程;同 envId 返回 false
++     * 交回 Chrome 正常处理(如新开标签打开链接)。收到 STOP_ENV 动作时只结束进程不提示换环境。
+      */
+     public static boolean maybeBlockAuroraEnvChange(
+             AsyncInitializationActivity activity, @Nullable Intent newIntent) {
+-        if (!sAuroraEnvApplied || newIntent == null) return false;
++        if (newIntent == null) return false;
++        // Aurora(0044): Console 停止环境(只结束当前进程/任务)。
++        if (AURORA_ACTION_STOP_ENV.equals(newIntent.getAction())) {
++            Log.i(AURORA_TAG, "stop requested, finishing and killing process");
++            activity.finishAndRemoveTask();
++            android.os.Process.killProcess(android.os.Process.myPid());
++            return true;
++        }
++        if (!sAuroraEnvApplied) return false;
+         String currentEnvId = sAuroraEnvId;
+         String newEnvId = newIntent.getStringExtra(AURORA_ENV_ID_KEY);
+         if (newEnvId == null || newEnvId.isEmpty() || newEnvId.equals(currentEnvId)) {
+@@ -574,10 +604,18 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 "env changed in same process (%s -> %s), finishing and killing process",
+                 currentEnvId,
+                 newEnvId);
++        // Aurora(0044): Android 14+ 禁用了跨应用的 killBackgroundProcesses(Console 无法先杀
++        // 旧进程),所以由内核在结束旧进程前广播通知 Console 用新 envId 重新冷启;收到广播
++        // 且匹配它发起的切换请求后 Console 会延迟 startActivity。未装 Console 时退化为
++        // 手动再启动(如 adb 调试)。
++        Intent notify = new Intent(AURORA_ACTION_ENV_SWITCH_KILLED);
++        notify.setPackage(AURORA_CONSOLE_PACKAGE);
++        notify.putExtra(AURORA_ENV_ID_KEY, newEnvId);
++        activity.sendBroadcast(notify);
+         android.widget.Toast.makeText(
+                         activity,
+-                        "环境已切换,请重新从 Aurora Console 启动",
+-                        android.widget.Toast.LENGTH_LONG)
++                        "环境已切换,正在重新启动…",
++                        android.widget.Toast.LENGTH_SHORT)
+                 .show();
+         activity.finishAndRemoveTask();
+         android.os.Process.killProcess(android.os.Process.myPid());
+-- 
+2.43.0
