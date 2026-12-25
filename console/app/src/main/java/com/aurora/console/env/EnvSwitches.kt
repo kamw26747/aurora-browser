@@ -35,6 +35,11 @@ object EnvSwitches {
         envSeedHex: String,
         proxyCredentials: ProxyCredentials? = null,
     ): String {
+        // envId 会写进注释行并成为内核目录名:在这里(清单文本的唯一出口)再兜底校验一次,
+        // 非法直接抛 IllegalArgumentException(消息可读),杜绝换行/路径字符混进清单。
+        require(AuroraEnvPaths.isValidEnvId(profile.envId)) {
+            AuroraEnvPaths.envIdError(profile.envId) ?: "非法 envId"
+        }
         require(SEED_HEX_RE.matches(envSeedHex)) {
             "环境种子必须是 64 位小写 hex(收到 ${envSeedHex.length} 字符)"
         }

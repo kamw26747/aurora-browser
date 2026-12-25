@@ -45,15 +45,17 @@ class EnvWriter(
         return target
     }
 
-    /** 读取当前清单内容(不存在返回 null;给诊断/设置页展示用)。 */
+    /** 读取当前清单内容(不存在或 envId 非法返回 null;给诊断/设置页展示用)。 */
     fun read(envId: String): String? {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) return null
         val f = AuroraEnvPaths.switchesFile(filesDir, envId)
         return if (f.isFile) f.readText(Charsets.UTF_8) else null
     }
 
-    /** 删除环境目录(只删该 envId 的目录,不做递归通配)。 */
+    /** 删除环境目录(只删该 envId 的目录,不做递归通配;envId 非法时什么都不做)。 */
     @Synchronized
     fun delete(envId: String) {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) return
         runCatching { proxyVault.delete(envId) }
         val dir = AuroraEnvPaths.envDir(filesDir, envId)
         if (dir.isDirectory) dir.deleteRecursively()

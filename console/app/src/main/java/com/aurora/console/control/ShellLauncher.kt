@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import com.aurora.console.env.AuroraEnvPaths
 import com.aurora.console.env.EnvWriter
 import com.aurora.console.model.FingerprintProfile
 
@@ -146,6 +147,13 @@ class ShellLauncher(
         /** 槽位对应的内核 Activity 类名(`org.chromium.content_shell_apk.AuroraEnv<slot>Activity`)。 */
         fun envActivityClass(slot: Int): String =
             "$ENV_ACTIVITY_PREFIX${clampSlot(slot)}$ENV_ACTIVITY_SUFFIX"
+
+        /**
+         * 启动入口的 envId 闸门(纯函数,可 JVM 单测):合法返回 null;
+         * 非法返回给用户看的可读拒绝原因(入参经净化,不带出控制字符/超长串)。
+         */
+        fun envIdRejection(envId: String): String? =
+            AuroraEnvPaths.envIdError(envId)?.let { "$it,已拒绝启动" }
 
         /**
          * 把 `aurora-env.switches` 文本解析成 `commandLineArgs` 数组(纯函数,可 JVM 单测)。
@@ -376,6 +384,13 @@ class ShellLauncher(
         url: String? = null,
         extraCommandLineArgs: Array<String> = emptyArray(),
     ): Boolean {
+        // envId 是路径片段(<filesDir>/AuroraEnvs/<envId>/...),也是内核 profile 目录名:
+        // 任何来源(手改 JSON、Intent extra、旧数据)的 envId 都在这里统一闸一次,
+        // 非法直接拒绝并给出可读原因,绝不进入文件路径拼接。
+        envIdRejection(profile.envId)?.let { reason ->
+            toast(reason)
+            return false
+        }
         val useChrome = isAuroraChrome()
         if (!useChrome && !isInstalled()) {
             fail("core_not_installed: 未安装内核包 $CHROME_PACKAGE 或 $SHELL_PACKAGE")

@@ -151,6 +151,12 @@ class ControlClient(
      *   权限弹窗,但也支持该一次性开关做合成设备自测;只影响本次启动,不写入环境清单)。
      */
     fun launch(profile: FingerprintProfile, mediaSelfTest: Boolean = false): Boolean {
+        // 所有启动路径(自检 URL 拼 env 参数、ShellLauncher 文件路径、Core 契约 Intent)
+        // 共用同一道 envId 校验:非法直接拒绝并给出可读原因。
+        ShellLauncher.envIdRejection(profile.envId)?.let { reason ->
+            Toast.makeText(context, reason, Toast.LENGTH_SHORT).show()
+            return false
+        }
         if (!isCoreInstalled()) {
             // M2a:直接启 Aurora Chrome(优先)或 content_shell_apk 内核,把环境清单作为
             // aurora.envSwitches 注入(等价 am start --esa,手机无需 adb)。

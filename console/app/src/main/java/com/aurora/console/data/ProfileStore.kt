@@ -1,6 +1,7 @@
 package com.aurora.console.data
 
 import android.content.Context
+import com.aurora.console.env.AuroraEnvPaths
 import com.aurora.console.env.EnvWriter
 import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.vault.ProxyCredentialVault
@@ -29,10 +30,14 @@ class ProfileStore(context: Context) {
     fun list(): List<FingerprintProfile> =
         dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
             ?.mapNotNull { runCatching { FingerprintProfile.fromJson(JSONObject(it.readText())) }.getOrNull() }
+            // envId 非法(手改 JSON / 旧数据被污染)的环境直接不列出:它无法安全落盘或启动。
+            ?.filter { AuroraEnvPaths.isValidEnvId(it.envId) }
             ?.sortedBy { it.name }
             ?: emptyList()
 
     fun save(profile: FingerprintProfile) {
+        // envId 同时是文件名与内核目录名:写盘前必须严格校验,杜绝 `../` 之类的路径穿越。
+        AuroraEnvPaths.envIdError(profile.envId)?.let { throw IllegalArgumentException(it) }
         val target = File(dir, "${profile.envId}.json")
         val tmp = File(dir, "${profile.envId}.json.tmp")
         tmp.writeText(profile.toJson().toString(2))
@@ -49,14 +54,18 @@ class ProfileStore(context: Context) {
      * [ProxyCredentialVault](Keystore AES-GCM);渲染清单时由 EnvWriter 取出拼进
      * `--fingerprint-proxy`。必须在 [save] 之前调用,EnvWriter.write 才会带上。
      */
-    fun proxyCredentials(envId: String): ProxyCredentials? =
-        runCatching { proxyVault.get(envId) }.getOrNull()
+    fun proxyCredentials(envId: String): ProxyCredentials? {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) return null
+        return runCatching { proxyVault.get(envId) }.getOrNull()
+    }
 
     fun saveProxyCredentials(envId: String, credentials: ProxyCredentials?) {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) return
         runCatching { proxyVault.put(envId, credentials) }
     }
 
     fun delete(envId: String): Boolean {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) return false
         envWriter.delete(envId)
         return File(dir, "$envId.json").delete()
     }
