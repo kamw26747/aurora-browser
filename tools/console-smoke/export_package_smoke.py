@@ -378,6 +378,38 @@ def delete_download_copies():
         shell("rm -f %s" % p)
 
 
+def stage_export_into_app_downloads(data):
+    """pm clear 后,本包写入 MediaStore Download 的条目会被 orphaned
+    (logcat: Orphaned 1 items belonging to com.aurora.console),清空后的 App 查询不到;
+    调试导入的兜底路径是 App 外部 files/Download。这里只把**密文包**放回兜底路径,
+    之后的解密/覆盖导入/开关重建流程不变。返回可读路径或 None。"""
+    ext_dir = "/storage/emulated/0/Android/data/%s/files/Download" % PKG
+    path = ext_dir + "/" + DOWNLOAD_FILE
+    # 1) 以 App uid(run-as)写,FUSE 归属正确
+    r = shell("run-as %s sh -c 'mkdir -p %s && cat > %s'" % (PKG, ext_dir, path), data=data, timeout=60)
+    back = adb("exec-out", "run-as", PKG, "cat", path, timeout=30)
+    if r.returncode == 0 and back.returncode == 0 and back.stdout == data:
+        return path
+    log("run-as stage failed rc=%s len=%s" % (r.returncode, len(back.stdout or b"")))
+    # 2) 备选:root(adb root)写,再 chown 到 App uid
+    uid = ""
+    pm = text(shell("dumpsys package %s | grep -m1 appId=" % PKG, timeout=30))
+    for tok in pm.replace("=", " ").split():
+        if tok.isdigit():
+            uid = tok
+            break
+    shell("mkdir -p %s" % ext_dir)
+    r2 = shell("cat > %s" % path, data=data, timeout=60)
+    if uid:
+        shell("chown %s:%s %s" % (uid, uid, path))
+        shell("chmod 660 %s" % path)
+    log("root stage rc=%s uid=%s" % (r2.returncode, uid))
+    back = adb("exec-out", "run-as", PKG, "cat", path, timeout=30)
+    if back.returncode == 0 and back.stdout == data:
+        return path
+    return None
+
+
 def read_download_any():
     for p in DOWNLOAD_CANDIDATES:
         r = adb("exec-out", "cat", p, timeout=30)
@@ -633,6 +665,12 @@ def debug_phase():
     dump_ui(save_as="04-list-after-clear.xml")
     snap("04-list-after-clear.png")
 
+    # pm clear 把本包在 MediaStore Download 的条目变成 orphaned,清空后的 App 查不到;
+    # 把刚导出的密文包放回调试导入的兜底路径(内容仍来自实际导出到 Download 的文件)。
+    staged = stage_export_into_app_downloads(blob) if blob is not None else None
+    check(staged is not None, "exported ciphertext staged in app Download fallback after pm clear",
+          staged or "failed")
+
     mark("debug import (overwrite) from Download")
     check(open_settings(), "opened Settings screen after clear")
     tapped, node = scroll_tap("调试导入(覆盖)", max_swipes=12, exact=True,
@@ -640,6 +678,18 @@ def debug_phase():
     check(node is not None, "debug build Settings shows '调试导入(覆盖)' entry")
     check(tapped, "tapped debug import entry")
     snap("05-settings-debug-import.png")
+    time.sleep(0.4)
+    tap_end = time.time()
+    # 诊断:导入很快失败时 Toast 仍在屏上,抓一次 UI(成功路径只是多花约 2 秒)
+    xml_t = dismiss_dialogs(dump_ui())
+    try:
+        with open(os.path.join(EVID, "05a-after-import-tap.xml"), "w", encoding="utf-8") as f:
+            f.write(xml_t)
+    except OSError:
+        pass
+    for t in all_texts(xml_t):
+        if "导入失败" in t or "导入完成" in t:
+            log("import toast text: %r" % t)
 
     deadline = time.time() + 50
     imported = False
