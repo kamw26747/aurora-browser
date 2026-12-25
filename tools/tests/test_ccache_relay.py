@@ -155,6 +155,8 @@ class RelayTest(unittest.TestCase):
         state = json.loads((self.out / "state.json").read_text())
         self.assertEqual(len(state["deltas"]), 1)  # 没有新增 delta 资产
         self.assertEqual(state["gen"], 1)  # gen 不前进
+        self.assertIsNone(res["manifest"])  # 空跑不写新 manifest
+        self.assertFalse((self.out / "manifest-0002.json").exists())  # 不留孤儿 manifest
 
     def test_empty_cache_rejected(self) -> None:
         rc, res = run("pack", "--ccache-dir", str(self.ccache), "--out-dir", str(self.out),

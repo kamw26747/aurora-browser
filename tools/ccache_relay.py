@@ -270,16 +270,22 @@ def cmd_pack(args: argparse.Namespace) -> dict[str, Any]:
         result["archive"] = delta
         result["parts"] = len(parts)
 
-    manifest_name = f"manifest-{gen:04d}.json"
-    manifest = {
-        "version": STATE_VERSION,
-        "gen": gen,
-        "entry_count": len(cumulative),
-        "entries": cumulative,
-    }
-    write_json(out_dir / manifest_name, manifest)
-    write_json(out_dir / "state.json", state)
-    result["manifest"] = manifest_name
+    if new_paths:
+        manifest_name = f"manifest-{gen:04d}.json"
+        manifest = {
+            "version": STATE_VERSION,
+            "gen": gen,
+            "entry_count": len(cumulative),
+            "entries": cumulative,
+        }
+        write_json(out_dir / manifest_name, manifest)
+        write_json(out_dir / "state.json", state)
+        result["manifest"] = manifest_name
+    else:
+        # 没有新增条目:不推进 state、不写新的 manifest-<gen>.json。
+        # 旧实现每次都写 manifest,导致 state 不引用它的孤儿 manifest 越积越多
+        # (例如远端主车道 state 停在 gen=3,却残留 manifest-0004.json)。
+        result["manifest"] = None
     result["manifest_entries"] = len(cumulative)
     return result
 
