@@ -276,8 +276,9 @@ object EnvSwitches {
     private val USERINFO_RE = Regex("([A-Za-z][A-Za-z0-9+.\\-]*://)([^/@?#\\s]+)@")
 
     /**
-     * 日志/诊断脱敏(P2-3):把文本里任何 `scheme://user[:pass]@` 的 userinfo 换成 `***`,
-     * 例如 `--fingerprint-proxy=http://u:p%40ss@host:8080` → `--fingerprint-proxy=http://***@host:8080`。
+     * 日志/诊断脱敏(P2-3):把文本里任何 `scheme://user[:pass]@` 的 userinfo 换成 `***@`,
+     * 例如 `--fingerprint-proxy=http://u:p%40ss@host:8080` 脱敏后 scheme 与 host:port 不变,
+     * userinfo 只剩 `***@`(注意别在这里把斜杠紧挨星号写出来:Kotlin 块注释可嵌套,会吞掉后面整个文件)。
      * 已落盘的旧版清单、Toast/日志文本在展示或回读前都先走这里。
      */
     fun redactSecrets(text: String): String = USERINFO_RE.replace(text) { m -> "${m.groupValues[1]}***@" }
