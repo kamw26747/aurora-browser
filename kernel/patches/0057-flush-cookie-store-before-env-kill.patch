@@ -1,0 +1,236 @@
+From dab3fb5197cccf92e41d1f828fecde25ff1b7965 Mon Sep 17 00:00:00 2001
+From: Aurora <aurora@local>
+Date: Fri, 25 Dec 2026 10:09:57 +0000
+Subject: [PATCH] fix(kernel): flush cookie store before env-switch/stop
+ process kill
+
+Chromium SQLitePersistentCookieStore batches writes and commits every 30s
+(kCommitInterval). Aurora env-switch and STOP_ENV kill the browser process
+immediately, so cookies written/deleted in the last window can be lost or
+resurrect after switching back.
+
+Add ProfileManagerUtils.flushCookiesForAllProfilesBlocking(): on the calling
+(UI) thread it calls FlushCookieStore on the default storage partition of
+every loaded profile and waits for the mojo callback in a nestable RunLoop
+with a 1200ms timeout; prefs/other storage keep the existing async flush.
+AsyncInitializationActivity calls it right before killing the process on
+env change and STOP_ENV. Logs "[Aurora] pre-kill cookie flush ..." for tests.
+---
+ .../init/AsyncInitializationActivity.java     | 27 ++++++
+ .../browser/profiles/ProfileManagerUtils.java | 13 +++
+ .../profiles/android/profile_manager_utils.cc | 92 +++++++++++++++++++
+ 3 files changed, 132 insertions(+)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 0c7b768..69c8a35 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -59,6 +59,7 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcherImpl;
+ import org.chromium.chrome.browser.multiwindow.WindowOcclusionTracker;
+ import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.profiles.ProfileManagerUtils;
+ import org.chromium.chrome.browser.profiles.ProfileProvider;
+ import org.chromium.chrome.browser.profiles.ProfileTokenProvider;
+ import org.chromium.chrome.browser.profiles.proto.ProfileTokenProtos.ProfileToken;
+@@ -654,6 +655,25 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         overridePendingTransition(0, R.anim.no_anim);
+     }
+ 
++    /**
++     * Aurora(0057): 杀进程前同步等待 cookie store 刷盘(见
++     * {@link ProfileManagerUtils#flushCookiesForAllProfilesBlocking()})。只用于即将退出进程的
++     * 换环境/停止环境路径;异常或超时都不阻止杀进程。
++     */
++    private static void flushAuroraCookiesBeforeKill(String reason) {
++        try {
++            long startMs = SystemClock.elapsedRealtime();
++            ProfileManagerUtils.flushCookiesForAllProfilesBlocking();
++            Log.i(
++                    AURORA_TAG,
++                    "pre-kill cookie flush done reason=%s elapsed_ms=%d",
++                    reason,
++                    SystemClock.elapsedRealtime() - startMs);
++        } catch (Throwable t) {
++            Log.w(AURORA_TAG, "pre-kill cookie flush failed: " + t);
++        }
++    }
++
+     /**
+      * Aurora(0040/0044): 同一进程收到不同 envId 的新 Intent 时(Chrome 单进程单 Profile),
+      * 发送广播通知 Console 自动用新环境重新冷启,结束任务并杀掉本进程;同 envId 返回 false
+@@ -665,6 +685,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // Aurora(0044): Console 停止环境(只结束当前进程/任务)。
+         if (AURORA_ACTION_STOP_ENV.equals(newIntent.getAction())) {
+             Log.i(AURORA_TAG, "stop requested, finishing and killing process");
++            // Aurora(0057): 杀进程前等 cookie SQLite store 刷盘,避免最后 30s 窗口内的
++            // cookie 写入丢失/删除复活。
++            flushAuroraCookiesBeforeKill("stop");
+             activity.finishAndRemoveTask();
+             android.os.Process.killProcess(android.os.Process.myPid());
+             return true;
+@@ -690,6 +713,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 "env changed in same process (%s -> %s), finishing and killing process",
+                 currentEnvId,
+                 newEnvId);
++        // Aurora(0057): 旧进程被杀前先等已加载 Profile 的 cookie SQLite store 刷盘(默认
++        // 30s 延迟提交窗口),否则刚写入/删除的 cookie 不落盘:新环境看不到写入,切回后
++        // 删除复活。完成后再派发重启(0055 的 BrowserRestartActivity 随即可杀旧 pid)。
++        flushAuroraCookiesBeforeKill("env-switch");
+         // Aurora(0055): 结束旧进程前,先把触发换环境的 Intent(新 envId/envSwitches/URL +
+         // selfRelaunch 标记,剥掉 commandLineArgs)交给同包独立进程的 BrowserRestartActivity
+         // 拉起;它在本 Activity 的窗口可见后从自己的进程 startActivity 冷启新进程(Android 14
+diff --git a/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java b/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java
+index e407d7e..0823f36 100644
+--- a/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java
++++ b/chrome/browser/profiles/android/java/src/org/chromium/chrome/browser/profiles/ProfileManagerUtils.java
+@@ -47,6 +47,17 @@ public class ProfileManagerUtils {
+         ResettersForTesting.register(() -> sFlushPersistentDataHookForTesting = null);
+     }
+ 
++    /**
++     * Aurora(0057): 杀进程前同步等待所有已加载 Profile 的 cookie SQLite store 刷盘完成。
++     * Chromium 的 SQLitePersistentCookieStore 每 30s 才提交一次积压写入,换环境/停止环境
++     * 杀进程会丢掉最后窗口内的 cookie(写入丢失、删除复活)。此方法在调用线程(UI)上发起
++     * FlushCookieStore 并用嵌套 RunLoop 等待回调,单 Profile 最多等 1200ms,超时继续。
++     * 仅用于即将退出进程的 Aurora 路径,不要在日常交互中调用。
++     */
++    public static void flushCookiesForAllProfilesBlocking() {
++        ProfileManagerUtilsJni.get().flushCookiesForAllProfilesBlocking();
++    }
++
+     /**
+      * Removes all session cookies (cookies with no expiration date). This should be called after
+      * device reboots. This function incorrectly clears cookies when Daylight Savings Time changes
+@@ -74,6 +85,8 @@ public class ProfileManagerUtils {
+     public interface Natives {
+         void flushPersistentDataForAllProfiles();
+ 
++        void flushCookiesForAllProfilesBlocking();
++
+         void removeSessionCookiesForAllProfiles();
+     }
+ }
+diff --git a/chrome/browser/profiles/android/profile_manager_utils.cc b/chrome/browser/profiles/android/profile_manager_utils.cc
+index e5898fd..fc1ea17 100644
+--- a/chrome/browser/profiles/android/profile_manager_utils.cc
++++ b/chrome/browser/profiles/android/profile_manager_utils.cc
+@@ -3,9 +3,15 @@
+ // found in the LICENSE file.
+ 
+ #include <algorithm>
++#include <memory>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/run_loop.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+@@ -22,6 +28,57 @@
+ 
+ namespace {
+ 
++// Aurora(0057): SQLitePersistentCookieStore 默认每 30s(kCommitInterval)才把
++// 内存里积压的 cookie 写入 SQLite;进程被杀时这些写入随进程丢失。换环境/停止
++// 环境杀进程前会同步等待这里把 cookie store 刷盘(单 Profile 最多等这么久,超时
++// 只记日志不阻塞杀进程)。
++constexpr base::TimeDelta kAuroraCookieFlushTimeout = base::Milliseconds(1200);
++
++// Aurora(0057): 一次 FlushCookieStore 等待状态。回调可能在超时返回之后才到
++// (只发生在同一 UI 线程的下一个 task),用 shared_ptr 保证生命周期,并在等待
++// 结束后清空 run_loop 指针,迟到的回调只会置 completed 不再 Quit。
++struct AuroraCookieFlushWait {
++  base::RunLoop* run_loop = nullptr;
++  bool completed = false;
++};
++
++bool FlushProfileCookiesBlocking(Profile* profile, base::TimeDelta timeout) {
++  if (!profile || profile->ShutdownStarted() || timeout <= base::TimeDelta()) {
++    return false;
++  }
++  content::StoragePartition* partition = profile->GetDefaultStoragePartition();
++  if (!partition) return false;
++  network::mojom::CookieManager* cookie_manager =
++      partition->GetCookieManagerForBrowserProcess();
++  if (!cookie_manager) return false;
++
++  // prefs 和其他存储仍按原异步路径发起提交(与 CommitPendingWritesForProfile
++  // 对齐),只有 cookie store 需要等落盘完成。
++  profile->GetPrefs()->CommitPendingWrite();
++  profile->ForEachLoadedStoragePartition(&content::StoragePartition::Flush);
++
++  auto wait = std::make_shared<AuroraCookieFlushWait>();
++  base::RunLoop run_loop(base::RunLoop::Type::kNestableTasksAllowed);
++  wait->run_loop = &run_loop;
++  base::OneShotTimer timer;
++  timer.Start(FROM_HERE, timeout,
++              base::BindOnce(
++                  [](std::shared_ptr<AuroraCookieFlushWait> w) {
++                    if (w->run_loop) w->run_loop->Quit();
++                  },
++                  wait));
++  cookie_manager->FlushCookieStore(base::BindOnce(
++      [](std::shared_ptr<AuroraCookieFlushWait> w) {
++        w->completed = true;
++        if (w->run_loop) w->run_loop->Quit();
++      },
++      wait));
++  run_loop.Run();
++  wait->run_loop = nullptr;
++  timer.Stop();
++  return wait->completed;
++}
++
+ void CommitPendingWritesForProfile(Profile* profile) {
+   // These calls are asynchronous. They may not finish (and may not even
+   // start!) before the Android OS kills our process. But we can't wait for them
+@@ -61,6 +118,41 @@ static void JNI_ProfileManagerUtils_FlushPersistentDataForAllProfiles(
+   }
+ }
+ 
++// Aurora(0057): 杀进程前同步把已加载 Profile 的 SQLite cookie store 刷盘,等
++// FlushCookieStore 的 mojo 回调(超时则继续)。只用于 Aurora 换环境/停止环境
++// 杀进程路径;调用方在 UI 线程且随即将退出,嵌套 RunLoop 不会阻塞正常交互。
++static void JNI_ProfileManagerUtils_FlushCookiesForAllProfilesBlocking(
++    JNIEnv* env) {
++  if (!g_browser_process || !g_browser_process->profile_manager()) {
++    LOG(INFO) << "[Aurora] pre-kill cookie flush profiles=0 completed=0 "
++                 "timed_out=0 elapsed_ms=0 (no profile manager)";
++    return;
++  }
++  const std::vector<Profile*> profiles =
++      g_browser_process->profile_manager()->GetLoadedProfiles();
++  const base::TimeTicks start = base::TimeTicks::Now();
++  const base::TimeTicks deadline = start + kAuroraCookieFlushTimeout;
++  int completed = 0;
++  int timed_out = 0;
++  for (Profile* profile : profiles) {
++    if (!profile || profile->ShutdownStarted()) continue;
++    const base::TimeDelta remaining = deadline - base::TimeTicks::Now();
++    if (remaining <= base::TimeDelta()) {
++      ++timed_out;
++      continue;
++    }
++    if (FlushProfileCookiesBlocking(profile, remaining)) {
++      ++completed;
++    } else {
++      ++timed_out;
++    }
++  }
++  const base::TimeDelta elapsed = base::TimeTicks::Now() - start;
++  LOG(INFO) << "[Aurora] pre-kill cookie flush profiles=" << profiles.size()
++            << " completed=" << completed << " timed_out=" << timed_out
++            << " elapsed_ms=" << elapsed.InMilliseconds();
++}
++
+ static void JNI_ProfileManagerUtils_RemoveSessionCookiesForAllProfiles(
+     JNIEnv* env) {
+   std::ranges::for_each(
+-- 
+2.39.5
+

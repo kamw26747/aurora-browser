@@ -214,6 +214,19 @@ jobs:
               webdriver: navigator.webdriver,
               uaDataPresent: !!navigator.userAgentData
             };
+            // Aurora(0057): cookie 30s commit-window probe. ?setsetcookie=1 写一个持久 cookie,
+            // 切环境后在新进程读取;documentCookieBeforeReport 供断言判断是否落盘/串味。
+            const cookieName = q.get('cookiename') || 'aurora_cookie_probe';
+            const cookieValue = q.get('cookievalue') || '';
+            out.cookieName = cookieName;
+            if (q.get('setsetcookie') === '1') {
+              try {
+                document.cookie = cookieName + '=' + encodeURIComponent(cookieValue) + '; Max-Age=86400; Path=/; SameSite=Lax';
+                await new Promise(r => setTimeout(r, 800));
+                out.cookieSet = true;
+              } catch(e) { out.cookieSet = false; out.cookieSetError = String(e); }
+            }
+            try { out.documentCookieBeforeReport = document.cookie; } catch(e) { out.documentCookieBeforeReport = null; }
             try {
               out.uaDataLow = navigator.userAgentData ? {
                 brands: Array.from(navigator.userAgentData.brands || []).map(b=>({brand:b.brand,version:b.version})),
@@ -900,6 +913,52 @@ jobs:
           echo "--- proxy probe kernel switches file ---"
           cat "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null | head -30 || true
 
+          mark "0057 cookie 30s commit-window probe (write A -> direct switch B -> direct switch A)"
+          COOKIE_NAME="aurora_cookie_probe"
+          COOKIE_VALUE="p2ck0057_${GITHUB_RUN_ID:-local}_$(date -u +%s)"
+          mkdir -p "$OUT/cookie-db-a" "$OUT/cookie-db-b"
+          : > "$OUT/cookie-probe.txt"
+          {
+            echo "cookie_name=$COOKIE_NAME"
+            echo "cookie_value=$COOKIE_VALUE"
+          } >> "$OUT/cookie-probe.txt"
+          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
+          sleep 2
+          adb logcat -c >/dev/null 2>&1 || true
+          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=cookie-write-a&setsetcookie=1&cookiename=$COOKIE_NAME&cookievalue=$COOKIE_VALUE" "$OUT/launch-cookie-write-a.txt"
+          wait_report "cookie-write-a" 90 || true
+          echo "cookie_write_report_received_at=$(date +%s)" >> "$OUT/cookie-probe.txt"
+          # 不等 30s 提交窗口:立即直发 Intent 切到 env B,验证 A 进程被杀前完成 cookie 刷盘。
+          adb logcat -c >/dev/null 2>&1 || true
+          echo "switch_b_started_at=$(date +%s)" >> "$OUT/cookie-probe.txt"
+          launch_env "$ENV_B" "$OUT/switches-windows.txt" "$PROBE_BASE?tag=cookie-switch-b" "$OUT/launch-cookie-switch-b.txt"
+          wait_report "cookie-switch-b" 90 || { dismiss_popups; sleep 1; }
+          echo "switch_b_report_received_at=$(date +%s)" >> "$OUT/cookie-probe.txt"
+          sleep 2
+          lc 11-cookie-switch-b
+          chrome_state 11-cookie-switch-b
+          cookie_db_dump() { # cookie_db_dump ENV OUTDIR
+            local env="$1" od="$2" p f
+            adb shell "su 0 find /data/data/$CHROME_PKG/files/AuroraEnvs/$env -name 'Cookies*' 2>/dev/null" 2>/dev/null | tr -d '\r' | sort > "$od-paths.txt" || true
+            : > "$od-files.txt"
+            while IFS= read -r p; do
+              [ -n "$p" ] || continue
+              f="$od/$(basename "$p")"
+              adb exec-out su 0 cat "$p" > "$f" 2>/dev/null || true
+              echo "$(basename "$p") bytes=$(wc -c < "$f") device_path=$p" >> "$od-files.txt"
+            done < "$od-paths.txt"
+            echo "--- cookie files env=$env"; cat "$od-files.txt" || true
+          }
+          cookie_db_dump "$ENV_A" "$OUT/cookie-db-a"
+          adb logcat -c >/dev/null 2>&1 || true
+          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=cookie-read-a" "$OUT/launch-cookie-read-a.txt"
+          wait_report "cookie-read-a" 90 || { dismiss_popups; sleep 1; }
+          sleep 2
+          lc 12-cookie-read-a
+          chrome_state 12-cookie-read-a
+          cookie_db_dump "$ENV_B" "$OUT/cookie-db-b"
+          echo "--- cookie probe timestamps"; cat "$OUT/cookie-probe.txt"
+
           mark "P2 hardening assertions"
           # ---- 0055 direct switch ----
           ds_before=$(sed -n 's/^chrome_pid_before=\[\([^]]*\)\].*/\1/p' "$OUT/launch-switch-android-intent.txt" 2>/dev/null | head -1 | tr -d '\r')
@@ -1038,6 +1097,42 @@ jobs:
             assert_ok "0056 untrusted probe has no commandLineArgs accepted log"
           fi
 
+          # ---- 0057 cookie flush before env-switch kill (30s commit window) ----
+          cookie_written_at=$(sed -n 's/^cookie_write_report_received_at=//p' "$OUT/cookie-probe.txt" 2>/dev/null | head -1 | tr -d '\r')
+          cookie_switch_at=$(sed -n 's/^switch_b_started_at=//p' "$OUT/cookie-probe.txt" 2>/dev/null | head -1 | tr -d '\r')
+          if [ -n "$cookie_written_at" ] && [ -n "$cookie_switch_at" ] && [ $((cookie_switch_at - cookie_written_at)) -ge 0 ] && [ $((cookie_switch_at - cookie_written_at)) -lt 30 ]; then
+            assert_ok "0057 cookie write -> env switch happened within 30s window: gap=$((cookie_switch_at - cookie_written_at))s"
+          else
+            assert_fail "0057 cookie write -> env switch gap invalid: written=[$cookie_written_at] switched=[$cookie_switch_at]"
+          fi
+          if grep -qE '\[Aurora\] pre-kill cookie flush profiles=[0-9]+ completed=1 timed_out=0 elapsed_ms=[0-9]+' "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
+            assert_ok "0057 env A->B switch logged blocking cookie flush: $(grep -m1 '\[Aurora\] pre-kill cookie flush' "$OUT/logcat-11-cookie-switch-b.txt" | sed 's/^.*\[Aurora\]/[Aurora]/')"
+          else
+            assert_fail "0057 env A->B switch missing 'completed=1 timed_out=0' cookie flush log"
+          fi
+          if grep -qE '\[Aurora\] pre-kill cookie flush profiles=[0-9]+ completed=1 timed_out=0 elapsed_ms=[0-9]+' "$OUT/logcat-12-cookie-read-a.txt" 2>/dev/null; then
+            assert_ok "0057 env B->A switch logged blocking cookie flush: $(grep -m1 '\[Aurora\] pre-kill cookie flush' "$OUT/logcat-12-cookie-read-a.txt" | sed 's/^.*\[Aurora\]/[Aurora]/')"
+          else
+            assert_fail "0057 env B->A switch missing 'completed=1 timed_out=0' cookie flush log"
+          fi
+          if grep -qE 'pre-kill cookie flush done reason=env-switch elapsed_ms=[0-9]+' "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
+            assert_ok "0057 Java side completed pre-kill cookie flush before kill"
+          else
+            assert_fail "0057 missing Java 'pre-kill cookie flush done reason=env-switch'"
+          fi
+          cookie_b_pid=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-11-cookie-switch-b.txt" 2>/dev/null | head -1 | tr -d '\r')
+          if [ -n "$cookie_b_pid" ] && grep -qE "[[:space:]]${cookie_b_pid}[[:space:]]+${cookie_b_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_B} switches=20 " "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
+            assert_ok "0057 A->B direct switch auto relaunched env B pid=$cookie_b_pid switches=20"
+          else
+            assert_fail "0057 A->B direct switch new process pid=[$cookie_b_pid] missing 'env=${ENV_B} switches=20'"
+          fi
+          cookie_a2_pid=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-12-cookie-read-a.txt" 2>/dev/null | head -1 | tr -d '\r')
+          if [ -n "$cookie_a2_pid" ] && grep -qE "[[:space:]]${cookie_a2_pid}[[:space:]]+${cookie_a2_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=21 " "$OUT/logcat-12-cookie-read-a.txt" 2>/dev/null; then
+            assert_ok "0057 B->A direct switch auto relaunched env A pid=$cookie_a2_pid switches=21"
+          else
+            assert_fail "0057 B->A direct switch new process pid=[$cookie_a2_pid] missing 'env=${ENV_A} switches=21'"
+          fi
+
           # ---- logcat crash gate ----
           crash_hits=$(grep -lE 'FATAL EXCEPTION|Fatal signal [0-9]+ \(SIGSEGV\)|SIGSEGV' "$OUT"/logcat-*.txt 2>/dev/null | wc -l | tr -d ' ')
           if [ "$crash_hits" = "0" ]; then
@@ -1050,7 +1145,7 @@ jobs:
           while IFS=$'\t' read -r st name detail; do
             if [ "$st" = "PASS" ]; then assert_ok "$name :: $detail"; else assert_fail "$name :: $detail"; fi
           done < <(python3 - "$OUT" "$ENV_A" "$ENV_B" "$PROXY_ENV" <<'PY_AURORA_ASSERT'
-          import json, os, sys
+          import json, os, sqlite3, sys
           out, env_a, env_b = sys.argv[1:4]
           def emit(ok, name, detail=""):
               d = str(detail).replace("\t", " ").replace("\n", " ")[:240]
@@ -1102,6 +1197,70 @@ jobs:
               ua = d.get("userAgent") or ""
               emit("EvilAuroraTest" not in ua, "untrusted-cmdline UA has no EvilAuroraTest", ua)
               emit("Android 10" in ua and "Mobile" in ua, "untrusted-cmdline still loads env A persona", ua)
+          # ---- 0057 cookie 30s commit window ----
+          cp = {}
+          try:
+              for line in open(os.path.join(out, "cookie-probe.txt"), encoding="utf-8"):
+                  if "=" in line:
+                      k, v = line.strip().split("=", 1)
+                      cp[k] = v
+          except Exception:
+              pass
+          cname = cp.get("cookie_name", "aurora_cookie_probe")
+          cval = cp.get("cookie_value", "")
+          token = cname + "=" + cval
+          dw = load("cookie-write-a")
+          if dw:
+              dc = dw.get("documentCookieBeforeReport") or ""
+              emit(token in dc, "0057 cookie-write-a set cookie visible in document.cookie", dc[:160])
+          else:
+              emit(False, "0057 cookie-write-a report present", "missing")
+          dcb = load("cookie-switch-b")
+          if dcb:
+              dc = dcb.get("documentCookieBeforeReport") or ""
+              emit(cname not in dc, "0057 env B cannot read env A probe cookie", dc[:160])
+              ua = dcb.get("userAgent") or ""
+              emit("Windows NT 10.0; Win64; x64" in ua and "Android" not in ua, "0057 cookie-switch-b loads env B Windows persona", ua)
+          else:
+              emit(False, "0057 cookie-switch-b report present", "missing")
+          dr = load("cookie-read-a")
+          if dr:
+              dc = dr.get("documentCookieBeforeReport") or ""
+              emit(token in dc, "0057 env A probe cookie survived A->B->A within 30s window (read from disk)", dc[:160])
+              ua = dr.get("userAgent") or ""
+              emit("Android 10" in ua and "Mobile" in ua, "0057 cookie-read-a loads env A Android persona", ua)
+          else:
+              emit(False, "0057 cookie-read-a report present", "missing")
+          def cookie_rows(letter):
+              d = os.path.join(out, "cookie-db-" + letter)
+              rows = []
+              opened = []
+              if not os.path.isdir(d):
+                  return opened, rows
+              for fn in sorted(os.listdir(d)):
+                  if fn != "Cookies":
+                      continue
+                  pth = os.path.join(d, fn)
+                  opened.append(fn)
+                  try:
+                      con = sqlite3.connect(pth)
+                      try:
+                          rows += con.execute(
+                              "SELECT host_key, name, value, length(encrypted_value), is_persistent, has_expires "
+                              "FROM cookies WHERE name=?", (cname,)).fetchall()
+                      finally:
+                          con.close()
+                  except Exception as e:
+                      rows.append(("ERROR", str(e)))
+              return opened, rows
+          opened_a, rows_a = cookie_rows("a")
+          ok_a = any(isinstance(r, tuple) and len(r) == 6 and r[0] == "127.0.0.1" and r[1] == cname
+                     and (r[2] == cval or (isinstance(r[3], int) and r[3] > 0))
+                     and r[4] == 1 and r[5] == 1 for r in rows_a)
+          emit(ok_a, "0057 env A on-disk Cookies DB has persistent probe row after kill", "dbs=%s rows=%s" % (opened_a, rows_a))
+          opened_b, rows_b = cookie_rows("b")
+          ok_b = not any(isinstance(r, tuple) and len(r) == 6 and r[1] == cname for r in rows_b)
+          emit(ok_b, "0057 env B on-disk Cookies DB has no env A probe row", "dbs=%s rows=%s" % (opened_b, rows_b))
           PY_AURORA_ASSERT
           )
 
