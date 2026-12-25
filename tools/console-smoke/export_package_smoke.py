@@ -263,6 +263,50 @@ def tap(target, timeout=25, exact=True):
     return False
 
 
+def at_settings(xml):
+    return (find_node(xml, "设置", True) is not None and
+            find_node(xml, "内核", True) is not None)
+
+
+def open_settings():
+    """回到环境列表,经顶栏「更多」→「设置」进入设置页;已在设置页时直接成功。"""
+    xml = dismiss_dialogs(dump_ui())
+    if at_settings(xml):
+        return True
+    if find_node(xml, "更多", True) is None:
+        # 可能停在环境详情等二级页:先回退到列表
+        for _ in range(3):
+            shell("input keyevent KEYCODE_BACK")
+            time.sleep(0.9)
+            xml = dismiss_dialogs(dump_ui())
+            if find_node(xml, "更多", True) is not None or at_settings(xml):
+                break
+            if find_node(xml, "取消", True) is not None or find_node(xml, "关闭", True) is not None:
+                # 弹出的编辑/确认页:点取消回到列表
+                tap("取消", timeout=4, exact=True)
+                xml = dismiss_dialogs(dump_ui())
+                if find_node(xml, "更多", True) is not None:
+                    break
+        if at_settings(xml):
+            return True
+    if not tap("更多", timeout=15, exact=True):
+        snap("failure-open-settings-more.png")
+        return False
+    time.sleep(0.5)
+    if not tap("设置", timeout=15, exact=True):
+        snap("failure-open-settings-menu.png")
+        return False
+    end = time.time() + 15
+    while time.time() < end:
+        xml = dismiss_dialogs(dump_ui())
+        if at_settings(xml):
+            log("at Settings screen")
+            return True
+        time.sleep(0.7)
+    snap("failure-open-settings-end.png")
+    return False
+
+
 def scroll_tap(target, max_swipes=12, exact=True, save_prefix=None):
     """滚动直到目标在安全可点区域(避开顶栏与底部导航条),再点。返回 (ok, node)。"""
     for i in range(max_swipes + 1):
