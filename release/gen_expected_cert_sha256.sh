@@ -31,7 +31,7 @@ case "$lower" in
       echo "error: apksigner not found for APK fingerprint extraction" >&2
       exit 1
     fi
-    out="$("$APKSIGNER" verify --verbose --print-certs "$SRC" 2>&1)" || {
+    out="$("$APKSIGNER" verify --min-sdk-version 24 --verbose --print-certs "$SRC" 2>&1)" || {
       printf '%s\n' "$out" >&2
       echo "error: apksigner verify failed for $SRC" >&2
       exit 1

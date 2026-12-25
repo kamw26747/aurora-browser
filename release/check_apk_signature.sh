@@ -5,7 +5,9 @@
 #   release/check_apk_signature.sh <apk> <expected-cert-sha256.txt> [apksigner path]
 #
 # 校验：
-#   - apksigner verify --verbose --print-certs 退出码为 0；
+#   - apksigner verify --min-sdk-version 24 --verbose --print-certs 退出码为 0；
+#     （APK manifest 的 minSdkVersion=29，默认验签只验 v3 并把 v2 报为 false；
+#     强制 min-sdk 24 才会同时验证 v2/v3 两个签名块）
 #   - v2 与 v3 签名方案均验证通过（true）；
 #   - 只有单个签名者（Signer #1），其证书 SHA-256 与登记文件一致；
 #   - 若环境变量 POLYDACT_CERT_SHA256 非空，还必须与其一致（防篡改）。
@@ -46,7 +48,7 @@ if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
 fi
 
 VERIFY_OUT=""
-if ! VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK" 2>&1)"; then
+if ! VERIFY_OUT="$("$APKSIGNER" verify --min-sdk-version 24 --verbose --print-certs "$APK" 2>&1)"; then
   echo "::error::apksigner verify failed for $APK" >&2
   printf '%s\n' "$VERIFY_OUT" >&2
   exit 1
