@@ -1,0 +1,159 @@
+From cb5141d8eb7e8b722f9dadcca74251ada91520bf Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:07:33 +0800
+Subject: [PATCH] 0058: aurora deviceMemory fixed tier (R7, 0007b)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Aurora(0058): navigator.deviceMemory 固定档(0007b),补齐 0007 只按种子池
+选档的缺口,让 Console 能把环境的 memoryGb 夹取后通过环境清单写死成显式档位。
+
+改动:
+- 新增 --fingerprint-device-memory=<0.25|0.5|1|2|4|8>(0001 开关表);
+  0003 环境清单白名单与 0002 renderer 透传列表放行。
+- navigator_device_memory.cc: 显式合法档优先于 0007 种子池;未设/非法值
+  回退 0007 种子选池(无种子则原生 ApproximatedDeviceMemory);
+  --disable-spoofing 含 "hardware" 时整个硬件面不伪装,回原生值。
+- 档位按 R7 拍板值 {0.25,0.5,1,2,4,8};Console 侧 memoryGb→档夹取
+  (6→4、0/缺→0.25、>8→8、向下取 + WARNING 回写)与 JVM/test-android 断言
+  由 Console/测试任务跟进,本补丁只消费已夹取结果并在非法时安全回退。
+---
+ components/ungoogled/ungoogled_switches.cc    |  3 ++
+ components/ungoogled/ungoogled_switches.h     |  5 ++
+ .../renderer_host/aurora_env_switches.cc      |  2 +
+ .../renderer_host/render_process_host_impl.cc |  1 +
+ .../core/frame/navigator_device_memory.cc     | 50 +++++++++++++++++++
+ 5 files changed, 61 insertions(+)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 2e6383a..d35ed06 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -141,6 +141,9 @@ const char kFingerprintDeviceScaleFactor[] = "fingerprint-device-scale-factor";
+ // Specify the number of CPU cores
+ const char kFingerprintHardwareConcurrency[] = "fingerprint-hardware-concurrency";
+ 
++// Aurora(0058): navigator.deviceMemory 固定档(0007b,R7 合法档位)。
++const char kFingerprintDeviceMemory[] = "fingerprint-device-memory";
++
+ // Specify the operating system type
+ const char kFingerprintPlatform[] = "fingerprint-platform";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 88b26b8..664f898 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -108,6 +108,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceScaleFactor[];
+ // Specify the number of CPU cores
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintHardwareConcurrency[];
+ 
++// Aurora(0058): navigator.deviceMemory 固定档(0007b)。取值仅接受
++// "0.25" | "0.5" | "1" | "2" | "4" | "8";非法值回退 0007 的种子选档。
++// 0002 透传 renderer、0003 环境清单白名单放行。
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceMemory[];
++
+ // Specify the operating system type
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintPlatform[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 04dc972..15abaf1 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -35,6 +35,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintFormFactors,
+     switches::kFingerprintDeviceScaleFactor,
+     switches::kFingerprintHardwareConcurrency,
++    // Aurora(0058): 固定 deviceMemory 档位(0007b),渲染进程消费。
++    switches::kFingerprintDeviceMemory,
+     // Aurora(0027): UI language / locale(渲染进程 + 本环境网络上下文)。
+     switches::kFingerprintLanguage,
+     // Aurora(0028): 补齐 0022 遗漏 —— 传感器开关也属于环境开关白名单。
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 85abf07..cfc0538 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4086,6 +4086,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
++      switches::kFingerprintDeviceMemory,
+       switches::kFingerprintLanguage,
+       switches::kFingerprintLocation,
+       switches::kFingerprintPlatform,
+diff --git a/third_party/blink/renderer/core/frame/navigator_device_memory.cc b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+index d434b03..59a906a 100644
+--- a/third_party/blink/renderer/core/frame/navigator_device_memory.cc
++++ b/third_party/blink/renderer/core/frame/navigator_device_memory.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "third_party/blink/renderer/core/frame/navigator_device_memory.h"
+ 
++#include <string>
++
+ #include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
+ #include "build/build_config.h"
+ #include "components/ungoogled/fingerprint_seed.h"
+ #include "components/ungoogled/ungoogled_switches.h"
+@@ -15,10 +18,57 @@
+ 
+ namespace blink {
+ 
++namespace {
++
++// Aurora(0058): R7 的合法档位(与 Console memoryGb→档夹取规则同源)。
++constexpr float kDeviceMemoryTiers[] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f};
++
++// 只接受合法档位本身(0.25/0.5/1/2/4/8);越界、非数字或未知值返回 false,
++// 由下面 0007 的种子池/原生值回退。
++bool ParseDeviceMemoryTier(const std::string& value, float* tier) {
++  double parsed = 0.0;
++  if (!base::StringToDouble(value, &parsed)) {
++    return false;
++  }
++  for (float legal : kDeviceMemoryTiers) {
++    if (parsed == static_cast<double>(legal)) {
++      *tier = legal;
++      return true;
++    }
++  }
++  return false;
++}
++
++// 与 0011/0016/0017 等 --disable-spoofing=<面> 约定一致:含 "hardware" 时
++// 整个硬件面(deviceMemory)不伪装,回原生值。
++bool IsHardwareSpoofingDisabled(const base::CommandLine& command_line) {
++  return command_line.HasSwitch(::switches::kDisableSpoofing) &&
++         command_line.GetSwitchValueASCII(::switches::kDisableSpoofing)
++                 .find("hardware") != std::string::npos;
++}
++
++}  // namespace
++
+ float NavigatorDeviceMemory::deviceMemory() const {
+   const base::CommandLine* command_line =
+       base::CommandLine::ForCurrentProcess();
+ 
++  // Aurora(0058): 显式固定档优先于 0007 的种子池(0007b):
++  // --fingerprint-device-memory=<0.25|0.5|1|2|4|8>,Console 按环境清单写;
++  // 未设或非法值回退种子池/原生;--disable-spoofing 含 "hardware" 时不启用。
++  if (IsHardwareSpoofingDisabled(*command_line)) {
++    return ApproximatedDeviceMemory::GetApproximatedDeviceMemory();
++  }
++  if (command_line->HasSwitch(::switches::kFingerprintDeviceMemory)) {
++    float tier = 0.0f;
++    if (ParseDeviceMemoryTier(
++            command_line->GetSwitchValueASCII(
++                ::switches::kFingerprintDeviceMemory),
++            &tier)) {
++      return tier;
++    }
++  }
++
+   // Aurora(0007): 上游 005/021 用 --fingerprint 的十进制值取模,从固定档位里
+   // 选一档(把大内存机器压到档位上,避免真值泄露)。我们的种子是十六进制派生串,
+   // 改成 SeedSelect("hw:device-memory", N)。
+-- 
+2.39.5
+
