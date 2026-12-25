@@ -6,10 +6,14 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="profiles" />
+        <exclude domain="file" path="AuroraEnvs" />
+        <exclude domain="file" path="vault" />
         <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="profiles" />
+        <exclude domain="file" path="AuroraEnvs" />
+        <exclude domain="file" path="vault" />
         <exclude domain="sharedpref" path="." />
     </device-transfer>
 </data-extraction-rules>

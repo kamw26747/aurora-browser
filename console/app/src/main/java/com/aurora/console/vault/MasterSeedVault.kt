@@ -39,13 +39,35 @@ class MasterSeedVault(context: Context) {
     /** 取主种子;首次调用生成并落盘,历史密文解不开时重新生成。 */
     @Synchronized
     fun getOrCreateMasterSeed(): ByteArray {
-        if (file.isFile) {
-            runCatching { decrypt(file.readBytes()) }
-                .getOrNull()
-                ?.takeIf { it.size == SEED_BYTES }
-                ?.let { return it }
-        }
+        getMasterSeedOrNull()?.let { return it }
         val seed = ByteArray(SEED_BYTES).also { SecureRandom().nextBytes(it) }
+        writeSeed(seed)
+        return seed
+    }
+
+    /**
+     * 读主种子但**不**在缺失/解不开时生成;没有可用密文返回 null。
+     * 供导出/导入区分"本机还没有主种子"与"已有主种子",避免读操作产生新种子。
+     */
+    @Synchronized
+    fun getMasterSeedOrNull(): ByteArray? {
+        if (!file.isFile) return null
+        return runCatching { decrypt(file.readBytes()) }
+            .getOrNull()
+            ?.takeIf { it.size == SEED_BYTES }
+    }
+
+    /**
+     * 用本机 Keystore 密钥重新包裹并落盘导入包带来的主种子(导入加密包专用)。
+     * 只接受 32 字节;原子写(tmp + rename),并打印失败时不回显种子内容。
+     */
+    @Synchronized
+    fun putMasterSeed(seed: ByteArray) {
+        require(seed.size == SEED_BYTES) { "主种子必须为 $SEED_BYTES 字节" }
+        writeSeed(seed)
+    }
+
+    private fun writeSeed(seed: ByteArray) {
         val tmp = File(dir, "master_seed.bin.tmp")
         tmp.writeBytes(encrypt(seed))
         restrictToOwner(tmp)
@@ -53,7 +75,6 @@ class MasterSeedVault(context: Context) {
             file.delete()
             if (!tmp.renameTo(file)) throw IllegalStateException("无法写入 Vault: ${file.absolutePath}")
         }
-        return seed
     }
 
     private fun encrypt(seed: ByteArray): ByteArray {

@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.aurora.console.control.ControlClient
 import com.aurora.console.data.ProfileStore
+import com.aurora.console.export.ExportManager
 import com.aurora.console.validate.ConsistencyValidator
 import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.vault.ProxyCredentials
@@ -44,6 +45,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
     var selfTestEnabled by remember { mutableStateOf(control.selfTestEnabled()) }
     val stack = remember { mutableStateListOf<Screen>(Screen.List) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val exportManager = remember(context) { ExportManager(context) }
 
     fun reload() {
         profiles = store.list()
@@ -258,6 +260,12 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
                     selfTestEnabled = it
                     control.setSelfTestEnabled(it)
                 },
+                profiles = profiles,
+                onExport = { ids, password -> exportManager.exportPackage(ids, password) },
+                onImport = { bytes, password, policy ->
+                    exportManager.importPackage(bytes, password, policy)
+                },
+                onImported = { reload() },
                 onBack = { pop() },
             )
         }

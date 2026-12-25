@@ -25,6 +25,11 @@ on:
         required: true
         default: "env_01JQZPRBWNDWS000000000000B"
         type: string
+      export_smoke_only:
+        description: "Only run the Console export/import encrypted package v1 smoke job (skip the probe emulator-smoke job)"
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
@@ -42,6 +47,7 @@ concurrency:
 jobs:
   emulator-smoke:
     name: API 34 x86_64 emulator smoke + fingerprint probe
+    if: ${{ !inputs.export_smoke_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -1228,6 +1234,194 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-emulator-smoke-run${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: /tmp/aurora-out
+          if-no-files-found: warn
+          retention-days: 14
+
+  export-package-smoke:
+    name: Console export/import package v1 smoke (API 34)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.export_smoke_only == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ENV_A: ${{ inputs.env_a || 'env_01JQZPRBANDRD000000000000A' }}
+      ENV_B: ${{ inputs.env_b || 'env_01JQZPRBWNDWS000000000000B' }}
+      SMOKE_KS_PASS: "aurora-smoke-release-only"
+    steps:
+      - name: Checkout repository (read-only test inputs)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs and smoke script
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/aurora-out /tmp/aurora-apk
+          echo "env_a=$ENV_A env_b=$ENV_B"
+          [[ "$ENV_A" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_a"; exit 1; }
+          [[ "$ENV_B" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_b"; exit 1; }
+          test "$ENV_A" != "$ENV_B" || { echo "env_a and env_b must differ"; exit 1; }
+          python3 -m py_compile tools/console-smoke/export_package_smoke.py
+          {
+            echo "workflow_file=.github/workflows/test-android.yml"
+            echo "workflow_sha=${GITHUB_SHA:-unknown}"
+            echo "run_id=${GITHUB_RUN_ID:-unknown}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT:-unknown}"
+            echo "event=${GITHUB_EVENT_NAME:-unknown}"
+            echo "ref=${GITHUB_REF:-unknown}"
+            echo "mode=export-package-smoke"
+            echo "env_a=$ENV_A"
+            echo "env_b=$ENV_B"
+            echo "emulator=API34 google_apis x86_64 pixel_5"
+          } | tee /tmp/aurora-out/run-meta.txt
+
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          if [ ! -c /dev/kvm ]; then
+            echo "/dev/kvm is missing; nested virtualization is unavailable on this runner"
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Set up JDK 17 for Console build
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build Console debug + release from branch source and run unit tests
+        timeout-minutes: 22
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SDKMGR="$(command -v sdkmanager || true)"
+          [ -n "$SDKMGR" ] || SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMGR" ] || { echo "sdkmanager not found"; exit 1; }
+          (yes || true) | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" > /tmp/aurora-out/sdkmanager.log 2>&1 || {
+            echo "sdkmanager failed"; tail -60 /tmp/aurora-out/sdkmanager.log; exit 1; }
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$BT/aapt2" || { echo "aapt2 missing under $BT"; ls "$ANDROID_HOME/build-tools" || true; exit 1; }
+          cd console
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest \
+            > /tmp/aurora-out/console-build.log 2>&1 || {
+            echo "Console gradle build/test failed"; tail -160 /tmp/aurora-out/console-build.log; exit 1; }
+          ls -l app/build/outputs/apk/debug app/build/outputs/apk/release
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/aurora-apk/aurora-console-debug-smoke.apk
+          RELEASE_UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | sort | head -1)"
+          cp "$RELEASE_UNSIGNED" /tmp/aurora-apk/aurora-console-release-unsigned.apk
+          # 一次性 keystore 只为在模拟器上安装 release 烟雾包(不是发布签名,固定一次性口令不涉密)
+          keytool -genkeypair -keystore /tmp/aurora-apk/smoke-release.keystore \
+            -storepass "$SMOKE_KS_PASS" -keypass "$SMOKE_KS_PASS" -alias smoke \
+            -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Aurora Smoke,O=Smoke,C=US" \
+            > /tmp/aurora-out/keytool.log 2>&1
+          "$BT/apksigner" sign --ks /tmp/aurora-apk/smoke-release.keystore \
+            --ks-pass "pass:$SMOKE_KS_PASS" --key-pass "pass:$SMOKE_KS_PASS" --ks-key-alias smoke \
+            --out /tmp/aurora-apk/aurora-console-release-smoke.apk \
+            /tmp/aurora-apk/aurora-console-release-unsigned.apk
+          "$BT/apksigner" verify --verbose /tmp/aurora-apk/aurora-console-release-smoke.apk \
+            > /tmp/aurora-out/apksigner-verify-release.txt 2>&1
+          tail -5 /tmp/aurora-out/apksigner-verify-release.txt
+          python3 - <<'PYT' | tee /tmp/aurora-out/unit-tests.txt
+          import glob, xml.etree.ElementTree as ET
+          total = fail = err = skip = 0
+          suites = []
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(path).getroot()
+              t = int(root.attrib.get("tests", 0))
+              f = int(root.attrib.get("failures", 0))
+              e = int(root.attrib.get("errors", 0))
+              s = int(root.attrib.get("skipped", 0))
+              total += t; fail += f; err += e; skip += s
+              suites.append((root.attrib.get("name", "?"), t, f, e))
+          for name, t, f, e in suites:
+              print(f"suite {name}: tests={t} failures={f} errors={e}")
+          print(f"TOTAL tests={total} failures={fail} errors={err} skipped={skip}")
+          need = {"com.aurora.console.export.ExportPackageTest",
+                  "com.aurora.console.export.ExportPayloadTest",
+                  "com.aurora.console.export.ImportRulesTest"}
+          missing = sorted(need - {n for n, _, _, _ in suites})
+          if missing or fail or err or total == 0:
+              print("UNIT TEST GATE FAILED missing=", missing)
+              raise SystemExit(1)
+          print("unit test gate ok: export package v1 suites present, 0 failures")
+          PYT
+          sha256sum /tmp/aurora-apk/aurora-console-debug-smoke.apk /tmp/aurora-apk/aurora-console-release-smoke.apk \
+            | tee /tmp/aurora-out/smoke-apks-sha256.txt
+          ls -lh /tmp/aurora-apk/*.apk
+
+      - name: Run Console export/import smoke on API 34 emulator
+        id: emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 20
+        env:
+          OUT: /tmp/aurora-out
+          APK_DIR: /tmp/aurora-apk
+          DEBUG_APK: /tmp/aurora-apk/aurora-console-debug-smoke.apk
+          RELEASE_APK: /tmp/aurora-apk/aurora-console-release-smoke.apk
+          CONSOLE_PKG: com.aurora.console
+          CONSOLE_ACT: com.aurora.console.MainActivity
+          REPO: ${{ github.workspace }}
+          AAPT2: /usr/local/lib/android/sdk/build-tools/35.0.0/aapt2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 4
+          ram-size: 4096
+          disable-animations: true
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          script: python3 "$REPO/tools/console-smoke/export_package_smoke.py"
+
+      - name: Publish export package smoke summary
+        if: always()
+        run: |
+          {
+            echo "### Console export/import encrypted package v1 smoke (API 34, google_apis, x86_64)"
+            echo "- workflow sha: \`${GITHUB_SHA:-unknown}\`, run: \`${GITHUB_RUN_ID:-unknown}\` attempt \`${GITHUB_RUN_ATTEMPT:-unknown}\`"
+            echo "- emulator step outcome: \`${{ steps.emulator.outcome }}\`"
+            echo ""
+            echo "#### Run meta"
+            echo '```'
+            cat /tmp/aurora-out/run-meta.txt 2>/dev/null || echo "(run-meta.txt missing)"
+            echo '```'
+            echo "#### Unit tests (Gradle :app:testDebugUnitTest)"
+            echo '```'
+            cat /tmp/aurora-out/unit-tests.txt 2>/dev/null || echo "(unit-tests.txt missing)"
+            echo '```'
+            echo "#### Export package smoke result"
+            echo '```'
+            cat /tmp/aurora-out/export-smoke/result.txt 2>/dev/null || echo "(result.txt missing - smoke did not finish)"
+            echo '```'
+            echo "#### Assertions"
+            echo '```'
+            cat /tmp/aurora-out/export-smoke/assertions.txt 2>/dev/null || echo "(assertions.txt missing)"
+            echo '```'
+            echo "#### Timeline (tail)"
+            echo '```'
+            tail -80 /tmp/aurora-out/export-smoke/timeline.txt 2>/dev/null || echo "(timeline.txt missing)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "----- export-smoke result -----"
+          cat /tmp/aurora-out/export-smoke/result.txt 2>/dev/null || true
+          echo "----- export-smoke assertions -----"
+          cat /tmp/aurora-out/export-smoke/assertions.txt 2>/dev/null || true
+
+      - name: Upload export package smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-export-package-smoke-run${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: /tmp/aurora-out
           if-no-files-found: warn
           retention-days: 14
