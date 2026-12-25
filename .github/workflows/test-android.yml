@@ -911,10 +911,16 @@ jobs:
           else
             assert_fail "0055 direct-switch pid did not change: before=[$ds_before] after=[$ds_after]"
           fi
-          if echo "$ds_timeline_pids" | grep -qx "$ds_before" && echo "$ds_timeline_pids" | grep -qx "$ds_after"; then
-            assert_ok "0055 direct-switch auto relaunch observed in pid timeline ($ds_before -> $ds_after)"
+          # am start -W 返回时旧进程已被杀,采样循环通常只来得及看到新 pid;旧 pid 的在场与
+          # 换环境处理由它自己打出的 env changed 日志行(带 PID)证明,新 pid 必须在采样时间线里。
+          ds_old_logged=0
+          if [ -n "$ds_before" ] && grep -qE "[[:space:]]${ds_before}[[:space:]]+${ds_before}[[:space:]]+W cr_AuroraChrome: env changed in same process \($ENV_B -> $ENV_A\)" "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
+            ds_old_logged=1
+          fi
+          if echo "$ds_timeline_pids" | grep -qx "$ds_after" && { echo "$ds_timeline_pids" | grep -qx "$ds_before" || [ "$ds_old_logged" = 1 ]; }; then
+            assert_ok "0055 direct-switch auto relaunch observed (old pid $ds_before logged env-changed=$ds_old_logged, new pid $ds_after in timeline)"
           else
-            assert_fail "0055 direct-switch timeline missing old/new pid: before=[$ds_before] after=[$ds_after] timeline=[$(echo $ds_timeline_pids)]"
+            assert_fail "0055 direct-switch timeline missing old/new pid: before=[$ds_before] old_logged=$ds_old_logged after=[$ds_after] timeline=[$(echo $ds_timeline_pids)]"
           fi
           if grep -qF "env changed in same process ($ENV_B -> $ENV_A)" "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
             assert_ok "0055 direct-switch env changed log ($ENV_B -> $ENV_A)"
