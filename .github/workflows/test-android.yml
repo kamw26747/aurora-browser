@@ -826,7 +826,7 @@ jobs:
           lc 05-direct-switch
           chrome_state 06-after-direct-switch
           switches_dump "$ENV_A" android-direct
-          echo "--- direct switch pid timeline (dedup) ---"; awk '!seen[$4]++' "$OUT/direct-switch-pid-timeline.txt" | head -30
+          echo "--- direct switch pid timeline (dedup) ---"; awk '!seen[$3]++' "$OUT/direct-switch-pid-timeline.txt" | head -30
           echo "--- direct switch filtered log ---"
           grep -Ei 'AuroraChrome|AuroraEnv|env changed|envId|ENV_SWITCH|STOP_ENV|Aurora|self-relaunch|fingerprint-proxy' "$OUT/logcat-05-direct-switch-filtered.txt" | tail -120 || true
           ls -l "$OUT/reports/switch-android-intent.json" 2>&1 || true
@@ -895,14 +895,14 @@ jobs:
           sleep 8
           chrome_state 10-proxy-probe
           lc 10-proxy-probe
-          switches_dump "$PROXY_ENV" kernel-proxy-probe
+          switches_dump "$PROXY_ENV" proxy-probe
           head -20 "$OUT/launch-proxy-probe.txt"
           echo "--- proxy probe kernel switches file ---"
           cat "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null | head -30 || true
 
           mark "P2 hardening assertions"
           # ---- 0055 direct switch ----
-          ds_before=$(sed -n 's/^chrome_pid_before=\[\(.*\)\]$/\1/p' "$OUT/launch-switch-android-intent.txt" 2>/dev/null | head -1 | tr -d '\r')
+          ds_before=$(sed -n 's/^chrome_pid_before=\[\([^]]*\)\].*/\1/p' "$OUT/launch-switch-android-intent.txt" 2>/dev/null | head -1 | tr -d '\r')
           ds_after=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-06-after-direct-switch.txt" 2>/dev/null | head -1 | tr -d '\r')
           ds_timeline_pids=$(sed -n 's/.*chrome_pid=\[\([^]]*\)\].*/\1/p' "$OUT/direct-switch-pid-timeline.txt" 2>/dev/null | grep -v '^$' | awk '!seen[$0]++')
           echo "[0055] direct-switch before=[$ds_before] after=[$ds_after] timeline_pids=[$(echo $ds_timeline_pids)]"
