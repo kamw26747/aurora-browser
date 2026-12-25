@@ -1,5 +1,6 @@
 package com.aurora.console.validate
 
+import com.aurora.console.env.EnvSwitches
 import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.model.NetworkSettings
 import com.aurora.console.model.NoiseSettings
@@ -12,7 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 保存时一致性校验器(docs/02 §4.5 R1~R6)的 JVM 单测。
+ * 保存时一致性校验器(docs/02 §4.5 R1~R7)的 JVM 单测。
  * 模板基线(PHONE)本身就是自洽的 —— 每条规则用一个字段故意打破它。
  */
 class ConsistencyValidatorTest {
@@ -68,17 +69,96 @@ class ConsistencyValidatorTest {
     @Test
     fun r3ClampsToleranceViolationsAndKeepsSaneOnes() {
         val fixed = ConsistencyValidator.sanitize(
-            phone().copy(persona = phone().persona.copy(cpuCores = 1, memoryGb = 48.0)),
+            phone().copy(persona = phone().persona.copy(cpuCores = 1, memoryGb = 32.0)),
         )
         assertEquals(2, fixed.first.persona.cpuCores)
-        assertEquals(24.0, fixed.first.persona.memoryGb, 0.0)
-        assertTrue(fixed.second.isNotEmpty())
-        // 夹取后应无 ERROR
-        assertTrue(errorRules(fixed.first).none { it == "R3" })
+        // 0058 R7:memory_gb 32 超过最大合法档 8 → 夹到 8(不再走旧 R3 2..24)
+        assertEquals(8.0, fixed.first.persona.memoryGb, 0.0)
+        assertTrue(fixed.second.any { it.startsWith("R3") })
+        assertTrue(fixed.second.any { it.startsWith("R7 WARNING") })
+        // 夹取后应无 ERROR/WARNING
+        assertTrue(ConsistencyValidator.validate(fixed.first).isEmpty())
 
-        // 完全不可信的值(0 核 / 0 内存)由 ERROR 拦截,sanitize 不吞
+        // cpu_cores=0 仍由 R3 ERROR 拦截;memory_gb=0 不再 ERROR,由 R7 夹到 0.25
         val insane = phone().copy(persona = phone().persona.copy(cpuCores = 0, memoryGb = 0.0))
         assertTrue("R3" in errorRules(insane))
+        assertTrue(errorRules(insane).none { it == "R7" })
+        assertTrue(ConsistencyValidator.validate(insane).single { it.rule == "R7" }.severity == ConsistencyValidator.Severity.WARNING)
+        val (fixedInsane, notesInsane) = ConsistencyValidator.sanitize(insane)
+        assertEquals(0.25, fixedInsane.persona.memoryGb, 0.0)
+        assertTrue(notesInsane.any { it.startsWith("R7 WARNING") })
+    }
+
+    @Test
+    fun r7LegalMemoryTiersAreLeftUntouched() {
+        val legal = listOf(0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
+        for (tier in legal) {
+            val p = phone().copy(persona = phone().persona.copy(memoryGb = tier))
+            assertTrue("合法档 $tier 不应产生违例", ConsistencyValidator.validate(p).isEmpty())
+            val (fixed, notes) = ConsistencyValidator.sanitize(p)
+            assertEquals(p, fixed)
+            assertTrue("合法档 $tier 不应有修正提示", notes.isEmpty())
+            assertEquals(tier, EnvSwitches.deviceMemoryTierOf(tier), 0.0)
+        }
+    }
+
+    @Test
+    fun r7ClampsDownToLargestLegalTierAtOrBelowMemory() {
+        // 夹取规则:取不超过 memoryGb 的最大合法档;0/缺失→0.25,>8→8
+        val cases = listOf(
+            6.0 to 4.0,
+            3.0 to 2.0,
+            1.5 to 1.0,
+            0.75 to 0.5,
+            0.3 to 0.25,
+            0.1 to 0.25,
+            0.0 to 0.25,
+            9.0 to 8.0,
+            32.0 to 8.0,
+            64.0 to 8.0,
+        )
+        for ((raw, expected) in cases) {
+            val p = phone().copy(persona = phone().persona.copy(memoryGb = raw))
+            val warning = ConsistencyValidator.validate(p).single { it.rule == "R7" }
+            assertEquals(ConsistencyValidator.Severity.WARNING, warning.severity)
+            val (fixed, notes) = ConsistencyValidator.sanitize(p)
+            assertEquals("memory_gb=$raw 应夹到 $expected", expected, fixed.persona.memoryGb, 0.0)
+            assertEquals("修正后不应残留 R7 违例", null, ConsistencyValidator.validate(fixed).firstOrNull { it.rule == "R7" })
+            assertEquals(1, notes.count { it.startsWith("R7 WARNING") })
+        }
+    }
+
+    @Test
+    fun r7MissingMemoryGbDefaultsToZeroAndClampsToQuarter() {
+        val json = phone().persona.toJson()
+        json.getJSONObject("device").remove("memory_gb")
+        val parsed = Persona.fromJson(json)
+        assertEquals("缺失 memory_gb 应按 0 读取", 0.0, parsed.memoryGb, 0.0)
+
+        val p = phone().copy(persona = parsed)
+        assertEquals(ConsistencyValidator.Severity.WARNING, ConsistencyValidator.validate(p).single { it.rule == "R7" }.severity)
+        val (fixed, notes) = ConsistencyValidator.sanitize(p)
+        assertEquals(0.25, fixed.persona.memoryGb, 0.0)
+        assertTrue(notes.any { it.startsWith("R7 WARNING") && it.contains("0.25") })
+        // 回写后 serialize → parse 仍是合法档 0.25
+        val reparsed = FingerprintProfile.fromJson(fixed.toJson())
+        assertEquals(0.25, reparsed.persona.memoryGb, 0.0)
+        assertTrue(ConsistencyValidator.validate(reparsed).isEmpty())
+    }
+
+    @Test
+    fun r7WritesBackTierAndRevisionWithWarning() {
+        val raw = phone().copy(persona = phone().persona.copy(memoryGb = 6.0))
+        val (fixed, notes) = ConsistencyValidator.sanitize(raw)
+        // 回写配置:内存改为 4、revision +1(原 1 → 2),其余字段不变
+        assertEquals(4.0, fixed.persona.memoryGb, 0.0)
+        assertEquals(raw.revision + 1, fixed.revision)
+        assertEquals(raw.copy(persona = raw.persona.copy(memoryGb = 4.0), revision = raw.revision + 1), fixed)
+        val warning = notes.single()
+        assertTrue(warning, warning.startsWith("R7 WARNING"))
+        assertTrue("WARNING 应写明旧值 6", warning.contains("6"))
+        assertTrue("WARNING 应写明新档 4", warning.contains("4"))
+        assertTrue("WARNING 应说明回写配置", warning.contains("回写配置"))
     }
 
     @Test
