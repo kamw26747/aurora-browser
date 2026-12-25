@@ -28,6 +28,15 @@
         android:theme="@style/Theme.Aurora"
         android:usesCleartextTraffic="false">
 
+        <!--
+          P2-2:MainActivity 是 Console 唯一 exported 组件(桌面 LAUNCHER 必须 MAIN/LAUNCHER,
+          不能加 signature 权限,否则桌面无法点开)。它只承载 Console UI、不读入口 Intent
+          (onCreate 里把 Intent 换成 ACTION_MAIN 白纸,见 MainActivity.kt);启动内核必须走
+          ShellLauncher/ControlClient 的显式组件 Intent。
+          真正的"禁止外部 App 用 commandLineArgs 直接拉起内核 Activity"需要内核包侧把
+          exported 的浏览器 Activity 收进 signature 级权限或改 exported=false + 显式组件,
+          属于 native/内核分支(fix/env-switch-and-android-leak 持有 kernel/patches),不在本分支改。
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -157,6 +157,13 @@ class ShellLauncher(
             AuroraEnvPaths.envIdError(envId)?.let { "$it,已拒绝启动" }
 
         /**
+         * P2-2:0044 广播来源校验(纯函数,可 JVM 单测)。只接受来自已安装内核包 uid 的广播:
+         * senderUid 必须为正(非 INVALID_UID/-1)、kernelUid 已解析且二者相等。
+         */
+        fun isTrustedKernelSender(senderUid: Int, kernelUid: Int?): Boolean =
+            senderUid > 0 && kernelUid != null && senderUid == kernelUid
+
+        /**
          * 把 `aurora-env.switches` 文本解析成 `commandLineArgs` 数组(纯函数,可 JVM 单测)。
          *
          * 规则与内核 `aurora_env_switches.cc` 的读取一致:逐行、`#` 开头为注释、空行跳过;
@@ -201,6 +208,15 @@ class ShellLauncher(
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
                 if (intent?.action != ACTION_ENV_SWITCH_KILLED) return
+                // P2-2:动态注册的 RECEIVER_EXPORTED 对本机任意 App 可见,谁都可能伪造
+                // ENV_SWITCH_KILLED 触发补发启动。API 34+ 用 getSentFromUid() 只认内核包 uid。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val kernelUid = runCatching {
+                        @Suppress("DEPRECATION")
+                        (c ?: context).packageManager.getPackageInfo(CHROME_PACKAGE, 0).applicationInfo?.uid
+                    }.getOrNull()
+                    if (!isTrustedKernelSender(sentFromUid, kernelUid)) return
+                }
                 val envId = intent.getStringExtra(EXTRA_ENV_ID) ?: return
                 val pending = pendingChromeSwitch ?: return
                 if (pending.envId != envId) return
