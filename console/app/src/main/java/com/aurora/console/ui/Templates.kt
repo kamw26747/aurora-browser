@@ -13,9 +13,9 @@ import java.security.SecureRandom
  */
 
 enum class TemplateKind(val title: String, val badge: String, val subtitle: String) {
-    PHONE("Pixel 8 Pro", "手机", "Android 15 · 1344×2992 @3x · 9 核 12GB"),
+    PHONE("Pixel 8 Pro", "手机", "Android 15 · 1344×2992 @3x · 9 核 8GB"),
     TABLET("Galaxy Tab A9", "平板", "Android 14 · 1920×1200 @1.5x · 8 核 8GB"),
-    DESKTOP("Windows 11 桌面仿真", "桌面", "Windows 11 · 1920×1080 @1x · 16 核 16GB"),
+    DESKTOP("Windows 11 桌面仿真", "桌面", "Windows 11 · 1920×1080 @1x · 16 核 8GB"),
     BLANK("空白", "自定义", "从零填写,只给安全默认值"),
 }
 
@@ -41,7 +41,9 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
             deviceBrand = "Google",
             deviceModel = "Pixel 8 Pro",
             cpuCores = 9,
-            memoryGb = 12.0,
+            // 0058 R7:navigator.deviceMemory 合法档位只有 {0.25,0.5,1,2,4,8};
+            // 原 12GB 模板值会被夹到 8,这里直接把模板设为合法档,新建即零 WARNING。
+            memoryGb = 8.0,
             arch = "arm64",
             // Pixel 8 Pro(Tensor G3)真机 GPU 是 ARM Mali-G715(Immortalis-G715 MP7),
             // 不是骁龙 8 Gen 3 的 Adreno 750;内核 0008 也按机型映射到 Mali-G715。
@@ -131,7 +133,8 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
             deviceBrand = "Generic",
             deviceModel = "Desktop PC",
             cpuCores = 16,
-            memoryGb = 16.0,
+            // 0058 R7:原 16GB 模板值 >8 会被夹到 8;模板保持合法档位,新建零 WARNING。
+            memoryGb = 8.0,
             arch = "x64",
             gpuVendor = "Google Inc. (NVIDIA)",
             gpuRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)",

@@ -1,5 +1,6 @@
 package com.aurora.console.validate
 
+import com.aurora.console.env.EnvSwitches
 import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.model.Persona
 import java.util.Locale
@@ -71,13 +72,17 @@ object ConsistencyValidator {
         v += displayConsistency(p.persona)           // R4 显示自洽
         v += geographyConsistency(p)                 // R5 地理自洽(仅拒绝级)
         v += desktopEmulationConsistency(p.persona)  // R6 桌面仿真
+        v += deviceMemoryConsistency(p.persona)       // R7 deviceMemory 档位(WARNING)
         return v
     }
 
     /**
-     * 自动修正 WARNING 级违例(R3 机型容差 + R5 geo_align=true 时的时区↔语言对齐),
-     * 返回修正后的 profile;修正不改变 envId/种子。调用方仍需对返回值跑 [validate]
-     * 并拒绝残留 ERROR。
+     * 自动修正 WARNING 级违例(R3 机型容差 + R5 geo_align=true 时的时区↔语言对齐 +
+     * R7 deviceMemory 合法档位夹取),返回修正后的 profile;修正不改变 envId/种子。
+     * 调用方仍需对返回值跑 [validate] 并拒绝残留 ERROR。
+     *
+     * R7(0058):`memory_gb` 被夹取时在修正列表里保留 `R7 WARNING` 文本(调用方用于
+     * Toast 提示)并回写为合法档位;保存链路会把修正后的 profile 落盘([AuroraApp.save])。
      */
     fun sanitize(p: FingerprintProfile): Pair<FingerprintProfile, List<String>> {
         val fixes = mutableListOf<String>()
@@ -90,10 +95,16 @@ object ConsistencyValidator {
             persona = persona.copy(cpuCores = cores.coerceIn(2, 16))
             fixes += "R3: cpu_cores ${cores} 超出机型容差 2..16,已夹取"
         }
-        val mem = persona.memoryGb
-        if (mem < 2.0 || mem > 24.0) {
-            persona = persona.copy(memoryGb = mem.coerceIn(2.0, 24.0))
-            fixes += "R3: memory_gb ${mem} 超出机型容差 2..24,已夹取"
+        // R7(0058):memory_gb → navigator.deviceMemory 合法档位 {0.25,0.5,1,2,4,8}。
+        // 取代旧的 R3 2..24 夹取:0/缺失夹 0.25、6→4、3→2、1.5→1、>8→8;命中夹取时
+        // 明确打 WARNING 并回写 memoryGb(由保存链路落盘),而非只影响下发的开关。
+        val memTier = EnvSwitches.deviceMemoryTierOf(persona.memoryGb)
+        if (memTier != persona.memoryGb) {
+            val rawMem = persona.memoryGb
+            persona = persona.copy(memoryGb = memTier)
+            fixes += "R7 WARNING: memory_gb ${EnvSwitches.formatDecimal(rawMem)} " +
+                "不在合法档位 {${EnvSwitches.DEVICE_MEMORY_TIER_TEXT}},已向下夹取为 " +
+                "${EnvSwitches.formatDecimal(memTier)} 并回写配置"
         }
 
         // R5:geo_align=true 且时区在映射表内时,语言/区域自动对齐时区
@@ -166,13 +177,27 @@ object ConsistencyValidator {
         if (p.cpuCores <= 0 || p.cpuCores > 64) {
             v += Violation("R3", Severity.ERROR, "cpu_cores=${p.cpuCores} 不可信")
         }
-        if (p.memoryGb <= 0.0 || p.memoryGb > 64.0) {
-            v += Violation("R3", Severity.ERROR, "memory_gb=${p.memoryGb} 不可信")
-        }
+        // memory_gb 不再做 R3 拒绝:0058 R7 对 0/缺失/任意非档位值都按夹取规则自动修正
+        // (WARNING 级,见 deviceMemoryConsistency/sanitize),不是不可信 ERROR。
         if (p.gpuVendor.isBlank() || p.gpuRenderer.isBlank()) {
             v += Violation("R3", Severity.ERROR, "gpu vendor/renderer 不能为空")
         }
         return v
+    }
+
+
+    // ---- R7 deviceMemory 档位(0058):非合法档位给出 WARNING,sanitize 负责夹取并回写 ----
+    private fun deviceMemoryConsistency(p: Persona): List<Violation> {
+        val tier = EnvSwitches.deviceMemoryTierOf(p.memoryGb)
+        if (tier == p.memoryGb) return emptyList()
+        return listOf(
+            Violation(
+                "R7", Severity.WARNING,
+                "memory_gb=${EnvSwitches.formatDecimal(p.memoryGb)} 不是 navigator.deviceMemory " +
+                    "合法档位 {${EnvSwitches.DEVICE_MEMORY_TIER_TEXT}},保存时将向下夹取为 " +
+                    "${EnvSwitches.formatDecimal(tier)} 并回写配置",
+            ),
+        )
     }
 
     // ---- R4 显示自洽:物理分辨率与 DPR 官方值 ----

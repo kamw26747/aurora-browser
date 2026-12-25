@@ -901,7 +901,7 @@ jobs:
             echo "time=$(date -u +%FT%TZ)"
             echo "env=$PROXY_ENV"
             echo "url=about:blank"
-            echo "switch_count=22 (env A 21 + synthetic --fingerprint-proxy with userinfo)"
+            echo "switch_count=23 (env A 22 + synthetic --fingerprint-proxy with userinfo)"
             echo "proxy_line_redacted=--fingerprint-proxy=${PROXY_HOST_SPEC}  # synthetic user:pw@ withheld from artifact"
           } > "$OUT/launch-proxy-probe.txt"
           sw_p=$(grep -v '^[[:space:]]*#' "$OUT/switches-android-after.txt" | grep -v '^[[:space:]]*$' | tr -d '\r' | paste -sd, -)
@@ -1002,10 +1002,10 @@ jobs:
           else
             assert_ok "0055 direct-switch no self-relaunch dispatch failure"
           fi
-          if [ -n "$ds_after" ] && grep -qE "[[:space:]]${ds_after}[[:space:]]+${ds_after}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=21 " "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
-            assert_ok "0055 direct-switch new process pid=$ds_after loaded env=$ENV_A switches=21"
+          if [ -n "$ds_after" ] && grep -qE "[[:space:]]${ds_after}[[:space:]]+${ds_after}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=22 " "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
+            assert_ok "0055 direct-switch new process pid=$ds_after loaded env=$ENV_A switches=22"
           else
-            assert_fail "0055 direct-switch new process (pid=[$ds_after]) did not log 'env=$ENV_A switches=21'"
+            assert_fail "0055 direct-switch new process (pid=[$ds_after]) did not log 'env=$ENV_A switches=22'"
           fi
 
           # ---- Console B -> A ----
@@ -1022,28 +1022,28 @@ jobs:
           else
             assert_fail "Console B->A missing env changed log"
           fi
-          if [ -n "$cs_after" ] && grep -qE "[[:space:]]${cs_after}[[:space:]]+${cs_after}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=21 " "$OUT/logcat-03-after-console-switch.txt" 2>/dev/null; then
-            assert_ok "Console B->A new process pid=$cs_after loaded env=$ENV_A switches=21"
+          if [ -n "$cs_after" ] && grep -qE "[[:space:]]${cs_after}[[:space:]]+${cs_after}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=22 " "$OUT/logcat-03-after-console-switch.txt" 2>/dev/null; then
+            assert_ok "Console B->A new process pid=$cs_after loaded env=$ENV_A switches=22"
           else
-            assert_fail "Console B->A new process (pid=[$cs_after]) did not log 'env=$ENV_A switches=21'"
+            assert_fail "Console B->A new process (pid=[$cs_after]) did not log 'env=$ENV_A switches=22'"
           fi
           con_a_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-android-after.txt" 2>/dev/null | grep -c . || true)
-          if [ "$con_a_count" = "21" ]; then
-            assert_ok "Console switches file env A has 21 switches"
+          if [ "$con_a_count" = "22" ] && grep -qxF -- '--fingerprint-device-memory=8' "$OUT/switches-android-after.txt" 2>/dev/null; then
+            assert_ok "Console switches file env A has 22 switches (incl. --fingerprint-device-memory=8)"
           else
-            assert_fail "Console switches file env A count=$con_a_count (expected 21)"
+            assert_fail "Console switches file env A count=$con_a_count (expected 22 with --fingerprint-device-memory=8)"
           fi
 
           # ---- 0054 disk redaction (kernel + Console copies) ----
           kd_a_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-kernel-android-direct.txt" 2>/dev/null | grep -c . || true)
-          if [ "$kd_a_count" = "21" ] && grep -q '^--fingerprint-platform=android' "$OUT/switches-kernel-android-direct.txt" 2>/dev/null; then
-            assert_ok "0054 kernel switches env A on disk has 21 switches, platform=android"
+          if [ "$kd_a_count" = "22" ] && grep -q '^--fingerprint-platform=android' "$OUT/switches-kernel-android-direct.txt" 2>/dev/null && grep -qxF -- '--fingerprint-device-memory=8' "$OUT/switches-kernel-android-direct.txt" 2>/dev/null; then
+            assert_ok "0054 kernel switches env A on disk has 22 switches, platform=android, device-memory=8"
           else
             assert_fail "0054 kernel switches env A on disk missing/invalid: count=$kd_a_count"
           fi
           kw_b_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-kernel-windows.txt" 2>/dev/null | grep -c . || true)
-          if [ "$kw_b_count" = "20" ] && grep -q '^--fingerprint-platform=windows' "$OUT/switches-kernel-windows.txt" 2>/dev/null; then
-            assert_ok "0054 kernel switches env B on disk has 20 switches, platform=windows"
+          if [ "$kw_b_count" = "21" ] && grep -q '^--fingerprint-platform=windows' "$OUT/switches-kernel-windows.txt" 2>/dev/null && grep -qxF -- '--fingerprint-device-memory=8' "$OUT/switches-kernel-windows.txt" 2>/dev/null; then
+            assert_ok "0054 kernel switches env B on disk has 21 switches, platform=windows, device-memory=8"
           else
             assert_fail "0054 kernel switches env B on disk missing/invalid: count=$kw_b_count"
           fi
@@ -1060,8 +1060,8 @@ jobs:
 
           # ---- 0054 runtime keeps full proxy userinfo ----
           kp_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null | grep -c . || true)
-          if [ "$kp_count" = "22" ] && grep -qxF -- "--fingerprint-proxy=$PROXY_HOST_SPEC" "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null; then
-            assert_ok "0054 proxy-probe kernel switches file has 22 switches with stripped --fingerprint-proxy=$PROXY_HOST_SPEC"
+          if [ "$kp_count" = "23" ] && grep -qxF -- "--fingerprint-proxy=$PROXY_HOST_SPEC" "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null; then
+            assert_ok "0054 proxy-probe kernel switches file has 23 switches with stripped --fingerprint-proxy=$PROXY_HOST_SPEC"
           else
             assert_fail "0054 proxy-probe kernel switches file invalid: count=$kp_count"
           fi
@@ -1127,16 +1127,16 @@ jobs:
             assert_fail "0057 missing Java 'pre-kill cookie flush done reason=env-switch'"
           fi
           cookie_b_pid=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-11-cookie-switch-b.txt" 2>/dev/null | head -1 | tr -d '\r')
-          if [ -n "$cookie_b_pid" ] && grep -qE "[[:space:]]${cookie_b_pid}[[:space:]]+${cookie_b_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_B} switches=20 " "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
-            assert_ok "0057 A->B direct switch auto relaunched env B pid=$cookie_b_pid switches=20"
+          if [ -n "$cookie_b_pid" ] && grep -qE "[[:space:]]${cookie_b_pid}[[:space:]]+${cookie_b_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_B} switches=21 " "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
+            assert_ok "0057 A->B direct switch auto relaunched env B pid=$cookie_b_pid switches=21"
           else
-            assert_fail "0057 A->B direct switch new process pid=[$cookie_b_pid] missing 'env=${ENV_B} switches=20'"
+            assert_fail "0057 A->B direct switch new process pid=[$cookie_b_pid] missing 'env=${ENV_B} switches=21'"
           fi
           cookie_a2_pid=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-12-cookie-read-a.txt" 2>/dev/null | head -1 | tr -d '\r')
-          if [ -n "$cookie_a2_pid" ] && grep -qE "[[:space:]]${cookie_a2_pid}[[:space:]]+${cookie_a2_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=21 " "$OUT/logcat-12-cookie-read-a.txt" 2>/dev/null; then
-            assert_ok "0057 B->A direct switch auto relaunched env A pid=$cookie_a2_pid switches=21"
+          if [ -n "$cookie_a2_pid" ] && grep -qE "[[:space:]]${cookie_a2_pid}[[:space:]]+${cookie_a2_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=22 " "$OUT/logcat-12-cookie-read-a.txt" 2>/dev/null; then
+            assert_ok "0057 B->A direct switch auto relaunched env A pid=$cookie_a2_pid switches=22"
           else
-            assert_fail "0057 B->A direct switch new process pid=[$cookie_a2_pid] missing 'env=${ENV_A} switches=21'"
+            assert_fail "0057 B->A direct switch new process pid=[$cookie_a2_pid] missing 'env=${ENV_A} switches=22'"
           fi
 
           # ---- logcat crash gate ----

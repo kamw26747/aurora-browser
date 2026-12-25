@@ -145,7 +145,9 @@ data class Persona(
                 deviceBrand = device.optStringOrNull("brand"),
                 deviceModel = device.optStringOrNull("model"),
                 cpuCores = device.getInt("cpu_cores"),
-                memoryGb = device.getDouble("memory_gb"),
+                // 0058 R7:`memory_gb` 是旧配置/手工配置里可能缺失的可选输入;缺失按 0
+                // 读取,由 ConsistencyValidator.sanitize / EnvSwitches 统一夹到 0.25 档。
+                memoryGb = device.optDouble("memory_gb", 0.0).let { if (it.isFinite()) it else 0.0 },
                 arch = device.getString("arch"),
                 gpuVendor = gpu.getString("vendor"),
                 gpuRenderer = gpu.getString("renderer"),

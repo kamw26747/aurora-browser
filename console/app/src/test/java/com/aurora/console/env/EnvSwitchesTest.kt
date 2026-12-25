@@ -43,6 +43,8 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-screen-height=997" in lines)
         assertTrue("--fingerprint-device-scale-factor=3" in lines)
         assertTrue("--fingerprint-hardware-concurrency=9" in lines)
+        // 0058 / R7:模板 PHONE 的 memory_gb=8 是合法档位,原样下发
+        assertTrue("--fingerprint-device-memory=8" in lines)
         assertTrue("--timezone=Asia/Singapore" in lines)
         // 0027 语言:PHONE 模板 languages = en-SG, en-US, zh-CN
         assertTrue("--fingerprint-language=en-SG,en-US,zh-CN" in lines)
@@ -73,6 +75,38 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-sensors" in lines)
         // 默认全开:不写 disable-spoofing
         assertTrue(lines.none { it.startsWith("--disable-spoofing") })
+    }
+
+    @Test
+    fun r7DeviceMemorySwitchUsesClampedLegalTier() {
+        // R7:合法档原样;6→4、3→2、1.5→1、>8→8、0/缺失→0.25(向下取不超过它的最大合法档)
+        val cases = listOf(
+            0.25 to "0.25",
+            0.5 to "0.5",
+            1.0 to "1",
+            2.0 to "2",
+            4.0 to "4",
+            8.0 to "8",
+            6.0 to "4",
+            3.0 to "2",
+            1.5 to "1",
+            0.1 to "0.25",
+            32.0 to "8",
+            0.0 to "0.25",
+        )
+        for ((raw, expected) in cases) {
+            val p = phone().copy(persona = phone().persona.copy(memoryGb = raw))
+            val lines = switchLines(EnvSwitches.render(p, seed))
+            val emitted = lines.single { it.startsWith("--fingerprint-device-memory=") }
+            assertEquals("memory_gb=$raw 应下发合法档 $expected", "--fingerprint-device-memory=$expected", emitted)
+            assertEquals(expected, EnvSwitches.formatDecimal(EnvSwitches.deviceMemoryTierOf(raw)))
+        }
+        // null/缺失(旧 JSON 未带 memory_gb 时按 0 读)夹到最小档 0.25
+        assertEquals("0.25", EnvSwitches.formatDecimal(EnvSwitches.deviceMemoryTierOf(null)))
+        val missing = phone().copy(persona = phone().persona.copy(memoryGb = 0.0))
+        assertTrue(
+            "--fingerprint-device-memory=0.25" in switchLines(EnvSwitches.render(missing, seed)),
+        )
     }
 
     @Test
