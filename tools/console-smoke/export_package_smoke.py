@@ -382,32 +382,44 @@ def stage_export_into_app_downloads(data):
     """pm clear 后,本包写入 MediaStore Download 的条目会被 orphaned
     (logcat: Orphaned 1 items belonging to com.aurora.console),清空后的 App 查询不到;
     调试导入的兜底路径是 App 外部 files/Download。这里只把**密文包**放回兜底路径,
-    之后的解密/覆盖导入/开关重建流程不变。返回可读路径或 None。"""
+    之后的解密/覆盖导入/开关重建流程不变。返回可读路径或 None。
+
+    注:adb root 下 `run-as pkg cat /storage/...` 读外部目录会失败(rc=1),不能用它验证;
+    校验改为 root 的 `adb exec-out cat`(二进制安全)+ stat 归属必须等于 App uid。"""
     ext_dir = "/storage/emulated/0/Android/data/%s/files/Download" % PKG
     path = ext_dir + "/" + DOWNLOAD_FILE
-    # 1) 以 App uid(run-as)写,FUSE 归属正确
-    r = shell("run-as %s sh -c 'mkdir -p %s && cat > %s'" % (PKG, ext_dir, path), data=data, timeout=60)
-    back = adb("exec-out", "run-as", PKG, "cat", path, timeout=30)
-    if r.returncode == 0 and back.returncode == 0 and back.stdout == data:
-        return path
-    log("run-as stage failed rc=%s len=%s" % (r.returncode, len(back.stdout or b"")))
-    # 2) 备选:root(adb root)写,再 chown 到 App uid
+
     uid = ""
     pm = text(shell("dumpsys package %s | grep -m1 appId=" % PKG, timeout=30))
     for tok in pm.replace("=", " ").split():
         if tok.isdigit():
             uid = tok
             break
+    if not uid:
+        log("cannot resolve appId for %s" % PKG)
+        return None
+
+    def verify():
+        back = adb("exec-out", "cat", path, timeout=30)
+        if back.returncode != 0 or _is_shell_error(back.stdout or b"") or back.stdout != data:
+            return False, "content rc=%s len=%s" % (back.returncode, len(back.stdout or b""))
+        owner = text(shell("stat -c '%%u %%a' %s" % path, timeout=30)).strip()
+        return owner.split()[:1] == [uid], "stat=%s expected_uid=%s" % (owner, uid)
+
+    # 1) 以 App uid(run-as)写
+    r = shell("run-as %s sh -c 'mkdir -p %s && cat > %s'" % (PKG, ext_dir, path), data=data, timeout=60)
+    ok, detail = verify() if r.returncode == 0 else (False, "rc=%s err=%r" % (r.returncode, text(r)[:120]))
+    log("run-as stage rc=%s %s" % (r.returncode, detail))
+    if ok:
+        return path
+    # 2) 备选:root(adb root)写,再 chown 到 App uid
     shell("mkdir -p %s" % ext_dir)
     r2 = shell("cat > %s" % path, data=data, timeout=60)
-    if uid:
-        shell("chown %s:%s %s" % (uid, uid, path))
-        shell("chmod 660 %s" % path)
-    log("root stage rc=%s uid=%s" % (r2.returncode, uid))
-    back = adb("exec-out", "run-as", PKG, "cat", path, timeout=30)
-    if back.returncode == 0 and back.stdout == data:
-        return path
-    return None
+    shell("chown %s:%s %s" % (uid, uid, path), timeout=30)
+    shell("chmod 660 %s" % path, timeout=30)
+    ok, detail = verify() if r2.returncode == 0 else (False, "rc=%s err=%r" % (r2.returncode, text(r2)[:120]))
+    log("root stage rc=%s %s" % (r2.returncode, detail))
+    return path if ok else None
 
 
 def read_download_any():
