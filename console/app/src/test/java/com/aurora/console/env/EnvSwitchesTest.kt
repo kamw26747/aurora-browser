@@ -234,15 +234,25 @@ class EnvSwitchesTest {
         assertEquals("a%20b%3A%40%25%2F%3F%23", EnvSwitches.encodeUserInfo("a b:@%/?#"))
         assertEquals("%E4%B8%AD%E6%96%87", EnvSwitches.encodeUserInfo("中文"))
 
-        // 渲染:带凭据的 HTTP 代理输出带 userinfo 的开关
+        // 落盘渲染(P2-3):永远不带 userinfo,与 0020 完全一致的 scheme://host:port
         val authNet = phone().copy(
             network = phone().network.copy(proxyType = "http", proxyHost = "proxy.example.net", proxyPort = 8080)
         )
-        val authLines = switchLines(EnvSwitches.render(authNet, seed, ProxyCredentials("u1", "p 1")))
-        assertTrue("--fingerprint-proxy=http://u1:p%201@proxy.example.net:8080" in authLines)
-        // 没有凭据时与 0020 完全一致
         val plainLines = switchLines(EnvSwitches.render(authNet, seed))
         assertTrue("--fingerprint-proxy=http://proxy.example.net:8080" in plainLines)
+        assertFalse(
+            "落盘清单不得含代理凭据 userinfo",
+            plainLines.any { it.startsWith("--fingerprint-proxy=") && it.contains('@') },
+        )
+        // 启动时的运行时清单:凭据仅在内存里拼进 userinfo
+        val runtimeLines = switchLines(
+            EnvSwitches.withProxyCredentials(
+                EnvSwitches.render(authNet, seed),
+                authNet.network,
+                ProxyCredentials("u1", "p 1"),
+            ),
+        )
+        assertTrue("--fingerprint-proxy=http://u1:p%201@proxy.example.net:8080" in runtimeLines)
 
         // 直连的 Profile 不渲染 --fingerprint-proxy
         val direct = phone().copy(network = phone().network.copy(proxyType = ""))

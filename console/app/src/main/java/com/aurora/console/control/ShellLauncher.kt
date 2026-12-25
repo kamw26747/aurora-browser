@@ -13,6 +13,7 @@ import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import com.aurora.console.env.AuroraEnvPaths
+import com.aurora.console.env.EnvSwitches
 import com.aurora.console.env.EnvWriter
 import com.aurora.console.model.FingerprintProfile
 
@@ -388,7 +389,7 @@ class ShellLauncher(
         // 任何来源(手改 JSON、Intent extra、旧数据)的 envId 都在这里统一闸一次,
         // 非法直接拒绝并给出可读原因,绝不进入文件路径拼接。
         envIdRejection(profile.envId)?.let { reason ->
-            toast(reason)
+            fail("envid_rejected: $reason")
             return false
         }
         val useChrome = isAuroraChrome()
@@ -402,29 +403,41 @@ class ShellLauncher(
             fail("write_switches_failed: envId=${profile.envId}: ${e.javaClass.simpleName}: ${e.message}")
             return false
         }
-        val args = switchesToArgs(switchesFile.readText(Charsets.UTF_8))
-        if (args.isEmpty()) {
+        val diskText = switchesFile.readText(Charsets.UTF_8)
+        val diskArgs = switchesToArgs(diskText)
+        if (diskArgs.isEmpty()) {
             fail("empty_switches: ${switchesFile.absolutePath} bytes=${switchesFile.length()} envId=${profile.envId}")
             return false
         }
+        // P2-3:磁盘清单(diskArgs)不含代理账密;凭据只从 Keystore 解出、仅拼进内存里的
+        // 运行时参数(runtimeArgs → aurora.envSwitches extra),不进 commandLineArgs、不落盘、
+        // 不进日志/诊断。
+        val runtimeArgs = switchesToArgs(
+            EnvSwitches.withProxyCredentials(
+                diskText,
+                profile.network,
+                envWriter.proxyCredentials(profile.envId),
+            ),
+        )
         if (useChrome) {
             // Chrome 形态(0040/0042/0043):指纹清单只走 aurora.envSwitches(内核写自己的
             // 副本并 --user-data-dir);commandLineArgs 只放一次性开关(假媒体等);
             // 不追加 COMPAT_SWITCHES —— PDF 查看器由 0042 编译期开启,WebShare 原生具备。
-            return launchChrome(profile, args, extraCommandLineArgs, url)
+            return launchChrome(profile, runtimeArgs, extraCommandLineArgs, url)
         }
         // 附加开关只给 commandLineArgs(进程 CommandLine 全局生效),envSwitches 保持
-        // 纯环境清单:内核写文件/白名单过滤都不受自测/兼容开关影响。
-        val commandLineArgs = withExtraArgs(args, COMPAT_SWITCHES + extraCommandLineArgs)
+        // 纯环境清单(加运行时代理凭据):内核写文件/白名单过滤都不受自测/兼容开关影响。
+        // commandLineArgs 用无凭据的 diskArgs,凭据只走 runtimeArgs。
+        val commandLineArgs = withExtraArgs(diskArgs, COMPAT_SWITCHES + extraCommandLineArgs)
         if (supportsEnvSlots()) {
             return launchInSlot(
-                profile, commandLineArgs, args, url,
+                profile, commandLineArgs, runtimeArgs, url,
                 // 带附加命令行开关(自测)必须重新起进程:同槽同环境复用只 onNewIntent
                 // 重载 URL,内核进程里的 CommandLine 不会重读,fake 开关会静默失效。
                 forceRestart = extraCommandLineArgs.isNotEmpty(),
             )
         }
-        return launchLegacy(profile, commandLineArgs, args, url)
+        return launchLegacy(profile, commandLineArgs, runtimeArgs, url)
     }
 
     /**

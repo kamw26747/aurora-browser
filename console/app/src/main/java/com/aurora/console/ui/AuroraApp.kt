@@ -155,7 +155,7 @@ fun AuroraApp(store: ProfileStore, control: ControlClient) {
             return
         }
         fixes.firstOrNull()?.let { toast(it) }
-        // 先落代理凭据再写环境清单:EnvWriter.write 渲染 --fingerprint-proxy 时会从 Vault 取。
+        // 先落代理凭据(Keystore Vault)再写环境清单;P2-3:清单里只写代理地址,凭据只在启动时内存拼入。
         store.saveProxyCredentials(fixed.envId, proxyCredentials)
         store.save(fixed)
         reload()

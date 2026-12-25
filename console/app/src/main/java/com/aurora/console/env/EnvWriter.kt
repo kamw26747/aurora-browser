@@ -5,6 +5,7 @@ import com.aurora.console.model.FingerprintProfile
 import com.aurora.console.seed.EnvSeed
 import com.aurora.console.vault.MasterSeedVault
 import com.aurora.console.vault.ProxyCredentialVault
+import com.aurora.console.vault.ProxyCredentials
 import java.io.File
 import java.io.IOException
 
@@ -22,15 +23,18 @@ class EnvWriter(
 ) {
     private val filesDir: File = context.filesDir
 
-    /** 写清单并返回文件句柄。 */
+    /**
+     * 写**落盘用**清单并返回文件句柄。
+     *
+     * P2-3:落盘清单不含代理账密(不读 ProxyCredentialVault、不拼 userinfo);
+     * 凭据只在启动时由 [proxyCredentials] 取出、经 [EnvSwitches.withProxyCredentials]
+     * 拼进内存里的运行时参数。每次写盘都会覆盖旧文件,历史遗留的明文清单随之被清干净。
+     */
     @Synchronized
     fun write(profile: FingerprintProfile): File {
         val master = vault.getOrCreateMasterSeed()
         val seedHex = EnvSeed.envSeedHex(master, profile.envId)
-        // 0038:代理凭据(账号密码)单独存在 Keystore 加密的 ProxyCredentialVault,
-        // 渲染时以 user:pass@ 形式写进代理开关;没有凭据时与 0020 完全一致。
-        val proxyCredentials = runCatching { proxyVault.get(profile.envId) }.getOrNull()
-        val content = EnvSwitches.render(profile, seedHex, proxyCredentials)
+        val content = EnvSwitches.render(profile, seedHex)
         val dir = AuroraEnvPaths.envDir(filesDir, profile.envId)
         if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建环境目录: ${dir.absolutePath}")
         restrictDir(dir)
@@ -45,11 +49,26 @@ class EnvWriter(
         return target
     }
 
-    /** 读取当前清单内容(不存在或 envId 非法返回 null;给诊断/设置页展示用)。 */
+    /**
+     * 读取当前清单内容(不存在或 envId 非法返回 null;给诊断/设置页展示用)。
+     *
+     * 回读结果一律经 [EnvSwitches.redactSecrets] 脱敏:旧版本写下的清单可能还留着
+     * `user:pass@`,任何展示/诊断/日志路径都不会把凭据原样带出去。
+     */
     fun read(envId: String): String? {
         if (!AuroraEnvPaths.isValidEnvId(envId)) return null
         val f = AuroraEnvPaths.switchesFile(filesDir, envId)
-        return if (f.isFile) f.readText(Charsets.UTF_8) else null
+        if (!f.isFile) return null
+        return EnvSwitches.redactSecrets(f.readText(Charsets.UTF_8))
+    }
+
+    /**
+     * 该环境的代理账密(Keystore 加密的 [ProxyCredentialVault],不落明文);
+     * 仅供启动路径在内存中拼运行时参数,envId 非法或读取失败返回 null。
+     */
+    fun proxyCredentials(envId: String): ProxyCredentials? {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) return null
+        return runCatching { proxyVault.get(envId) }.getOrNull()
     }
 
     /** 删除环境目录(只删该 envId 的目录,不做递归通配;envId 非法时什么都不做)。 */

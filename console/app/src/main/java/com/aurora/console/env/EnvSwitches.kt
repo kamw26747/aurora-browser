@@ -26,14 +26,17 @@ object EnvSwitches {
     private val SEED_HEX_RE = Regex("^[0-9a-f]{64}$")
 
     /**
-     * 渲染清单内容(以 `\n` 结尾,无 BOM)。
+     * 渲染**落盘用**清单内容(以 `\n` 结尾,无 BOM)。
+     *
+     * 安全约束(P2-3):本函数签名里没有代理凭据参数 —— 落盘清单永远只写
+     * `--fingerprint-proxy=scheme://host:port`,账号密码只在启动时由
+     * [withProxyCredentials] 在内存中拼进运行时参数,不落盘、不入日志。
      *
      * @param envSeedHex 64 位小写 hex 的环境种子([com.aurora.console.seed.EnvSeed.envSeedHex])
      */
     fun render(
         profile: FingerprintProfile,
         envSeedHex: String,
-        proxyCredentials: ProxyCredentials? = null,
     ): String {
         // envId 会写进注释行并成为内核目录名:在这里(清单文本的唯一出口)再兜底校验一次,
         // 非法直接抛 IllegalArgumentException(消息可读),杜绝换行/路径字符混进清单。
@@ -90,9 +93,10 @@ object EnvSwitches {
         lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
 
         // 每环境网络出口(0020/0038):代理 / DoH / QUIC,三个开关只被浏览器进程消费。
-        // 带账号密码的代理(0038)把 user:pass 以 URL 百分号编码内嵌进代理串,
-        // 内核剥出后装进本环境 NetworkContext 的 HttpAuthCache,407 自动应答。
-        proxyOf(profile.network, proxyCredentials)?.let { lines += "--fingerprint-proxy=$it" }
+        // P2-3:落盘清单只写 scheme://host:port;代理账密不在磁盘上,启动时由
+        // [withProxyCredentials] 在内存里拼成 user:pass@(内核 0038 剥出后装进本环境
+        // NetworkContext 的 HttpAuthCache,407 自动应答)。
+        proxyOf(profile.network)?.let { lines += "--fingerprint-proxy=$it" }
         dohTemplateOf(profile.network.doh)?.let { lines += "--fingerprint-doh-template=$it" }
         if (!profile.network.quic) {
             // schema 默认 quic=false(指纹安全):HTTP3 的 SETTINGS/帧序与 UA 版本绑定,
@@ -239,6 +243,44 @@ object EnvSwitches {
             ?: ""
         return "$type://$userInfo$hostPart:${network.proxyPort}"
     }
+
+    /**
+     * 启动时用的**运行时**清单:在 [render] 输出(落盘版本,无凭据)的基础上,把
+     * Keystore Vault 解出的代理账密以 userinfo 形式拼进 `--fingerprint-proxy=...` 那一行。
+     *
+     * 结果只允许放进 Intent extra(`aurora.envSwitches`)交给内核,绝不写盘、不进日志/诊断。
+     * 没有凭据(或直连、SOCKS5 不支持账密)时原样返回 [switches]。
+     */
+    fun withProxyCredentials(
+        switches: String,
+        network: NetworkSettings,
+        credentials: ProxyCredentials?,
+    ): String {
+        if (credentials == null) return switches
+        val withCreds = proxyOf(network, credentials) ?: return switches
+        if (withCreds == proxyOf(network)) return switches
+        val runtimeLine = "--fingerprint-proxy=$withCreds"
+        var replaced = false
+        val out = switches.lineSequence().map { line ->
+            if (!replaced && line.trim().startsWith("--fingerprint-proxy=")) {
+                replaced = true
+                runtimeLine
+            } else {
+                line
+            }
+        }.toList()
+        return if (replaced) out.joinToString("\n") else switches
+    }
+
+    /** URL userinfo 匹配:`scheme://userinfo@`,userinfo 里不含 `/`、`?`、`#`、`@` 或空白。 */
+    private val USERINFO_RE = Regex("([A-Za-z][A-Za-z0-9+.\\-]*://)([^/@?#\\s]+)@")
+
+    /**
+     * 日志/诊断脱敏(P2-3):把文本里任何 `scheme://user[:pass]@` 的 userinfo 换成 `***`,
+     * 例如 `--fingerprint-proxy=http://u:p%40ss@host:8080` → `--fingerprint-proxy=http://***@host:8080`。
+     * 已落盘的旧版清单、Toast/日志文本在展示或回读前都先走这里。
+     */
+    fun redactSecrets(text: String): String = USERINFO_RE.replace(text) { m -> "${m.groupValues[1]}***@" }
 
     /**
      * userinfo 百分号编码:保留 unreserved 字符(A-Z a-z 0-9 - . _ ~),其余按

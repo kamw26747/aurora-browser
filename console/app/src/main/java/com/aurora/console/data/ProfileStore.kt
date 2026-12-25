@@ -51,8 +51,10 @@ class ProfileStore(context: Context) {
 
     /**
      * 0038:读取/写入某环境的代理账号密码。凭据不写进 profile JSON,只存
-     * [ProxyCredentialVault](Keystore AES-GCM);渲染清单时由 EnvWriter 取出拼进
-     * `--fingerprint-proxy`。必须在 [save] 之前调用,EnvWriter.write 才会带上。
+     * [ProxyCredentialVault](Keystore AES-GCM)。
+     *
+     * P2-3:EnvWriter.write 落盘的清单不再含凭据;凭据只在启动时由 ShellLauncher
+     * 经 [EnvWriter.proxyCredentials] 取出、在内存里拼进运行时参数(aurora.envSwitches)。
      */
     fun proxyCredentials(envId: String): ProxyCredentials? {
         if (!AuroraEnvPaths.isValidEnvId(envId)) return null
