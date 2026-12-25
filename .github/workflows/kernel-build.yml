@@ -341,50 +341,13 @@ jobs:
           exit 0
 
       # 打包并上传本分片的 ccache 增量(完成/超时/失败都存,保住已编进度)
+      # 具体逻辑在 scripts/publish_ccache_lane.sh:打包前重读远端 state 防旧基线覆盖,
+      # added=0 时跳过上传;上传前复核 gen 防并发 --clobber 互相覆盖。
       - name: Pack & upload shard ccache lane
         if: always() && steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          LANE="s${{ matrix.shard }}"
-          LANE_RELEASE="${CCACHE_RELEASE}-${LANE}"
-          DL="$RUNNER_TEMP/dl-${LANE}"
-          OUT="$RUNNER_TEMP/ccache-out-${LANE}"
-          mkdir -p "$DL" "$OUT"
-
-          GEN=1
-          MERGE_IN=()
-          if [ -f "$DL/state.json" ]; then
-            PREV_GEN=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$DL/state.json")
-            GEN=$((PREV_GEN + 1))
-            if [ -f "$RUNNER_TEMP/manifests/${LANE}.json" ]; then
-              MERGE_IN+=("$RUNNER_TEMP/manifests/${LANE}.json")
-            fi
-          fi
-          if [ -f "$RUNNER_TEMP/manifests/main.json" ]; then
-            MERGE_IN+=("$RUNNER_TEMP/manifests/main.json")
-          fi
-          OLD_MANIFEST=""
-          if [ "${#MERGE_IN[@]}" -gt 0 ]; then
-            python3 tools/ccache_relay.py merge-manifests --out "$RUNNER_TEMP/merged-old-${LANE}.json" "${MERGE_IN[@]}"
-            OLD_MANIFEST="$RUNNER_TEMP/merged-old-${LANE}.json"
-          fi
-          echo "lane pack: prev_gen=$((GEN - 1)) -> gen=$GEN old_manifest=${OLD_MANIFEST:-none}"
-
-          python3 tools/ccache_relay.py pack \
-            --ccache-dir "$CCACHE_DIR" --out-dir "$OUT" --gen "$GEN" \
-            --chromium-rev "$CHROMIUM_REV" --compressor zstd \
-            ${OLD_MANIFEST:+--old-manifest "$OLD_MANIFEST"} \
-            --prev-state "$DL/state.json" | tee "$OUT/pack-result.json"
-
-          if ! gh release view "$LANE_RELEASE" >/dev/null 2>&1; then
-            gh release create "$LANE_RELEASE" --prerelease \
-              --title "ccache relay lane ${LANE} for $CHROMIUM_REV" \
-              --notes "并行分片 ${LANE} 的 ccache 车道(自动维护,请勿手工修改)。"
-          fi
-          gh release upload "$LANE_RELEASE" "$OUT"/* --clobber
-          echo "uploaded $(find "$OUT" -maxdepth 1 -type f | wc -l) asset(s) to $LANE_RELEASE"
+        run: bash scripts/publish_ccache_lane.sh "s${{ matrix.shard }}" "$RUNNER_TEMP/manifests/main.json"
 
       # 真实失败:写熔断标记到主 Release(后续所有 job 的 probe 都会看见)+ 日志尾部
       - name: Propagate build failure
@@ -640,57 +603,25 @@ jobs:
             "dist/${APK_SHA_ASSET}" \
             "dist/${BUILD_INFO_ASSET}" --clobber
 
-      # 打包并上传 ccache delta(仅在尚未产出 APK 时需要;失败也要上传以保留进度)
+      # 打包并上传 ccache delta:出包成功(have_apk=true)、预算用尽、真实失败都要上传,
+      # 否则成功编译出的新条目会随 runner 销毁,下次同 rev 构建永远命不中。
+      # 仅当 ninja 从未运行(恢复/拉源码/gn gen/预算步骤失败,steps.build.outcome=skipped)
+      # 时跳过,避免空 ccache 打出无意义的 state/manifest。
       - name: Pack & upload ccache delta
-        if: always() && steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true' && steps.collect.outputs.have_apk != 'true'
+        if: always() && steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true' && steps.build.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          DL="$RUNNER_TEMP/dl-main"
-          OUT="$RUNNER_TEMP/ccache-out"
-          mkdir -p "$DL" "$OUT"
-
-          GEN=1
-          OLD_MANIFEST=""
-          if [ -f "$DL/state.json" ]; then
-            GEN=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)) + 1)' "$DL/state.json")
-            PREV_GEN=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("gen", 0)))' "$DL/state.json")
-            CAND="manifest-$(printf '%04d' "$PREV_GEN").json"
-            if [ -f "$RUNNER_TEMP/manifests/main.json" ]; then
-              OLD_MANIFEST="$RUNNER_TEMP/manifests/main.json"
-            elif gh release download "$CCACHE_RELEASE" --pattern "$CAND" --dir "$DL" --clobber 2>/dev/null; then
-              OLD_MANIFEST="$DL/$CAND"
-            fi
-          fi
-          # 分片模式:把各分片车道的 manifest 一并视为"已覆盖条目",避免把车道里
-          # 已经存在的缓存条目当新条目重复打包进主车道
+          # 分片模式(shards != 1,含负值 -K):把各分片车道的 manifest 一并视为
+          # "已覆盖条目",避免把车道里已经存在的缓存条目当新条目重复打包进主车道
+          EXTRA_MANIFESTS=()
           if [ "${{ inputs.shards }}" != "1" ] && [ -n "${{ inputs.shards }}" ]; then
-            MERGE_IN=()
-            [ -n "$OLD_MANIFEST" ] && MERGE_IN+=("$OLD_MANIFEST")
             shopt -s nullglob
-            for mf in "$RUNNER_TEMP"/manifests/s*.json; do MERGE_IN+=("$mf"); done
+            EXTRA_MANIFESTS=("$RUNNER_TEMP"/manifests/s*.json)
             shopt -u nullglob
-            if [ "${#MERGE_IN[@]}" -gt 0 ]; then
-              python3 tools/ccache_relay.py merge-manifests --out "$RUNNER_TEMP/merged-old.json" "${MERGE_IN[@]}"
-              OLD_MANIFEST="$RUNNER_TEMP/merged-old.json"
-            fi
           fi
-          echo "ccache pack: prev_gen=$((GEN - 1)) -> gen=$GEN old_manifest=${OLD_MANIFEST:-none}"
-
-          python3 tools/ccache_relay.py pack \
-            --ccache-dir "$CCACHE_DIR" --out-dir "$OUT" --gen "$GEN" \
-            --chromium-rev "$CHROMIUM_REV" --compressor zstd \
-            ${OLD_MANIFEST:+--old-manifest "$OLD_MANIFEST"} \
-            --prev-state "$DL/state.json" | tee "$OUT/pack-result.json"
-
-          if ! gh release view "$CCACHE_RELEASE" >/dev/null 2>&1; then
-            gh release create "$CCACHE_RELEASE" --prerelease \
-              --title "ccache relay for $CHROMIUM_REV" \
-              --notes "ccache 增量接力缓存(自动维护,请勿手工修改)。协议见 docs/03-内核构建流水线.md §3。"
-          fi
-          gh release upload "$CCACHE_RELEASE" "$OUT"/* --clobber
-          echo "uploaded $(find "$OUT" -maxdepth 1 -type f | wc -l) asset(s)"
+          bash scripts/publish_ccache_lane.sh main "${EXTRA_MANIFESTS[@]}"
 
       # 真实构建失败:上传熔断标记 + 日志尾部,然后让本 stage 标记失败
       # 注意:步骤 if 未写状态函数时会隐式加 success(),此时前面已失败,必须显式 always()
