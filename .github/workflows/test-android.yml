@@ -1041,7 +1041,7 @@ jobs:
           fi
 
           # ---- report JSON assertions (reports must exist and carry expected persona) ----
-          while IFS='\t' read -r st name detail; do
+          while IFS=$'\t' read -r st name detail; do
             if [ "$st" = "PASS" ]; then assert_ok "$name :: $detail"; else assert_fail "$name :: $detail"; fi
           done < <(python3 - "$OUT" "$ENV_A" "$ENV_B" "$PROXY_ENV" <<'PY_AURORA_ASSERT'
           import json, os, sys
