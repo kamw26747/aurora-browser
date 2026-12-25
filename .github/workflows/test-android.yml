@@ -1316,7 +1316,7 @@ jobs:
             echo "Console gradle build/test failed"; tail -160 /tmp/aurora-out/console-build.log; exit 1; }
           ls -l app/build/outputs/apk/debug app/build/outputs/apk/release
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/aurora-apk/aurora-console-debug-smoke.apk
-          RELEASE_UNSIGNED="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          RELEASE_UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | sort | head -1)"
           cp "$RELEASE_UNSIGNED" /tmp/aurora-apk/aurora-console-release-unsigned.apk
           # 一次性 keystore 只为在模拟器上安装 release 烟雾包(不是发布签名,固定一次性口令不涉密)
           keytool -genkeypair -keystore /tmp/aurora-apk/smoke-release.keystore \
