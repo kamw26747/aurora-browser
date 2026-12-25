@@ -12,7 +12,7 @@
 | --- | --- |
 | `.github/workflows/publish-android.yml` | 独立发布 workflow：`dry-run` job（不取 secrets）与 `publish` job（`environment: release`） |
 | `release/publish_android.sh` | 发布主脚本：来源校验 → 去 v1 旧签名 → zipalign → apksigner 签名（v2/v3）→ 验签+指纹比对 → 生成资产与 build-info；`--dry-run` 不读 secrets、不写文件 |
-| `release/check_apk_signature.sh` | 用 `apksigner verify --verbose --print-certs` 验签，确认 v2/v3=true、单一签名者，并比对证书 SHA-256 |
+| `release/check_apk_signature.sh` | 用 `apksigner verify --min-sdk-version 24 --verbose --print-certs` 验签，确认 v2/v3=true、单一签名者，并比对证书 SHA-256 |
 | `release/cert_utils.sh` | 指纹规范化与 expected 文件解析（被上面脚本 source） |
 | `release/gen_expected_cert_sha256.sh` | 从 PEM/DER 证书或已签名 APK 生成 64 位小写 SHA-256 指纹 |
 | `release/version_props.py` | `release/version.properties` 的读取/校验/`plan`/`bump` |
@@ -102,7 +102,7 @@ python3 release/version_props.py plan --chromium-rev b31e66e88d4469faff21e271113
 
 来源优先级：`apk_url` > `run_id`（artifact）> Release 资产（默认 `aurora-<chromium_rev>` 的 `aurora-chrome-x64.apk`）。若都不提供，真实发布走默认 Release 资产；dry-run 只打印这个计划。
 
-签名参数：先删除旧 v1 签名文件（`META-INF/*.SF|*.RSA|*.DSA|*.EC` 与 `MANIFEST.MF`）→ `zipalign -p -f 4` → `apksigner sign --min-sdk-version 29 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false` → `apksigner verify --verbose --print-certs` 检查 v2/v3、单一签名者、证书 SHA-256 与 `release/expected-cert-sha256.txt`（及非空的 `POLYDACT_CERT_SHA256`）一致；任何不一致立即失败且不发布。
+签名参数：先删除旧 v1 签名文件（`META-INF/*.SF|*.RSA|*.DSA|*.EC` 与 `MANIFEST.MF`）→ `zipalign -p -f 4` → `apksigner sign --min-sdk-version 29 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false` → `apksigner verify --min-sdk-version 24 --verbose --print-certs`（APK manifest minSdk=29，默认验签只验 v3 并把 v2 报 false，必须显式压到 24 才能同时验证 v2/v3 签名块）检查 v2/v3、单一签名者、证书 SHA-256 与 `release/expected-cert-sha256.txt`（及非空的 `POLYDACT_CERT_SHA256`）一致；任何不一致立即失败且不发布。
 
 发布产物（Release tag `polydact-<chromium_rev 前 12 位>`，如 `polydact-b31e66e88d44`）：
 
@@ -138,7 +138,7 @@ python3 -m unittest discover -s tools/tests -v
 6. **真实发布**：再次 Run workflow，`dry_run=false`，等待 `release` environment 审批通过。job 会依次：校验分支/rev → 下载未签 APK → 安装 Android build-tools 35.0.0 → 签名并验签/比对指纹 → 创建 tag 与 Release 并上传 3 个资产 → 回写 `release/version.properties` 并 push 到 `main`。
 7. **发布后验收**：
    - Release 页面 `polydact-<rev12>` 下存在 3 个资产；`polydact-build-info-x64.txt` 中 `versionCode` 为本次版本、`cert_sha256` 与登记一致；
-   - 下载 APK 后本地验签：`apksigner verify --verbose --print-certs polydact-browser-x64.apk`，v2/v3 为 `true`、`Signer #1 certificate SHA-256 digest` 等于登记指纹；或 `release/check_apk_signature.sh polydact-browser-x64.apk release/expected-cert-sha256.txt`；
+   - 下载 APK 后本地验签：`apksigner verify --min-sdk-version 24 --verbose --print-certs polydact-browser-x64.apk`，v2/v3 为 `true`、`Signer #1 certificate SHA-256 digest` 等于登记指纹；或 `release/check_apk_signature.sh polydact-browser-x64.apk release/expected-cert-sha256.txt`；
    - 确认 `main` 上 `release/version.properties` 的 `versionCode` 已 +1，提交信息为 `chore(release): bump versionCode after polydact-<rev12>`；
    - 如需更新 `aurora` 发布说明/下载链接，另行处理（本流水线不改 `test-android.yml` 或 `kernel-build.yml`）。
 

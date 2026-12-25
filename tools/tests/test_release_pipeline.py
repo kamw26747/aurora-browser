@@ -91,6 +91,10 @@ def make_fake_apksigner(path: Path, fp: str) -> None:
         #!/usr/bin/env bash
         set -euo pipefail
         if [ "${{1:-}}" = "verify" ]; then
+          case " $* " in
+            *" --min-sdk-version 24 "*) ;;
+            *) echo "fake apksigner: verify missing --min-sdk-version 24" >&2; exit 13 ;;
+          esac
           if [ "${{FAKE_VERIFY_RC:-0}}" != "0" ]; then
             echo "DOES NOT VERIFY" >&2
             exit "${{FAKE_VERIFY_RC}}"
