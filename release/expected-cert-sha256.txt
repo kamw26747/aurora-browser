@@ -13,4 +13,4 @@
 # validity_days=10000
 #
 # Placeholder until the keystore exists; real publish fails while this is set.
-REPLACE_WITH_64_HEX_SHA256_FROM_KEYTOOL
+a862a993e0a9a398d2ccc0acc0295958e36145d5547351e31f67f148e6f57ddd
