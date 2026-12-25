@@ -185,7 +185,7 @@ index fce1a97..2a7afe5 100644
 +
  V8OrientationType ScreenOrientation::type() const {
 +  if (AuroraDesktopOrientationEnabled()) {
-+    return V8OrientationType::Enum::kLandscapePrimary;
++    return V8OrientationType(V8OrientationType::Enum::kLandscapePrimary);
 +  }
    return V8OrientationType(OrientationTypeToV8Enum(type_));
  }
