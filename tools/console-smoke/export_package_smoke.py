@@ -110,10 +110,21 @@ def text(r):
     return (r.stdout or b"").decode("utf-8", "replace") + (r.stderr or b"").decode("utf-8", "replace")
 
 
+def _is_shell_error(out):
+    """该 adb/模拟器组合下,失败的 cat/run-as 可能以 rc=0 把错误文本写到 stdout;
+    这里按内容识别,避免把错误消息当成文件内容(否则会误判文件仍存在/内容变了)。"""
+    head = out[:300]
+    return (head.startswith(b"cat:") or head.startswith(b"run-as:") or
+            b"No such file or directory" in head or b"Permission denied" in head or
+            b"not debuggable" in head)
+
+
 def run_as(rel_path):
-    """读取应用私有文件(经 run-as);失败返回 None。"""
+    """读取应用私有文件(经 run-as);不存在/失败返回 None。"""
     r = adb("exec-out", "run-as", PKG, "cat", rel_path, timeout=30)
     if r.returncode != 0 or not r.stdout:
+        return None
+    if _is_shell_error(r.stdout):
         return None
     return r.stdout
 
@@ -121,6 +132,21 @@ def run_as(rel_path):
 def write_run_as(rel_path, data):
     r = shell("run-as %s sh -c 'cat > %s'" % (PKG, rel_path), data=data, timeout=30)
     return r.returncode == 0
+
+
+def console_pid():
+    """返回 com.aurora.console 当前进程号(无进程/异常返回空串)。"""
+    out = text(shell("pidof %s" % PKG, timeout=20)).strip()
+    if out and out.split()[0].isdigit():
+        return out.split()[0]
+    out = text(shell("ps -A | grep %s" % PKG, timeout=20)).strip()
+    for line in out.splitlines():
+        if PKG in line and "grep" not in line:
+            parts = line.split()
+            for i in range(1, min(len(parts), 4)):
+                if parts[i].isdigit():
+                    return parts[i]
+    return ""
 
 
 def profile_path(env_id):
@@ -136,10 +162,12 @@ def switches_path(env_id):
 def dump_ui(save_as=None):
     last = ""
     for _ in range(4):
-        adb("shell", "uiautomator dump /sdcard/aurora_export_ui.xml", timeout=45)
+        # 先删旧文件:uiautomator dump 失败时不会留下上一次的 XML(避免读到过期界面)。
+        shell("rm -f /sdcard/aurora_export_ui.xml", timeout=30)
+        d = adb("shell", "uiautomator dump /sdcard/aurora_export_ui.xml", timeout=45)
         r = adb("exec-out", "cat", "/sdcard/aurora_export_ui.xml", timeout=45)
         xml = (r.stdout or b"").decode("utf-8", "replace")
-        if r.returncode == 0 and xml.lstrip().startswith("<?xml"):
+        if r.returncode == 0 and xml.lstrip().startswith("<?xml") and not _is_shell_error((r.stdout or b"")[:300]):
             if save_as:
                 try:
                     with open(os.path.join(EVID, save_as), "w", encoding="utf-8") as f:
@@ -147,7 +175,7 @@ def dump_ui(save_as=None):
                 except OSError:
                     pass
             return xml
-        last = xml or text(r)
+        last = (text(d).strip() + "\n" + (xml or text(r)))[:4000]
         time.sleep(0.7)
     try:
         with open(os.path.join(EVID, "ui-dump-error.txt"), "w", encoding="utf-8") as f:
@@ -353,10 +381,10 @@ def delete_download_copies():
 def read_download_any():
     for p in DOWNLOAD_CANDIDATES:
         r = adb("exec-out", "cat", p, timeout=30)
-        if r.returncode == 0 and r.stdout:
+        if r.returncode == 0 and r.stdout and not _is_shell_error(r.stdout):
             return p, r.stdout
         r2 = shell("su 0 cat %s" % p, timeout=30)
-        if r2.returncode == 0 and r2.stdout:
+        if r2.returncode == 0 and r2.stdout and not _is_shell_error(r2.stdout):
             return p, r2.stdout
     return None, None
 
@@ -580,8 +608,27 @@ def debug_phase():
           "pm clear removed profile JSON files")
     check(run_as(switches_path(ENV_A)) is None and run_as(switches_path(ENV_B)) is None,
           "pm clear removed switches files")
-    shell("am start -W -n %s/%s" % (PKG, ACT), timeout=60)
-    empty = wait_for("还没有环境", timeout=50, exact=True) and wait_for("0 个环境", timeout=15, exact=True)
+    # pm clear 会异步移除旧任务;立刻 am start 会被 remove-task 竞态把新进程一起杀掉
+    # (logcat: "Destroy timeout of remove-task ... Killing <pid> ... remove task")。
+    # 所以先等清理稳定、force-stop,再反复冷启动直到进程稳定存活。
+    time.sleep(4)
+    shell("am force-stop %s" % PKG, timeout=30)
+    time.sleep(1.0)
+    launched_pid = ""
+    for attempt in range(4):
+        shell("am start -W -n %s/%s" % (PKG, ACT), timeout=60)
+        time.sleep(2.5)
+        pid = console_pid()
+        time.sleep(1.0)
+        alive = console_pid()
+        log("relaunch attempt %d pid=%r alive=%r" % (attempt + 1, pid, alive))
+        if pid and alive:
+            launched_pid = alive
+            break
+        time.sleep(3.0)
+    check(bool(launched_pid), "console process relaunched and stayed alive after pm clear",
+          "pid=%s" % launched_pid)
+    empty = wait_for("还没有环境", timeout=60, exact=True) and wait_for("0 个环境", timeout=15, exact=True)
     check(empty, "relaunched console shows empty environment list after pm clear")
     dump_ui(save_as="04-list-after-clear.xml")
     snap("04-list-after-clear.png")
