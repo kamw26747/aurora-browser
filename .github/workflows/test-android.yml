@@ -805,16 +805,22 @@ jobs:
           adb logcat -c >/dev/null 2>&1 || true
           chrome_state 05-before-direct-switch
           launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=switch-android-intent" "$OUT/launch-switch-android-intent.txt"
+          # 0055: 直发 Intent 换环境后内核用 AlarmManager 约 1s 自启新环境,采样 15s 看 pid
+          # 从旧进程 -> 空 -> 新进程的自动重启;并等自检页回报。
           : > "$OUT/direct-switch-pid-timeline.txt"
-          for i in $(seq 0 39); do
+          for i in $(seq 0 74); do
             echo "$(date -u +%FT%TZ.%3N) step=$i chrome_pid=[$(getpid "$CHROME_PKG")]" >> "$OUT/direct-switch-pid-timeline.txt"
             sleep 0.2
           done
+          wait_report "switch-android-intent" 60 || { dismiss_popups; sleep 1; }
+          sleep 2
+          snap 08b-direct-switch
+          dumpui 08b-direct-switch
           lc 05-direct-switch
           chrome_state 06-after-direct-switch
           echo "--- direct switch pid timeline (dedup) ---"; awk '!seen[$4]++' "$OUT/direct-switch-pid-timeline.txt" | head -30
           echo "--- direct switch filtered log ---"
-          grep -Ei 'AuroraChrome|AuroraEnv|env changed|envId|ENV_SWITCH|STOP_ENV|Aurora' "$OUT/logcat-05-direct-switch-filtered.txt" | tail -120 || true
+          grep -Ei 'AuroraChrome|AuroraEnv|env changed|envId|ENV_SWITCH|STOP_ENV|Aurora|self-relaunch|fingerprint-proxy' "$OUT/logcat-05-direct-switch-filtered.txt" | tail -120 || true
           ls -l "$OUT/reports/switch-android-intent.json" 2>&1 || true
 
           mark "cold launch Android env A + probe"
@@ -830,6 +836,45 @@ jobs:
           chrome_state 07-android-cold
           lc 07-android-cold
           head -30 "$OUT/launch-android-cold.txt"
+
+          mark "untrusted caller probe: adb shell am start with commandLineArgs (0056)"
+          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
+          sleep 2
+          adb logcat -c >/dev/null 2>&1 || true
+          {
+            echo "time=$(date -u +%FT%TZ)"
+            echo "env=$ENV_A"
+            echo "url=$PROBE_BASE?tag=untrusted-cmdline"
+            echo "extra=--esa commandLineArgs '--user-agent=EvilAuroraTest/1.0' (adb shell uid,期望被内核拒绝)"
+          } > "$OUT/launch-untrusted-cmdline.txt"
+          sw_u=$(grep -v '^[[:space:]]*#' "$OUT/switches-android-after.txt" | grep -v '^[[:space:]]*$' | tr -d '\r' | paste -sd, -)
+          swq_u="${sw_u//\'/\'\\\'\'}"
+          timeout 45 adb shell "am start -W -a android.intent.action.VIEW -d '$PROBE_BASE?tag=untrusted-cmdline' -n $CHROME_PKG/$CHROME_ACT --es aurora.envId '$ENV_A' --esa aurora.envSwitches '$swq_u' --esa commandLineArgs '--user-agent=EvilAuroraTest/1.0'" >> "$OUT/launch-untrusted-cmdline.txt" 2>&1 || true
+          wait_report "untrusted-cmdline" 90 || { dismiss_popups; sleep 1; }
+          sleep 1
+          snap 09b-untrusted-cmdline
+          lc 09-untrusted-cmdline
+          head -30 "$OUT/launch-untrusted-cmdline.txt"
+          echo "--- rejected commandLineArgs evidence ---"
+          grep -E 'rejected commandLineArgs|commandLineArgs accepted' "$OUT/logcat-09-untrusted-cmdline.txt" | tail -10 || true
+
+          mark "P2 hardening assertions"
+          {
+            echo "[0055] direct switch pid timeline (dedup):"
+            awk '!seen[$4]++' "$OUT/direct-switch-pid-timeline.txt" | head -20 || true
+            echo "[0055] self-relaunch logs:"
+            grep -hE 'self-relaunch scheduled|self-relaunch for current env|env changed in same process' "$OUT"/logcat-*.txt 2>/dev/null | tail -12 || true
+            echo "[0054] fingerprint-proxy lines on disk (kernel copies, must have no userinfo):"
+            grep -hE -- '--fingerprint-proxy=' "$OUT"/switches-*.txt 2>/dev/null | sort -u | head -10 || true
+            echo "switches files containing '@' after --fingerprint-proxy (must be empty):"
+            grep -lE -- '--fingerprint-proxy=.*@' "$OUT"/switches-*.txt 2>/dev/null || echo "  none"
+            echo "[0054] runtime proxy source log:"
+            grep -hE 'fingerprint-proxy source=' "$OUT"/logcat-*.txt 2>/dev/null | tail -6 || true
+            echo "[0056] rejected commandLineArgs lines: $(grep -h 'rejected commandLineArgs' "$OUT"/logcat-09-untrusted-cmdline.txt 2>/dev/null | wc -l)"
+            grep -hm1 'rejected commandLineArgs' "$OUT"/logcat-09-untrusted-cmdline.txt 2>/dev/null || true
+            echo "[0056] untrusted-cmdline UA (must NOT contain EvilAuroraTest):"
+            python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d.get('userAgent'))" "$OUT/reports/untrusted-cmdline.json" 2>/dev/null || echo "MISSING"
+          } | tee "$OUT/hardening-assertions.txt"
 
           mark "final state"
           adb shell dumpsys activity activities > "$OUT/dumpsys-activities-final.txt" 2>&1 || true
@@ -874,7 +919,7 @@ jobs:
               print("  visualViewport:", json.dumps(d.get("visualViewport"), ensure_ascii=False))
               for k in ("uaDataLowError","uaDataHighError","webglError","fontsError","fonts2Error","mediaDevicesError"):
                   if d.get(k): print(f"  {k}: {d[k]}")
-          for tag in ("win-direct", "switch-android-intent", "android-cold"):
+          for tag in ("win-direct", "switch-android-intent", "android-cold", "untrusted-cmdline"):
               summarize(tag)
           PY
           } 2>&1 | tee "$OUT/summary.txt"

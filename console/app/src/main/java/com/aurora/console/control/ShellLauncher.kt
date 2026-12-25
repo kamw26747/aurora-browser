@@ -1,6 +1,7 @@
 package com.aurora.console.control
 
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -519,7 +520,16 @@ class ShellLauncher(
         }
 
     private fun startChrome(intent: Intent, envId: String): Boolean = runCatching {
-        context.startActivity(intent)
+        // P2-3:内核 0056 按 getLaunchedFromUid/getLaunchedFromPackage 校验 commandLineArgs
+        // 调用方;API 34+ 这里显式共享启动方身份,内核才认得出 Console(旧系统内核读到的
+        // launchedFromUid 本来就是 Console uid,无需处理)。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val options = ActivityOptions.makeBasic()
+            options.setShareIdentityEnabled(true)
+            context.startActivity(intent, options.toBundle())
+        } else {
+            context.startActivity(intent)
+        }
         slotPrefs.edit().putString(KEY_CHROME_OWNER, envId).apply()
         true
     }.getOrElse {

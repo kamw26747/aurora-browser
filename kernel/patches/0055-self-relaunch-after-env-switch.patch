@@ -1,0 +1,181 @@
+From 0055005500550055005500550055005500550055 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:30:19 +0800
+Subject: [PATCH] self-relaunch new env after in-process env switch
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Aurora(0055): 直发 Intent 热切环境后自动重启加载新环境。
+现状:Console 内部切环境正常(0044 广播 → Console 700ms 后冷启),但直接发 Intent
+(adb shell am start ... --es aurora.envId)热切只杀进程、pid 变空、不 relaunch,
+需要 Console force-stop 再冷启。风控/调试脚本直发 Intent 切环境会卡死。
+改动(内核侧,不动 Console 契约):
+- maybeBlockAuroraEnvChange:换 envId 杀进程前,用 AlarmManager 排一次约 1s 后的
+  PendingIntent.getActivity,把触发换环境的同一条 Intent(新 envId/envSwitches/
+  URL)交给新进程冷启;Intent 带 aurora.selfRelaunch 标记。
+- 防循环:带 selfRelaunch 标记的 Intent 再次走到换环境时不再排新 alarm;目标 env
+  已是当前 env 时直接吞掉(return true),不开重复标签页。
+- 防双起:Console 在跑时它 700ms 先冷启成功,内核 alarm 约 1s 后到达被上面的
+  "同 env 吞掉"分支消费,不会起第二个进程/任务。
+- API 34+ 对 PendingIntent 用 ActivityOptions.setPendingIntentBackgroundActivityStartMode
+  (MODE_BACKGROUND_ACTIVITY_START_ALLOWED)放行后台拉起;Chrome manifest 补
+  android.permission.USE_EXACT_ALARM,canScheduleExactAlarms() 为 false 时退化为
+  setAndAllowWhileIdle。
+- 自启 Intent 剥掉 commandLineArgs(非可信发送方,0056 会拒),保留 aurora.* extras。
+---
+ chrome/android/java/AndroidManifest.xml       |  2 +
+ .../init/AsyncInitializationActivity.java     | 93 ++++++++++++++++++-
+ 2 files changed, 94 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 188d020..0fa9a9d 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -107,6 +107,8 @@ by a child template that "extends" this file.
+     -->
+     <uses-permission android:name="android.permission.REPOSITION_SELF_WINDOWS"/>
+     <uses-permission android:name="android.permission.USE_CREDENTIALS"/>
++    <!-- Aurora(0055): 换环境热切后的自启(AlarmManager 精确闹钟,约 1s 后拉起新环境)。 -->
++    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+     <uses-permission-sdk-23 android:name="android.permission.USE_BIOMETRIC"/>
+     <uses-permission-sdk-23 android:name="android.permission.USE_FINGERPRINT"/>
+     <uses-permission android:name="android.permission.VIBRATE"/>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 4bb7706..8f5d6a7 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -7,9 +7,14 @@ package org.chromium.chrome.browser.init;
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import android.annotation.SuppressLint;
++import android.app.ActivityOptions;
++import android.app.AlarmManager;
++import android.app.PendingIntent;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.res.Configuration;
++import android.net.Uri;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.PersistableBundle;
+@@ -123,6 +128,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // Aurora(0054): 代理凭据(userinfo)不落盘,完整值只留在进程命令行。
+     private static final String AURORA_PROXY_SWITCH_PREFIX = "--fingerprint-proxy=";
+     private static final String AURORA_PROXY_SWITCH_NAME = "fingerprint-proxy";
++    // Aurora(0055): 直发 Intent 热切环境后的自启(AlarmManager)与防循环标记。
++    private static final String AURORA_EXTRA_SELF_RELAUNCH = "aurora.selfRelaunch";
++    private static final int AURORA_RELAUNCH_REQUEST_CODE = 0x41555231;
++    private static final long AURORA_RELAUNCH_DELAY_MS = 1000L;
+ 
+     private static volatile @Nullable String sAuroraEnvId;
+     private static volatile boolean sAuroraEnvApplied;
+@@ -646,7 +655,17 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         if (!sAuroraEnvApplied) return false;
+         String currentEnvId = sAuroraEnvId;
+         String newEnvId = newIntent.getStringExtra(AURORA_ENV_ID_KEY);
+-        if (newEnvId == null || newEnvId.isEmpty() || newEnvId.equals(currentEnvId)) {
++        if (newEnvId == null || newEnvId.isEmpty()) {
++            return false;
++        }
++        // Aurora(0055): 内核自排的换环境自启 Intent(带 selfRelaunch 标记)。若目标环境
++        // 已是本进程当前环境(Console 已先一步冷启成功 / 重复投递),吞掉防双起与重复开页。
++        boolean selfRelaunch = newIntent.getBooleanExtra(AURORA_EXTRA_SELF_RELAUNCH, false);
++        if (newEnvId.equals(currentEnvId)) {
++            if (selfRelaunch) {
++                Log.i(AURORA_TAG, "self-relaunch for current env %s consumed", newEnvId);
++                return true;
++            }
+             return false;
+         }
+         Log.w(
+@@ -654,6 +673,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 "env changed in same process (%s -> %s), finishing and killing process",
+                 currentEnvId,
+                 newEnvId);
++        // Aurora(0055): Console 没在跑(直发 Intent 热切 / Console 被停)时没人补发冷启;
++        // 结束旧进程前用 AlarmManager 排一次自启(约 1s 后拉起同一条 Intent,由新进程
++        // 按新 envId/envSwitches 冷启)。自启 Intent 自带标记,再次走到这里不会再排
++        // 新 alarm,杜绝死循环;Console 在跑时它 700ms 后先冷启,自启到达后被上面吞掉。
++        if (!selfRelaunch) {
++            scheduleAuroraSelfRelaunch(activity, newIntent, newEnvId);
++        }
+         // Aurora(0044): Android 14+ 禁用了跨应用的 killBackgroundProcesses(Console 无法先杀
+         // 旧进程),所以由内核在结束旧进程前广播通知 Console 用新 envId 重新冷启;收到广播
+         // 且匹配它发起的切换请求后 Console 会延迟 startActivity。未装 Console 时退化为
+@@ -672,6 +698,71 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return true;
+     }
+ 
++    /**
++     * Aurora(0055): 直发 Intent 热切环境后的自启:把触发换环境的 Intent(新 envId +
++     * envSwitches + URL)交给 AlarmManager 延迟约 1s 拉起,等旧任务/进程退出后由新进程
++     * 冷启。不带 commandLineArgs(自启发送方不是可信调用方,由 0056 校验;一次性开关
++     * 只在 Console 自己的冷启 Intent 里),API 34+ 显式允许 PendingIntent 后台拉起;
++     * 无精确闹钟权限时退化为非精确 alarm。
++     */
++    private static void scheduleAuroraSelfRelaunch(
++            AsyncInitializationActivity activity, Intent trigger, String newEnvId) {
++        try {
++            Intent relaunch = new Intent(trigger);
++            relaunch.setClass(activity, activity.getClass());
++            relaunch.removeExtra(AURORA_COMMAND_LINE_ARGS_KEY);
++            relaunch.putExtra(AURORA_EXTRA_SELF_RELAUNCH, true);
++            relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++            if (!Intent.ACTION_VIEW.equals(relaunch.getAction())
++                    && !Intent.ACTION_MAIN.equals(relaunch.getAction())) {
++                relaunch.setAction(Intent.ACTION_VIEW);
++                if (relaunch.getData() == null) {
++                    relaunch.setData(Uri.parse("about:blank"));
++                }
++            }
++            int flags = PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE;
++            PendingIntent pending;
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                ActivityOptions options = ActivityOptions.makeBasic();
++                options.setPendingIntentBackgroundActivityStartMode(
++                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
++                pending =
++                        PendingIntent.getActivity(
++                                activity,
++                                AURORA_RELAUNCH_REQUEST_CODE,
++                                relaunch,
++                                flags,
++                                options.toBundle());
++            } else {
++                pending =
++                        PendingIntent.getActivity(
++                                activity, AURORA_RELAUNCH_REQUEST_CODE, relaunch, flags);
++            }
++            AlarmManager alarmManager =
++                    (AlarmManager) activity.getSystemService(Context.ALARM_SERVICE);
++            if (alarmManager == null) {
++                Log.w(AURORA_TAG, "alarm service unavailable, skip self-relaunch");
++                return;
++            }
++            long triggerAt = SystemClock.elapsedRealtime() + AURORA_RELAUNCH_DELAY_MS;
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
++                    || alarmManager.canScheduleExactAlarms()) {
++                alarmManager.setExactAndAllowWhileIdle(
++                        AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending);
++            } else {
++                alarmManager.setAndAllowWhileIdle(
++                        AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending);
++            }
++            Log.i(
++                    AURORA_TAG,
++                    "self-relaunch scheduled env=%s in %dms",
++                    newEnvId,
++                    AURORA_RELAUNCH_DELAY_MS);
++        } catch (RuntimeException e) {
++            Log.w(AURORA_TAG, "self-relaunch scheduling failed: %s", String.valueOf(e));
++        }
++    }
++
+     /** Aurora(0045): 清理不随 --user-data-dir 隔离的 app 级标签缓存目录内容。 */
+     private static void clearAuroraSharedTabCache(Context context) {
+         File dataDir = context.getDataDir();
+-- 
+2.39.5
+
