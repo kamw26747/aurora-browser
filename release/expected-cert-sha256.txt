@@ -1,0 +1,16 @@
+# Polydact release signing certificate (public information only).
+# NEVER put a keystore, password, or private key in this repository.
+#
+# After generating polydact-release.jks offline, fill in its certificate
+# SHA-256 fingerprint below (single 64-char lowercase hex value) and commit:
+#   keytool -list -v -keystore polydact-release.jks -alias polydact-release \
+#     | grep 'SHA256:'
+#   -> remove ':' and lowercase the hex string.
+#
+# Optional public metadata (kept as comments; do not treat as parsed input):
+# alias=polydact-release
+# subject=CN=Polydact, OU=Android, O=Polydact, C=CN
+# validity_days=10000
+#
+# Placeholder until the keystore exists; real publish fails while this is set.
+REPLACE_WITH_64_HEX_SHA256_FROM_KEYTOOL

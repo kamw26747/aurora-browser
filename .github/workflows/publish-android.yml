@@ -1,0 +1,304 @@
+name: publish-android
+
+# R9~R11 发布签名流水线（独立于构建，secrets 仅在 publish job 的 environment: release 中取用）。
+# - dry_run=true（默认）：只运行 dry-run job 打印计划；不读 secrets、不下载 APK、
+#   不调用 GitHub Release API、不推 tag、不改 release/version.properties。
+# - dry_run=false：仅允许在 main 上运行 publish job：
+#   下载未签 x64 APK（apk_url > run_id artifact > Release 资产）→ 用 release secrets
+#   后置重签（apksigner v2/v3）→ 验签并比对 release/expected-cert-sha256.txt →
+#   发布 Release 资产（polydact-browser-x64.apk / .sha256 / polydact-build-info-x64.txt）
+#   → 回写 release/version.properties 并提交到 main。
+#
+# 首次真实发布前，请先在 release environment 配置 secrets 并填好
+# release/expected-cert-sha256.txt；详见 release/README.md。
+
+on:
+  workflow_dispatch:
+    inputs:
+      chromium_rev:
+        description: 'Chromium 40 位 commit SHA（留空读取 kernel/CHROMIUM_VERSION）'
+        required: false
+        default: ''
+        type: string
+      run_id:
+        description: '已有构建 run 的 run_id（从其 artifact 下载未签 x64 APK）'
+        required: false
+        default: ''
+        type: string
+      artifact_name:
+        description: 'run_id 模式下的 artifact 名（留空=下载该 run 全部 artifact 后查找 .apk）'
+        required: false
+        default: ''
+        type: string
+      apk_url:
+        description: '未签 x64 APK 的直接下载 URL（优先级最高，仅支持 https://）'
+        required: false
+        default: ''
+        type: string
+      source_release_tag:
+        description: 'Release 资产来源 tag（留空默认 aurora-<chromium_rev>）'
+        required: false
+        default: ''
+        type: string
+      source_asset:
+        description: 'Release 资产来源的 APK 文件名（默认 aurora-chrome-x64.apk）'
+        required: false
+        default: 'aurora-chrome-x64.apk'
+        type: string
+      dry_run:
+        description: '干跑：只打印计划，不下载/不签名/不发布/不改版本'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: polydact-publish-${{ inputs.chromium_rev || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  dry-run:
+    name: Dry-run publish plan (no secrets)
+    if: ${{ inputs.dry_run == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (read-only)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Print publish plan (dry-run)
+        env:
+          POLYDACT_CHROMIUM_REV: ${{ inputs.chromium_rev }}
+          POLYDACT_SOURCE_RUN_ID: ${{ inputs.run_id }}
+          POLYDACT_SOURCE_ARTIFACT: ${{ inputs.artifact_name }}
+          POLYDACT_SOURCE_URL: ${{ inputs.apk_url }}
+          POLYDACT_SOURCE_RELEASE_TAG: ${{ inputs.source_release_tag }}
+          POLYDACT_SOURCE_ASSET: ${{ inputs.source_asset }}
+        run: |
+          set -euo pipefail
+          bash release/publish_android.sh --dry-run
+
+  publish:
+    name: Sign & publish Polydact x64 APK
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Validate inputs and resolve chromium revision
+        id: meta
+        env:
+          INPUT_CHROMIUM_REV: ${{ inputs.chromium_rev }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::real publish must be dispatched from main (got ${GITHUB_REF}); use dry_run=true from other refs"
+            exit 1
+          fi
+          REV="$INPUT_CHROMIUM_REV"
+          if [ -z "$REV" ]; then
+            REV="$(grep -v '^[[:space:]]*#' kernel/CHROMIUM_VERSION | grep -v '^[[:space:]]*$' | head -n 1 | tr -d '[:space:]')"
+          fi
+          REV="$(printf '%s' "$REV" | tr '[:upper:]' '[:lower:]')"
+          if ! printf '%s' "$REV" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::chromium_rev must be a 40-char hex commit SHA (got '${REV}')"
+            exit 1
+          fi
+          echo "rev=${REV}" >> "$GITHUB_OUTPUT"
+          echo "resolved chromium_rev=${REV}"
+
+      - name: Download unsigned x64 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          INPUT_APK_URL: ${{ inputs.apk_url }}
+          INPUT_SOURCE_RELEASE_TAG: ${{ inputs.source_release_tag }}
+          INPUT_SOURCE_ASSET: ${{ inputs.source_asset }}
+          CHROMIUM_REV: ${{ steps.meta.outputs.rev }}
+        run: |
+          set -euo pipefail
+          SRC_DIR="$RUNNER_TEMP/polydact-src"
+          rm -rf "$SRC_DIR"
+          mkdir -p "$SRC_DIR"
+          if [ -n "$INPUT_APK_URL" ]; then
+            case "$INPUT_APK_URL" in
+              https://*) ;;
+              *) echo "::error::apk_url must start with https://"; exit 1 ;;
+            esac
+            echo "source=url"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors \
+              --retry-delay 4 --connect-timeout 30 -o "$SRC_DIR/src.apk" "$INPUT_APK_URL"
+          elif [ -n "$INPUT_RUN_ID" ]; then
+            case "$INPUT_RUN_ID" in
+              *[!0-9]*) echo "::error::run_id must be numeric"; exit 1 ;;
+            esac
+            echo "source=run_artifact run_id=${INPUT_RUN_ID} artifact=${INPUT_ARTIFACT_NAME:-<all>}"
+            if [ -n "$INPUT_ARTIFACT_NAME" ]; then
+              gh run download "$INPUT_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+                --name "$INPUT_ARTIFACT_NAME" --dir "$SRC_DIR"
+            else
+              gh run download "$INPUT_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir "$SRC_DIR"
+            fi
+            APK_FOUND="$(find "$SRC_DIR" -maxdepth 3 -type f -name '*.apk' | sort | head -n 1)"
+            COUNT_APK="$(find "$SRC_DIR" -maxdepth 3 -type f -name '*.apk' | wc -l | tr -d ' ')"
+            if [ -z "$APK_FOUND" ]; then
+              echo "::error::no .apk found in run ${INPUT_RUN_ID} artifacts"
+              find "$SRC_DIR" -maxdepth 3 -type f | sort || true
+              exit 1
+            fi
+            if [ "$COUNT_APK" -ne 1 ]; then
+              echo "::error::multiple .apk files found in run artifacts (${COUNT_APK}); set artifact_name to select one"
+              find "$SRC_DIR" -maxdepth 3 -type f -name '*.apk' | sort
+              exit 1
+            fi
+            cp "$APK_FOUND" "$SRC_DIR/src.apk"
+          else
+            TAG="${INPUT_SOURCE_RELEASE_TAG:-aurora-${CHROMIUM_REV}}"
+            ASSET="${INPUT_SOURCE_ASSET:-aurora-chrome-x64.apk}"
+            case "$ASSET" in
+              */*|'') echo "::error::invalid source_asset (${ASSET})"; exit 1 ;;
+            esac
+            echo "source=release tag=${TAG} asset=${ASSET}"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$ASSET" --dir "$SRC_DIR" --clobber
+            if [ ! -f "$SRC_DIR/$ASSET" ]; then
+              echo "::error::release asset ${ASSET} not found in ${TAG}"
+              find "$SRC_DIR" -maxdepth 2 -type f | sort || true
+              exit 1
+            fi
+            cp "$SRC_DIR/$ASSET" "$SRC_DIR/src.apk"
+          fi
+          test -s "$SRC_DIR/src.apk" || { echo "::error::downloaded source apk is empty"; exit 1; }
+          SRC_SHA="$(sha256sum "$SRC_DIR/src.apk" | awk '{print $1}')"
+          SRC_SIZE="$(du -h "$SRC_DIR/src.apk" | awk '{print $1}')"
+          echo "source_apk=$SRC_DIR/src.apk size=$SRC_SIZE sha256=$SRC_SHA"
+
+      - name: Install Android build-tools 35.0.0
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+        run: |
+          set -euo pipefail
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMGR="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMGR" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -z "$SDKMGR" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
+          (yes || true) | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          if ! "$SDKMGR" --install "build-tools;35.0.0" > "$RUNNER_TEMP/sdkmanager.log" 2>&1; then
+            echo "::error::sdkmanager failed to install build-tools;35.0.0"
+            tail -60 "$RUNNER_TEMP/sdkmanager.log" || true
+            exit 1
+          fi
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$BT/apksigner" ] || [ ! -x "$BT/zipalign" ]; then
+            echo "::error::apksigner/zipalign missing under ${BT}"
+            find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f | sort | tail -30 || true
+            exit 1
+          fi
+          echo "apksigner=$BT/apksigner"
+          echo "zipalign=$BT/zipalign"
+          command -v zip >/dev/null 2>&1 || { echo "::error::zip not installed"; exit 1; }
+
+      - name: Sign, verify certificate fingerprint, and stage release assets
+        id: sign
+        env:
+          POLYDACT_KEYSTORE_BASE64: ${{ secrets.POLYDACT_KEYSTORE_BASE64 }}
+          POLYDACT_KEYSTORE_PASSWORD: ${{ secrets.POLYDACT_KEYSTORE_PASSWORD }}
+          POLYDACT_KEY_ALIAS: ${{ secrets.POLYDACT_KEY_ALIAS }}
+          POLYDACT_KEY_PASSWORD: ${{ secrets.POLYDACT_KEY_PASSWORD }}
+          POLYDACT_CERT_SHA256: ${{ secrets.POLYDACT_CERT_SHA256 }}
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          REV: ${{ steps.meta.outputs.rev }}
+          SOURCE_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          bash release/publish_android.sh \
+            --apk "$RUNNER_TEMP/polydact-src/src.apk" \
+            --chromium-rev "$REV" \
+            --out-dir "$GITHUB_WORKSPACE/dist" \
+            --repo-commit "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --source-run-id "$SOURCE_RUN_ID" \
+            --meta-out "$RUNNER_TEMP/publish-meta.env"
+          cat "$RUNNER_TEMP/publish-meta.env" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.sign.outputs.tag }}
+          VERSION_CODE: ${{ steps.sign.outputs.version_code }}
+          VERSION_NAME: ${{ steps.sign.outputs.version_name }}
+          CERT_SHA256: ${{ steps.sign.outputs.cert_sha256 }}
+          CHROMIUM_REV: ${{ steps.meta.outputs.rev }}
+        run: |
+          set -euo pipefail
+          test -n "$TAG" || { echo "::error::missing release tag"; exit 1; }
+          NOTES="$(cat <<EOF
+          Polydact x64 发布签名包（versionCode ${VERSION_CODE}, ${VERSION_NAME}）。
+
+          - chromium_rev: ${CHROMIUM_REV}
+          - versionCode: ${VERSION_CODE}
+          - versionName: ${VERSION_NAME}
+          - cert SHA-256: ${CERT_SHA256}
+
+          资产：polydact-browser-x64.apk、polydact-browser-x64.apk.sha256、polydact-build-info-x64.txt
+          EOF
+          )"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Polydact ${VERSION_NAME} (x64)" --notes "$NOTES"
+          else
+            echo "release ${TAG} already exists; updating assets with --clobber"
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            "dist/polydact-browser-x64.apk" \
+            "dist/polydact-browser-x64.apk.sha256" \
+            "dist/polydact-build-info-x64.txt"
+          {
+            echo "### Polydact release published"
+            echo ""
+            echo "- tag: \`${TAG}\`"
+            echo "- versionCode: \`${VERSION_CODE}\`"
+            echo "- versionName: \`${VERSION_NAME}\`"
+            echo "- cert SHA-256: \`${CERT_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bump release/version.properties for next publish
+        env:
+          REV: ${{ steps.meta.outputs.rev }}
+          TAG: ${{ steps.sign.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 release/version_props.py bump \
+            --version-file release/version.properties \
+            --chromium-rev "$REV"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add release/version.properties
+          if git diff --cached --quiet; then
+            echo "release/version.properties unchanged; skip commit"
+            exit 0
+          fi
+          git commit -m "chore(release): bump versionCode after ${TAG}"
+          git push origin HEAD:main
+          echo "bumped release/version.properties and pushed to main"
