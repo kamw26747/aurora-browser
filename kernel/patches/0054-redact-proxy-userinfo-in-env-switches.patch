@@ -1,0 +1,161 @@
+From 0054005400540054005400540054005400540054 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:40:19 +0800
+Subject: [PATCH] redact proxy userinfo before writing env switches
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Aurora(0054): 内核 P2-3 后半 —— aurora-env.switches 落盘前剥掉代理凭据。
+Console 侧已不落明文,但内核 0030/0040 会把 Intent 的 aurora.envSwitches 原样
+写进 <filesDir>/AuroraEnvs/<envId>/aurora-env.switches;运行时 --fingerprint-proxy
+带 userinfo(scheme://user:pass@host:port)→ 明文仍落盘。
+改动:
+- chrome 层 AsyncInitializationActivity:写清单前把 --fingerprint-proxy= 的
+  userinfo(:// 后第一个 @ 之前)剥掉,磁盘只留 scheme://host:port;完整值用
+  CommandLine.appendSwitchWithValue("fingerprint-proxy", full) 追加进本进程
+  命令行(内存/进程参数保持完整)。日志只打剥离后的值与 auth=yes/no,不打印凭据。
+- content 层 StoragePartitionImpl:ApplyAuroraNetworkSwitches 的
+  kFingerprintProxy 分支优先读进程 CommandLine 里的完整值(Java 追加或 M1 直传),
+  缺失时回退清单值;新增 ResolveAuroraFingerprintProxy 与脱敏 LOG(来源/脱敏
+  proxy/auth 有无,不含 userinfo)。
+验证目标:直接 Intent 热切/Console 启动后,aurora-env.switches 里 grep 不到
+账号/密码串,运行时代理鉴权仍用完整 userinfo;win-direct/android-cold 不回归。
+---
+ .../init/AsyncInitializationActivity.java     | 44 +++++++++++++++++++
+ content/browser/storage_partition_impl.cc     | 29 +++++++++++-
+ 2 files changed, 72 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 39516ab..4bb7706 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -120,6 +120,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private static final String AURORA_SWITCHES_FILE = "aurora-env.switches";
+     private static final String AURORA_PROFILE_DIR = "profile";
+     private static final String AURORA_USER_DATA_DIR_SWITCH = "user-data-dir";
++    // Aurora(0054): 代理凭据(userinfo)不落盘,完整值只留在进程命令行。
++    private static final String AURORA_PROXY_SWITCH_PREFIX = "--fingerprint-proxy=";
++    private static final String AURORA_PROXY_SWITCH_NAME = "fingerprint-proxy";
+ 
+     private static volatile @Nullable String sAuroraEnvId;
+     private static volatile boolean sAuroraEnvApplied;
+@@ -555,6 +558,23 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "failed to create profile dir: %s", profileDir);
+             return false;
+         }
++        // Aurora(0054): --fingerprint-proxy 的完整值(scheme://user:pass@host:port)只
++        // 追加进本进程 CommandLine(内存参数),由 content 层 ApplyAuroraNetworkSwitches
++        // 优先读取;落盘清单由 writeAuroraEnvSwitches 剥掉 userinfo,磁盘上不出现凭据。
++        for (String raw : switches) {
++            String line = raw == null ? "" : raw.trim();
++            if (!line.startsWith(AURORA_PROXY_SWITCH_PREFIX)) continue;
++            String full = line.substring(AURORA_PROXY_SWITCH_PREFIX.length());
++            String sanitized = stripAuroraProxyUserInfo(full);
++            CommandLine.getInstance().appendSwitchWithValue(AURORA_PROXY_SWITCH_NAME, full);
++            Log.i(
++                    AURORA_TAG,
++                    "env=%s proxy=%s auth=%s (credentials kept in process args only)",
++                    envId,
++                    sanitized,
++                    hasAuroraProxyUserInfo(full) ? "yes" : "no");
++            break;
++        }
+         File switchesFile = new File(envDir, AURORA_SWITCHES_FILE);
+         if (!writeAuroraEnvSwitches(switchesFile, switches)) {
+             Log.e(AURORA_TAG, "failed to write env switches: %s", switchesFile);
+@@ -692,6 +712,22 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return true;
+     }
+ 
++    /** Aurora(0054): 代理值里是否有 userinfo(`scheme://user:pass@host:port` 的 user:pass)。 */
++    private static boolean hasAuroraProxyUserInfo(String value) {
++        int schemeEnd = value.indexOf("://");
++        int authorityStart = schemeEnd < 0 ? 0 : schemeEnd + 3;
++        return value.indexOf('@', authorityStart) > authorityStart;
++    }
++
++    /** Aurora(0054): 剥掉 `--fingerprint-proxy` 值的 userinfo,只留 `scheme://host:port`。 */
++    private static String stripAuroraProxyUserInfo(String value) {
++        int schemeEnd = value.indexOf("://");
++        int authorityStart = schemeEnd < 0 ? 0 : schemeEnd + 3;
++        int at = value.indexOf('@', authorityStart);
++        if (at <= authorityStart) return value;
++        return value.substring(0, authorityStart) + value.substring(at + 1);
++    }
++
+     /** 原子写清单(先 .tmp 再 rename):内核按 (路径, mtime) 缓存解析结果。 */
+     private static boolean writeAuroraEnvSwitches(File target, String[] switches) {
+         File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+@@ -700,6 +736,14 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         for (String raw : switches) {
+             String line = raw.trim();
+             if (line.isEmpty() || line.charAt(0) == '#') continue;
++            // Aurora(0054): --fingerprint-proxy 的 userinfo(user:pass@)绝不落盘;
++            // 运行时完整值在进程 CommandLine 里(Aurora 侧 0054 内存参数)。
++            if (line.startsWith(AURORA_PROXY_SWITCH_PREFIX)) {
++                line =
++                        AURORA_PROXY_SWITCH_PREFIX
++                                + stripAuroraProxyUserInfo(
++                                        line.substring(AURORA_PROXY_SWITCH_PREFIX.length()));
++            }
+             sb.append(line).append('\n');
+         }
+         try (FileOutputStream out = new FileOutputStream(tmp)) {
+diff --git a/content/browser/storage_partition_impl.cc b/content/browser/storage_partition_impl.cc
+index f034827..2e8c0cf 100644
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -1162,6 +1162,24 @@ std::string AuroraPercentDecode(std::string_view input) {
+   return out;
+ }
+ 
++// Aurora(0054): 落盘的 aurora-env.switches 里 --fingerprint-proxy 已剥掉 userinfo
++// (凭据不落盘);完整值保留在浏览器进程 CommandLine 里(Java 侧写出脱敏清单时追加,
++// 或 M1 形态直接走命令行)。这里优先取命令行值,缺失时回退到清单值。
++std::string ResolveAuroraFingerprintProxy(const std::string& manifest_value,
++                                          bool* from_cmdline) {
++  *from_cmdline = false;
++  const base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
++  if (command_line && command_line->HasSwitch(switches::kFingerprintProxy)) {
++    const std::string command_line_value =
++        command_line->GetSwitchValueASCII(switches::kFingerprintProxy);
++    if (!command_line_value.empty()) {
++      *from_cmdline = true;
++      return command_line_value;
++    }
++  }
++  return manifest_value;
++}
++
+ void ApplyAuroraNetworkSwitches(
+     const std::vector<std::pair<std::string, std::string>>& env_switches,
+     network::mojom::NetworkContextParams* params) {
+@@ -1173,7 +1191,10 @@ void ApplyAuroraNetworkSwitches(
+       // 写进本环境的 HttpAuthCache,407 挑战(含 CONNECT 隧道)自动应答,
+       // 不弹登录框;net::ProxyConfig 本身没有凭据字段,只拿剥干净的
+       // scheme://host:port 去解析。无凭据时行为与 0020 完全一致。
+-      std::string proxy_spec = value;
++      bool from_cmdline = false;
++      const std::string resolved_value =
++          ResolveAuroraFingerprintProxy(value, &from_cmdline);
++      std::string proxy_spec = resolved_value;
+       std::string username;
+       std::string password;
+       const size_t scheme_end = proxy_spec.find("://");
+@@ -1207,6 +1228,12 @@ void ApplyAuroraNetworkSwitches(
+           params->aurora_proxy_password = password;
+         }
+       }
++      // Aurora(0054): 脱敏日志 —— 只打剥离后的 scheme://host:port 与来源,
++      // 不打印任何 userinfo 片段。
++      LOG(INFO) << "[Aurora] fingerprint-proxy source="
++                << (from_cmdline ? "cmdline" : "manifest")
++                << " proxy=" << proxy_spec
++                << " auth=" << (username.empty() ? "none" : "userinfo");
+       continue;
+     }
+     if (name == switches::kFingerprintDohTemplate) {
+-- 
+2.39.5
+

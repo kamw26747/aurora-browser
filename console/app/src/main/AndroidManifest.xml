@@ -10,6 +10,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
+    <!-- P2-3:内核浏览器 Activity(commandLineArgs 入口)只放行持有本权限的同签名调用方。
+         protectionLevel=signature:未用同一签名分发时,内核 checkPermission 恒 DENIED;
+         当前 debug 分发靠 uid+launchedFromPackage 校验(Console 自己拉起时放行)。 -->
+    <permission
+        android:name="com.aurora.console.permission.AURORA_CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.aurora.console.permission.AURORA_CONTROL" />
+
     <!-- Android 11+ 包可见性:查询 Core、Aurora Chrome(main 主线)与 Content Shell(回退)是否安装。 -->
     <queries>
         <package android:name="com.aurora.core" />
@@ -33,9 +41,9 @@
           不能加 signature 权限,否则桌面无法点开)。它只承载 Console UI、不读入口 Intent
           (onCreate 里把 Intent 换成 ACTION_MAIN 白纸,见 MainActivity.kt);启动内核必须走
           ShellLauncher/ControlClient 的显式组件 Intent。
-          真正的"禁止外部 App 用 commandLineArgs 直接拉起内核 Activity"需要内核包侧把
-          exported 的浏览器 Activity 收进 signature 级权限或改 exported=false + 显式组件,
-          属于 native/内核分支(fix/env-switch-and-android-leak 持有 kernel/patches),不在本分支改。
+          内核浏览器 Activity 的 commandLineArgs 入口由补丁 0056 按
+          getLaunchedFromUid/getLaunchedFromPackage + 本包上面的 signature 权限收紧,
+          其余调用方的 commandLineArgs 会被内核丢弃并打 "rejected commandLineArgs"。
         -->
         <activity
             android:name=".MainActivity"

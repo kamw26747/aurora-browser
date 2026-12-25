@@ -1,0 +1,172 @@
+From 0056005600560056005600560056005600560056 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 15:45:19 +0800
+Subject: [PATCH] verify caller uid/package before applying commandLineArgs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Aurora(0056): 收紧内核浏览器 Activity 的 commandLineArgs 入口(exported 仍在,
+但不再对任意调用方开放)。
+现状:ChromeTabbedActivity(及 AsyncInitializationActivity 子类)exported=true,
+任意 App / adb shell 可带 --esa commandLineArgs 直拉,注入 --disable-web-security、
+--user-agent 等任意开关。改 exported=false 会打断桌面/CI 显式组件启动与
+automotive 入口,因此保留 exported,改在校验调用方后放行。
+改动(AsyncInitializationActivity.applyAuroraEnvFromIntent):
+- 只有 isTrustedAuroraCommandLineCaller() 为真才 appendSwitchesAndArguments:
+  * launchedFromUid == 本进程 uid(Activity 重建/0055 alarm 自启);
+  * launchedFromPackage == "com.aurora.console" 且 launchedFromUid 等于该包已安装
+    uid(Console 自己拉起,API 34+ Console 用 setShareIdentityEnabled(true) 共享身份);
+  * 调用方被授予 Console manifest 定义的 signature 级权限
+    com.aurora.console.permission.AURORA_CONTROL(未同签时 checkPermission 恒 DENIED)。
+- 其余调用方丢弃 commandLineArgs 并 Log.w "rejected commandLineArgs from untrusted
+  caller uid=... pkg=..."(供模拟器负向探测取证);aurora.envId/envSwitches 路径
+  不变(CI 直发 Intent 仍可用,环境列表本身经 0054 脱敏)。
+- Chrome manifest 声明 uses-permission com.aurora.console.permission.AURORA_CONTROL。
+配套(Console 侧,同分支):Console manifest 定义该 signature 权限;
+ShellLauncher.startChrome API 34+ 用 ActivityOptions.setShareIdentityEnabled(true)
+启动,内核据此认出 Console,一次性 commandLineArgs(假媒体自测等)不受影响。
+---
+ chrome/android/java/AndroidManifest.xml       |  2 +
+ .../init/AsyncInitializationActivity.java     | 89 ++++++++++++++++++-
+ 2 files changed, 90 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 188d020..fc6b809 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -110,6 +110,8 @@ by a child template that "extends" this file.
+     <uses-permission-sdk-23 android:name="android.permission.USE_BIOMETRIC"/>
+     <uses-permission-sdk-23 android:name="android.permission.USE_FINGERPRINT"/>
+     <uses-permission android:name="android.permission.VIBRATE"/>
++    <!-- Aurora(0056): Console 定义的 signature 级权限;同签名分发时放行 commandLineArgs。 -->
++    <uses-permission android:name="com.aurora.console.permission.AURORA_CONTROL"/>
+     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index b62e0a0..0c7b768 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -7,8 +7,10 @@ package org.chromium.chrome.browser.init;
+ import static org.chromium.build.NullUtil.assumeNonNull;
+ 
+ import android.annotation.SuppressLint;
++import android.app.Activity;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.pm.PackageManager;
+ import android.content.res.Configuration;
+ import android.os.Bundle;
+ import android.os.Handler;
+@@ -126,6 +128,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private static final String AURORA_PROXY_SWITCH_NAME = "fingerprint-proxy";
+     // Aurora(0055): 直发 Intent 热切环境后的自启标记(经 BrowserRestartActivity 拉起)。
+     private static final String AURORA_EXTRA_SELF_RELAUNCH = "aurora.selfRelaunch";
++    // Aurora(0056): exported Activity 的 commandLineArgs 调用方校验。
++    private static final String AURORA_CONSOLE_PERMISSION =
++            "com.aurora.console.permission.AURORA_CONTROL";
++    private static final int AURORA_INVALID_UID = -1;
+ 
+     private static volatile @Nullable String sAuroraEnvId;
+     private static volatile boolean sAuroraEnvApplied;
+@@ -518,7 +524,24 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             sAuroraLegacyCmdLineApplied = true;
+             String[] legacyArgs = intent.getStringArrayExtra(AURORA_COMMAND_LINE_ARGS_KEY);
+             if (legacyArgs != null && legacyArgs.length > 0) {
+-                CommandLine.getInstance().appendSwitchesAndArguments(legacyArgs);
++                // Aurora(0056): 浏览器 Activity 仍 exported(桌面/CI/Console 显式组件都靠它),
++                // 任意 App 或 adb shell 都能带 commandLineArgs 直拉注入任意开关。只放行
++                // 可信调用方(本进程自启、uid+包名都对得上的 Console、或持有 Console 定义
++                // 的 signature 权限的调用方),其余丢弃并留取证日志。
++                String caller = describeAuroraCommandLineCaller(context);
++                if (isTrustedAuroraCommandLineCaller(context)) {
++                    CommandLine.getInstance().appendSwitchesAndArguments(legacyArgs);
++                    Log.i(
++                            AURORA_TAG,
++                            "commandLineArgs accepted from %s args=%d",
++                            caller,
++                            legacyArgs.length);
++                } else {
++                    Log.w(
++                            AURORA_TAG,
++                            "rejected commandLineArgs from untrusted caller %s",
++                            caller);
++                }
+             }
+         }
+         if (sAuroraEnvApplied) {
+@@ -729,6 +752,70 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         }
+     }
+ 
++    /** Aurora(0056): 调用方指纹(launchedFromUid + launchedFromPackage),仅用于校验与日志。 */
++    private static String describeAuroraCommandLineCaller(Context context) {
++        String pkg = auroraCallerPackage(context);
++        return "uid=" + auroraCallerUid(context) + " pkg=" + (pkg == null ? "null" : pkg);
++    }
++
++    private static int auroraCallerUid(Context context) {
++        if (!(context instanceof Activity)) return AURORA_INVALID_UID;
++        try {
++            return ((Activity) context).getLaunchedFromUid();
++        } catch (RuntimeException e) {
++            return AURORA_INVALID_UID;
++        }
++    }
++
++    private static @Nullable String auroraCallerPackage(Context context) {
++        if (!(context instanceof Activity)) return null;
++        try {
++            return ((Activity) context).getLaunchedFromPackage();
++        } catch (RuntimeException e) {
++            return null;
++        }
++    }
++
++    private static int auroraPackageUid(Context context, String packageName) {
++        PackageManager pm = context.getPackageManager();
++        if (pm == null) return AURORA_INVALID_UID;
++        try {
++            return pm.getApplicationInfo(packageName, 0).uid;
++        } catch (PackageManager.NameNotFoundException e) {
++            return AURORA_INVALID_UID;
++        } catch (RuntimeException e) {
++            return AURORA_INVALID_UID;
++        }
++    }
++
++    /**
++     * Aurora(0056): commandLineArgs 可信调用方判定。
++     *   - 本进程(0055 自启 / Activity 重建):launchedFromUid == myUid;
++     *   - Console:launchedFromPackage 必须是 com.aurora.console,且 uid 等于该包已安装
++     *     的 uid(防伪造包名;Console 侧 API 34+ 用 setShareIdentityEnabled(true));
++     *   - 未来同签名分发:调用方被授予 Console manifest 里定义的 signature 级权限
++     *     com.aurora.console.permission.AURORA_CONTROL(未同签时 checkPermission 恒 DENIED)。
++     */
++    private static boolean isTrustedAuroraCommandLineCaller(Context context) {
++        int callerUid = auroraCallerUid(context);
++        if (callerUid <= 0) return false;
++        if (callerUid == android.os.Process.myUid()) return true;
++        String callerPkg = auroraCallerPackage(context);
++        if (AURORA_CONSOLE_PACKAGE.equals(callerPkg)
++                && callerUid == auroraPackageUid(context, AURORA_CONSOLE_PACKAGE)) {
++            return true;
++        }
++        try {
++            return context.checkPermission(
++                            AURORA_CONSOLE_PERMISSION,
++                            android.os.Process.myPid(),
++                            callerUid)
++                    == PackageManager.PERMISSION_GRANTED;
++        } catch (RuntimeException e) {
++            return false;
++        }
++    }
++
+     /** Aurora(0045): 清理不随 --user-data-dir 隔离的 app 级标签缓存目录内容。 */
+     private static void clearAuroraSharedTabCache(Context context) {
+         File dataDir = context.getDataDir();
+-- 
+2.39.5
+
