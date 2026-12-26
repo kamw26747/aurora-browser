@@ -706,6 +706,12 @@ jobs:
           cat "$OUT/adb-reverse.txt"
           PROBE_BASE="http://127.0.0.1:$PORT/probe.html"
 
+          AURORA_EOF_RUN_SH
+
+      - name: Append M1 multi-profile smoke assertions (harness part 2)
+        run: |
+          set -euo pipefail
+          cat >> /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN_SH'
           # ---- M1: embedded multi-profile console (onboarding / create / switch / delete) ----
           mark "m1 embedded console multi-profile"
           M1_CONSOLE_ACT="org.chromium.chrome.browser.aurora.AuroraConsoleActivity"
@@ -1243,6 +1249,12 @@ jobs:
           adb shell pm clear "$CHROME_PKG" >/dev/null 2>&1 || true
           snap m1-99-cleared
 
+          AURORA_EOF_RUN_SH
+
+      - name: Append smoke harness tail (part 3) and check syntax
+        run: |
+          set -euo pipefail
+          cat >> /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN_SH'
           mark "seed Console profile json via run-as"
           adb shell am force-stop "$CONSOLE_PKG" >/dev/null 2>&1 || true
           adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
