@@ -4,29 +4,72 @@
 
 package org.chromium.chrome.browser.aurora;
 
+import android.app.Activity;
 import android.content.Context;
 import android.os.Process;
 import android.util.Log;
 
+import org.chromium.base.ApplicationStatus;
+import org.chromium.chrome.browser.ChromeTabbedActivity;
+import org.chromium.chrome.browser.profiles.Profile;
+
 import org.json.JSONObject;
 
 import java.io.File;
+import java.util.List;
 
 /**
- * Aurora(0061): 内核→管理台的环境运行状态 <filesDir>/aurora/status/<envId>.json。
+ * Aurora(0061→0065): 内核→管理台的环境运行状态 <filesDir>/aurora/status/<envId>.json。
  *
  * 管理台内置 AuroraEnvStatus 只读解析,字段沿用其容错读取的名字:
- *   version, envId, pid, running, state("running"|"stopped"), windowCount,
- *   updatedAt(epoch ms), lastError(可选), selfTest{bootstrap,switchCount,proxyConfigured,at}
+ *   version, envId, pid, bootId, running, state("running"|"stopped"), windowCount,
+ *   updatedAt(epoch ms), lastError(可选),
+ *   bootstrap{ok,switchCount,proxyConfigured,at},
+ *   selfTest{reported,result?,ok?,detail?,at?}
  *
- * 写入一律原子替换;失败只记日志,不影响浏览器启动/切换主流程。
+ * 口径(0065 起):
+ * - running 的存活依据是 pid + bootId(当前开机 /proc/sys/kernel/random/boot_id 快照);
+ *   管理台必须同时校验 pid 存活且 bootId 与当前开机一致,避免重启后把旧状态当运行中。
+ * - bootstrap 只是启动期能力快照(开关数、是否配置代理),不代表自检通过。
+ * - selfTest 默认只写 {reported:false};只有真实自检入口完成后才通过
+ *   {@link #writeSelfTestResult} 写入 {reported:true,result,ok,detail,at}。
+ *   目前内核尚无真实自检入口,所以运行态里 selfTest.reported 恒为 false。
+ * - windowCount 是本进程内该环境当前活跃 ChromeTabbedActivity 窗口数(上限 MAX_WINDOW_COUNT,
+ *   超过按上限记;冷启刚写入时当前 Activity 可能还未登记到 ApplicationStatus,至少记 1),
+ *   停止恒为 0;单窗口模型下正常为 1。
+ *
+ * 写入一律原子替换(每次整体重建字段,不继承旧 selfTest);失败只记日志,不影响浏览器启动/切换主流程。
  * 不写 SharedPreferences。
  */
 public final class AuroraEnvStatusStore {
     private static final String TAG = "AuroraEnv";
     private static final int MAX_ERROR_LENGTH = 160;
+    private static final int MAX_SELF_TEST_DETAIL_LENGTH = 120;
+    /** windowCount 记录上限,避免异常情况下 Activity 列表异常导致计数无界。 */
+    public static final int MAX_WINDOW_COUNT = 16;
+
+    private static volatile String sBootId;
 
     private AuroraEnvStatusStore() {}
+
+    private static String currentBootId() {
+        String cached = sBootId;
+        if (cached != null) return cached;
+        String text =
+                AuroraEnvFiles.readText(new File("/proc/sys/kernel/random/boot_id"), 256);
+        String id = text == null ? "" : text.trim();
+        sBootId = id;
+        return id;
+    }
+
+    private static JSONObject emptySelfTest() {
+        JSONObject selfTest = new JSONObject();
+        try {
+            selfTest.put("reported", false);
+        } catch (Exception ignored) {
+        }
+        return selfTest;
+    }
 
     private static JSONObject base(String envId, boolean running) {
         JSONObject root = new JSONObject();
@@ -34,14 +77,54 @@ public final class AuroraEnvStatusStore {
             root.put("version", 1);
             root.put("envId", envId);
             root.put("pid", Process.myPid());
+            root.put("bootId", currentBootId());
             root.put("running", running);
             root.put("state", running ? "running" : "stopped");
             root.put("windowCount", running ? 1 : 0);
             root.put("updatedAt", System.currentTimeMillis());
+            root.put("selfTest", emptySelfTest());
         } catch (Exception ignored) {
             // JSONObject.put 在固定 key/value 上不会失败。
         }
         return root;
+    }
+
+    /** 旧 0061 schema 把启动快照放在 selfTest 里;读取时迁移到顶层 bootstrap。 */
+    private static JSONObject bootstrapFrom(JSONObject old) {
+        if (old == null) return null;
+        JSONObject bootstrap = old.optJSONObject("bootstrap");
+        if (bootstrap != null) return bootstrap;
+        JSONObject oldSelfTest = old.optJSONObject("selfTest");
+        if (oldSelfTest == null || !oldSelfTest.has("switchCount")) return null;
+        JSONObject migrated = new JSONObject();
+        try {
+            migrated.put("ok", oldSelfTest.optBoolean("bootstrap", true));
+            migrated.put("switchCount", Math.max(0, oldSelfTest.optInt("switchCount", 0)));
+            migrated.put("proxyConfigured", oldSelfTest.optBoolean("proxyConfigured", false));
+            migrated.put("at", oldSelfTest.optLong("at", System.currentTimeMillis()));
+        } catch (Exception ignored) {
+        }
+        return migrated;
+    }
+
+    /** 统计本进程内属于 envId 的活跃 ChromeTabbedActivity 窗口数,结果夹取到 [0, MAX]。 */
+    private static int countWindows(String envId) {
+        int count = 0;
+        try {
+            List<Activity> activities = ApplicationStatus.getRunningActivities();
+            if (activities != null) {
+                for (Activity activity : activities) {
+                    if (!(activity instanceof ChromeTabbedActivity)) continue;
+                    if (activity.isFinishing() || activity.isDestroyed()) continue;
+                    ChromeTabbedActivity tabbed = (ChromeTabbedActivity) activity;
+                    Profile profile = tabbed.getCurrentTabModel().getProfile();
+                    if (profile != null && envId.equals(profile.getBaseName())) count++;
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "window count failed env=" + envId + ": " + e);
+        }
+        return Math.max(0, Math.min(count, MAX_WINDOW_COUNT));
     }
 
     private static JSONObject read(Context context, String envId) {
@@ -73,18 +156,68 @@ public final class AuroraEnvStatusStore {
     }
 
     /**
-     * 冷启动成功应用某环境后写入:running=true,pid=本进程,windowCount=1,
-     * selfTest 为引导期自检读数(是否配置了带认证代理等)。
+     * 冷启动成功应用某环境后写入:running=true,pid/bootId 为存活依据,windowCount 取本进程内
+     * 该环境的真实窗口数(至少 1),bootstrap 记录启动期能力快照(开关数/是否配置代理),
+     * selfTest 为 {reported:false}(启动成功不等于自检通过)。
      */
     public static void writeRunning(
             Context context, String envId, int switchCount, boolean proxyConfigured) {
         if (!AuroraEnvFiles.isStrictEnvId(envId)) return;
         JSONObject root = base(envId, true);
         try {
+            root.put("windowCount", Math.max(1, countWindows(envId)));
+            JSONObject bootstrap = new JSONObject();
+            bootstrap.put("ok", true);
+            bootstrap.put("switchCount", Math.max(0, switchCount));
+            bootstrap.put("proxyConfigured", proxyConfigured);
+            bootstrap.put("at", System.currentTimeMillis());
+            root.put("bootstrap", bootstrap);
+        } catch (Exception ignored) {
+        }
+        write(context, envId, root);
+    }
+
+    /**
+     * 进程内已运行环境的再次聚焦/唤醒:整体重建字段(新 pid/bootId/真实 windowCount),
+     * 不继承旧会话的 selfTest(重置为 reported:false),但保留旧 lastError 供管理台排障,
+     * 并迁移/保留 bootstrap 启动快照(旧 schema 的 selfTest.bootstrap 迁到顶层)。
+     */
+    public static void refreshRunning(Context context, String envId) {
+        if (!AuroraEnvFiles.isStrictEnvId(envId)) return;
+        JSONObject old = read(context, envId);
+        JSONObject root = base(envId, true);
+        try {
+            root.put("windowCount", Math.max(1, countWindows(envId)));
+            JSONObject bootstrap = bootstrapFrom(old);
+            if (bootstrap != null) root.put("bootstrap", bootstrap);
+            if (old != null) {
+                String lastError = clamp(old.optString("lastError", ""), MAX_ERROR_LENGTH);
+                if (!lastError.isEmpty()) root.put("lastError", lastError);
+            }
+        } catch (Exception ignored) {
+        }
+        write(context, envId, root);
+    }
+
+    /**
+     * 真实自检入口完成后的唯一写入点:把 selfTest 写成 {reported:true,result,ok,detail,at}。
+     * 目前内核尚无真实自检调用方(预留入口);没有状态快照时不凭空创建文件。
+     *
+     * @param passed 自检是否通过;result 记 "pass"/"fail"
+     * @param detail 可选的简短说明(截断到 120 字符)
+     */
+    public static void writeSelfTestResult(
+            Context context, String envId, boolean passed, String detail) {
+        if (!AuroraEnvFiles.isStrictEnvId(envId)) return;
+        JSONObject root = read(context, envId);
+        if (root == null) return;
+        try {
             JSONObject selfTest = new JSONObject();
-            selfTest.put("bootstrap", true);
-            selfTest.put("switchCount", Math.max(0, switchCount));
-            selfTest.put("proxyConfigured", proxyConfigured);
+            selfTest.put("reported", true);
+            selfTest.put("result", passed ? "pass" : "fail");
+            selfTest.put("ok", passed);
+            String d = clamp(detail, MAX_SELF_TEST_DETAIL_LENGTH);
+            if (!d.isEmpty()) selfTest.put("detail", d);
             selfTest.put("at", System.currentTimeMillis());
             root.put("selfTest", selfTest);
         } catch (Exception ignored) {
@@ -92,34 +225,25 @@ public final class AuroraEnvStatusStore {
         write(context, envId, root);
     }
 
-    /** 进程内已运行环境的再次聚焦/唤醒:刷新 pid/时间并清掉旧 lastError,保留 selfTest。 */
-    public static void refreshRunning(Context context, String envId) {
-        if (!AuroraEnvFiles.isStrictEnvId(envId)) return;
-        JSONObject root = read(context, envId);
-        if (root == null) {
-            root = base(envId, true);
-        } else {
-            try {
-                root.put("pid", Process.myPid());
-                root.put("running", true);
-                root.put("state", "running");
-                if (root.optInt("windowCount", 0) < 1) root.put("windowCount", 1);
-                root.remove("lastError");
-            } catch (Exception ignored) {
-            }
-        }
-        write(context, envId, root);
-    }
-
-    /** 环境正常停止(管理台 close / 停止广播):running=false,windowCount=0,保留 selfTest。 */
+    /**
+     * 环境正常停止(管理台 close / 停止广播):整体重建为 stopped,windowCount=0,
+     * 保留 bootstrap 与已回报的 selfTest(未回报则保持 reported:false)及 lastError。
+     */
     public static void writeStopped(Context context, String envId) {
         if (!AuroraEnvFiles.isStrictEnvId(envId)) return;
-        JSONObject root = read(context, envId);
-        if (root == null) root = base(envId, false);
+        JSONObject old = read(context, envId);
+        JSONObject root = base(envId, false);
         try {
-            root.put("running", false);
-            root.put("state", "stopped");
-            root.put("windowCount", 0);
+            JSONObject bootstrap = bootstrapFrom(old);
+            if (bootstrap != null) root.put("bootstrap", bootstrap);
+            JSONObject oldSelfTest = old == null ? null : old.optJSONObject("selfTest");
+            if (oldSelfTest != null && oldSelfTest.optBoolean("reported", false)) {
+                root.put("selfTest", oldSelfTest);
+            }
+            if (old != null) {
+                String lastError = clamp(old.optString("lastError", ""), MAX_ERROR_LENGTH);
+                if (!lastError.isEmpty()) root.put("lastError", lastError);
+            }
         } catch (Exception ignored) {
         }
         write(context, envId, root);
