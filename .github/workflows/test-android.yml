@@ -380,7 +380,8 @@ jobs:
           """Minimal uiautomator helper for Aurora Console UI on emulator.
           usage: ui.py dump OUT.xml
                  ui.py tap TARGET [timeout_s] [exact]
-                 ui.py has TARGET [exact]
+                 ui.py has TARGET [timeout_s] [exact]
+                 ui.py checked TARGET EXPECTED(true|false) [timeout_s]
           Matching checks @text and @content-desc; default exact, fallback substring.
           """
           import re, subprocess, sys, time, xml.etree.ElementTree as ET
@@ -466,6 +467,34 @@ jobs:
                               print("tap", repr(target), "at", pt, n.attrib.get("bounds"))
                               adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
                               return 0
+                      if time.time() >= end:
+                          print("not found", repr(target)); return 1
+                      time.sleep(0.7)
+              if cmd == "checked":
+                  target = sys.argv[2]
+                  want = sys.argv[3].strip().lower() != "false"
+                  timeout = float(sys.argv[4]) if len(sys.argv) > 4 else 10
+                  end = time.time() + timeout
+                  while True:
+                      xml = dump()
+                      anr = False
+                      for node in iter_nodes(xml):
+                          tx = node.attrib.get("text", "")
+                          if "isn't responding" in tx or "keeps stopping" in tx:
+                              anr = True; break
+                      if anr:
+                          w = find(xml, "Wait", True)
+                          pt = center(w) if w is not None else None
+                          if pt:
+                              print("ANR dialog: tap Wait at", pt, flush=True)
+                              adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                              time.sleep(0.8)
+                              continue
+                      n = find(xml, target, True) or find(xml, target, False)
+                      if n is not None:
+                          actual = n.attrib.get("checked", "false").strip().lower() == "true"
+                          print("checked", repr(target), actual, "(expected", want, ")", n.attrib.get("class"), n.attrib.get("bounds"))
+                          return 0 if actual == want else 1
                       if time.time() >= end:
                           print("not found", repr(target)); return 1
                       time.sleep(0.7)
@@ -676,6 +705,543 @@ jobs:
           adb reverse --list >> "$OUT/adb-reverse.txt" 2>&1 || true
           cat "$OUT/adb-reverse.txt"
           PROBE_BASE="http://127.0.0.1:$PORT/probe.html"
+
+          # ---- M1: embedded multi-profile console (onboarding / create / switch / delete) ----
+          mark "m1 embedded console multi-profile"
+          M1_CONSOLE_ACT="org.chromium.chrome.browser.aurora.AuroraConsoleActivity"
+          M1_ENV1=""
+          M1_ENV2=""
+          M1_UI_FAIL=0
+
+          m1_ui() { # m1_ui LABEL CMD [ARGS...]
+            local label="$1"; shift
+            dumpui "m1-$label"
+            python3 "$WORK/ui.py" "$@" > "$OUT/ui/m1-$label.out" 2>&1
+            local rc=$?
+            local last
+            last=$(tail -n 1 "$OUT/ui/m1-$label.out" 2>/dev/null || true)
+            echo "ui[$label] rc=$rc $last"
+            if [ "$rc" != "0" ]; then M1_UI_FAIL=$((M1_UI_FAIL + 1)); fi
+            return 0
+          }
+          m1_pull() { # m1_pull RELPATH DEST
+            local rel="$1" dest="$2"
+            adb exec-out su 0 cat "/data/data/$CHROME_PKG/files/$rel" > "$dest" 2>"$dest.err" || true
+            if [ ! -s "$dest" ]; then
+              adb exec-out run-as "$CHROME_PKG" cat "files/$rel" > "$dest" 2>>"$dest.err" || true
+            fi
+            echo "pull[$rel] bytes=$(wc -c < "$dest" 2>/dev/null || echo 0)"
+          }
+          m1_wait_env() { # m1_wait_env ENV_ID TIMEOUT PREFIX
+            local env="$1" lim="${2:-60}" prefix="$3" i
+            for ((i=0; i<lim; i++)); do
+              if adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -qE "AuroraChrome: env=${env} switches=22 "; then
+                echo "m1 env=$env ready after ${i}s"
+                lc "$prefix"
+                return 0
+              fi
+              sleep 1
+            done
+            echo "m1 env=$env TIMEOUT after ${lim}s"
+            lc "$prefix"
+            return 1
+          }
+          m1_probe() { # m1_probe TAG URL
+            local tag="$1" url="$2"
+            rm -f "$OUT/reports/$tag.json" "$OUT/reports/$tag.headers.json"
+            timeout 45 adb shell "am start -W -a android.intent.action.VIEW -d '$url' -n $CHROME_PKG/$CHROME_ACT" \
+              > "$OUT/m1-probe-$tag.stdout" 2>&1 || true
+            wait_report "$tag" 90 || true
+          }
+
+          adb shell pm clear "$CONSOLE_PKG" >/dev/null 2>&1 || true
+          adb shell pm clear "$CHROME_PKG" >/dev/null 2>&1 || true
+          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
+          adb logcat -c >/dev/null 2>&1 || true
+          adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+            -c android.intent.category.LAUNCHER "$CHROME_PKG" > "$OUT/m1-launcher-resolve.txt" 2>&1 || true
+          tr -d '\r' < "$OUT/m1-launcher-resolve.txt" | tail -n 3
+          if tail -n 1 "$OUT/m1-launcher-resolve.txt" | tr -d '\r' | grep -qx "$CHROME_PKG/$M1_CONSOLE_ACT"; then
+            assert_ok "M1 unique LAUNCHER resolves to embedded console activity"
+          else
+            assert_fail "M1 LAUNCHER resolution unexpected: $(tail -n 1 "$OUT/m1-launcher-resolve.txt" | tr -d '\r')"
+          fi
+
+          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-launch-console.txt" 2>&1 || true
+          m1_ui onboarding-title has "欢迎使用 Polydact" 20
+          m1_ui onboarding-name has "我的环境 1" 10
+          m1_ui onboarding-create has "创建第一个环境" 10
+          m1_ui onboarding-phone has "手机 · Pixel 8 Pro" 10
+          m1_ui onboarding-tablet has "平板 · Galaxy Tab A9" 10
+          m1_ui onboarding-desktop has "桌面仿真 · Windows 11" 10
+          m1_ui onboarding-default-checked checked "手机 · Pixel 8 Pro" true 10
+          m1_ui onboarding-desktop-unchecked checked "桌面仿真 · Windows 11" false 10
+          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-00-fresh.json"
+          snap m1-01-onboarding
+          if [ "$M1_UI_FAIL" = "0" ]; then
+            assert_ok "M1 first-launch onboarding UI visible with default phone persona checked"
+          else
+            assert_fail "M1 onboarding UI had $M1_UI_FAIL missing/incorrect UI probes (see $OUT/ui/m1-*.out)"
+          fi
+
+          M1_UI_FAIL=0
+          m1_ui onboarding-tap-create tap "创建第一个环境" 10
+          sleep 3
+          for i in $(seq 1 30); do
+            m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-01.json" >/dev/null
+            M1_ENV1=$(python3 - "$OUT/m1-registry-01.json" <<'PY'
+          import json, sys
+          try:
+              d = json.load(open(sys.argv[1], encoding="utf-8"))
+              print((d.get("environments") or [{}])[0].get("envId", ""))
+          except Exception:
+              print("")
+          PY
+          )
+            [ -n "$M1_ENV1" ] && break
+            sleep 1
+          done
+          echo "M1_ENV1=$M1_ENV1"
+          if [ -n "$M1_ENV1" ] && m1_wait_env "$M1_ENV1" 60 m1-01-create-env1; then
+            assert_ok "M1 onboarding created env1 and launched Chrome with 22 switches env=$M1_ENV1"
+          else
+            lc m1-01-create-env1
+            assert_fail "M1 env1 launch missing log 'env=${M1_ENV1} switches=22'"
+          fi
+          m1_pull "AuroraEnvs/$M1_ENV1/aurora-env.switches" "$OUT/m1-switches-env1.txt"
+          m1_pull "profiles/$M1_ENV1.json" "$OUT/m1-profile-env1.json"
+          adb shell "su 0 ls -1 /data/data/$CHROME_PKG/files/AuroraEnvs/$M1_ENV1" 2>&1 | tr -d '\r' > "$OUT/m1-env1-dir.txt" || true
+          m1_probe m1-phone "$PROBE_BASE?tag=m1-phone"
+          snap m1-02-env1-probe
+
+          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-reopen-console-1.txt" 2>&1 || true
+          m1_ui envlist-title has "Aurora 环境" 15
+          m1_ui envlist-env1-name has "我的环境 1" 10
+          m1_ui envlist-env1-persona has "手机 · Pixel 8 Pro" 10
+          m1_ui envlist-default has "默认人格：手机 · Pixel 8 Pro（新建时可更改）" 10
+          m1_ui envlist-new tap "＋ 新建环境" 10
+          m1_ui dialog-title has "新建环境" 10
+          m1_ui dialog-default-name has "我的环境 2" 10
+          m1_ui dialog-default-checked checked "手机 · Pixel 8 Pro" true 10
+          m1_ui dialog-desktop tap "桌面仿真 · Windows 11" 10
+          m1_ui dialog-desktop-checked checked "桌面仿真 · Windows 11" true 10
+          m1_ui dialog-phone-unchecked checked "手机 · Pixel 8 Pro" false 10
+          snap m1-03-new-dialog
+          m1_ui dialog-create tap "创建" 10
+          sleep 3
+          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-02.json"
+          M1_ENV2=$(python3 - "$OUT/m1-registry-02.json" <<'PY'
+          import json, sys
+          try:
+              d = json.load(open(sys.argv[1], encoding="utf-8"))
+              envs = d.get("environments") or []
+              print(envs[1].get("envId", "") if len(envs) > 1 else "")
+          except Exception:
+              print("")
+          PY
+          )
+          echo "M1_ENV2=$M1_ENV2"
+          m1_pull "AuroraEnvs/$M1_ENV2/aurora-env.switches" "$OUT/m1-switches-env2.txt"
+          m1_pull "profiles/$M1_ENV2.json" "$OUT/m1-profile-env2.json"
+          if [ -n "$M1_ENV2" ] && [ -s "$OUT/m1-switches-env2.txt" ] && [ -s "$OUT/m1-profile-env2.json" ]; then
+            assert_ok "M1 new-env dialog created env2 with profile and switches env=$M1_ENV2"
+          else
+            assert_fail "M1 env2 files missing env2=[$M1_ENV2]"
+          fi
+
+          m1_ui envlist-after-new has "我的环境 2" 10
+          m1_ui envlist-after-new-desktop has "桌面仿真 · Windows 11" 10
+          m1_ui envlist-after-default has "默认人格：桌面仿真 · Windows 11（新建时可更改）" 10
+          # 等 env2 卡片出现后点启动按钮(自定义 contentDescription 精确匹配)
+          OLD_PID=$(getpid "$CHROME_PKG")
+          echo "old_pid=[$OLD_PID]"
+          adb logcat -c >/dev/null 2>&1 || true
+          m1_ui launch-env2 tap "启动环境 我的环境 2" 10
+          m1_wait_env "$M1_ENV2" 60 m1-02-switch-env2 || true
+          NEW_PID=$(getpid "$CHROME_PKG")
+          echo "new_pid=[$NEW_PID]"
+          if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] \
+             && grep -qE "env changed in same process \(${M1_ENV1} -> ${M1_ENV2}\), finishing and killing process" "$OUT/logcat-m1-02-switch-env2.txt" 2>/dev/null \
+             && grep -qE "AuroraChrome: env=${M1_ENV2} switches=22 " "$OUT/logcat-m1-02-switch-env2.txt" 2>/dev/null; then
+            assert_ok "M1 hot switch env1->env2 killed old process and cold-started env2 pid=$NEW_PID"
+          else
+            assert_fail "M1 hot switch env1->env2 failed old=[$OLD_PID] new=[$NEW_PID]"
+          fi
+          adb shell "su 0 ls -1 /data/data/$CHROME_PKG/files/AuroraEnvs/$M1_ENV2" 2>&1 | tr -d '\r' > "$OUT/m1-env2-dir.txt" || true
+          m1_probe m1-desktop "$PROBE_BASE?tag=m1-desktop"
+          snap m1-04-env2-desktop
+
+          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-reopen-console-2.txt" 2>&1 || true
+          OLD_PID=$(getpid "$CHROME_PKG")
+          echo "old_pid_before_env1=[$OLD_PID]"
+          adb logcat -c >/dev/null 2>&1 || true
+          m1_ui switch-env1 tap "启动环境 我的环境 1" 15
+          m1_wait_env "$M1_ENV1" 60 m1-03-switch-env1 || true
+          NEW_PID=$(getpid "$CHROME_PKG")
+          echo "new_pid_env1=[$NEW_PID]"
+          if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] \
+             && grep -qE "env changed in same process \(${M1_ENV2} -> ${M1_ENV1}\), finishing and killing process" "$OUT/logcat-m1-03-switch-env1.txt" 2>/dev/null \
+             && grep -qE "AuroraChrome: env=${M1_ENV1} switches=22 " "$OUT/logcat-m1-03-switch-env1.txt" 2>/dev/null; then
+            assert_ok "M1 hot switch env2->env1 killed old process and cold-started env1 pid=$NEW_PID"
+          else
+            assert_fail "M1 hot switch env2->env1 failed old=[$OLD_PID] new=[$NEW_PID]"
+          fi
+          m1_probe m1-phone-back "$PROBE_BASE?tag=m1-phone-back"
+          snap m1-05-env1-back
+
+          # 删除非活跃 env2
+          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-reopen-console-3.txt" 2>&1 || true
+          m1_ui delete-env2 tap "删除环境 我的环境 2" 15
+          m1_ui delete-dialog-title has "删除环境" 10
+          m1_ui delete-dialog-msg has "确定删除「我的环境 2」吗？" 10
+          m1_ui delete-confirm tap "确认删除" 10
+          sleep 2
+          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-03-after-delete-env2.json"
+          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/AuroraEnvs" 2>&1 | tr -d '\r' > "$OUT/m1-envroot-after-delete-env2.txt" || true
+          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/profiles" 2>&1 | tr -d '\r' > "$OUT/m1-profiles-after-delete-env2.txt" || true
+          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/AuroraEnvs/$M1_ENV2" > "$OUT/m1-env2-dir-after-delete.txt" 2>&1 || true
+          m1_ui envlist-after-delete-env2 has "我的环境 1" 10
+          if python3 "$WORK/ui.py" tap "启动环境 我的环境 2" 0 > "$OUT/ui/m1-envlist-no-env2-absent.out" 2>&1; then
+            assert_fail "M1 env2 still present after delete"
+          else
+            assert_ok "M1 env2 card removed from list after confirmed delete"
+          fi
+
+          # 删除当前活跃 env1:停止进程 + settle + 清理文件,回到首启引导
+          m1_ui delete-env1 tap "删除环境 我的环境 1" 15
+          m1_ui delete-dialog-title2 has "删除环境" 10
+          m1_ui delete-confirm2 tap "确认删除" 10
+          sleep 5
+          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-04-after-delete-all.json"
+          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/AuroraEnvs" 2>&1 | tr -d '\r' > "$OUT/m1-envroot-final.txt" || true
+          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/profiles" 2>&1 | tr -d '\r' > "$OUT/m1-profiles-final.txt" || true
+          m1_ui final-onboarding-title has "欢迎使用 Polydact" 15
+          m1_ui final-onboarding-create has "创建第一个环境" 10
+          snap m1-06-after-delete-all
+          if [ "$M1_UI_FAIL" = "0" ]; then
+            assert_ok "M1 UI flow (env list/new dialog/delete dialogs/back to onboarding) passed"
+          else
+            assert_fail "M1 UI flow had $M1_UI_FAIL missing/incorrect UI probes (see $OUT/ui/m1-*.out)"
+          fi
+          lc m1-final
+
+          while IFS=$'\t' read -r st name detail; do
+            if [ "$st" = "PASS" ]; then assert_ok "$name :: $detail"; else assert_fail "$name :: $detail"; fi
+          done < <(python3 - "$OUT" "$M1_ENV1" "$M1_ENV2" <<'PY_M1_ASSERT'
+          import json, os, re, sys
+          out, env1, env2 = sys.argv[1:4]
+          def emit(ok, name, detail=""):
+              d = str(detail).replace("\t", " ").replace("\n", " ")[:260]
+              print(("PASS" if ok else "FAIL") + "\tM1 " + name + "\t" + d)
+          def load(path):
+              try:
+                  with open(path, encoding="utf-8") as f:
+                      return json.load(f)
+              except Exception as e:
+                  return None
+          def readtext(path):
+              try:
+                  with open(path, encoding="utf-8", errors="replace") as f:
+                      return f.read()
+              except Exception:
+                  return ""
+          def hget(h, name):
+              for k, v in (h or {}).items():
+                  if k.lower() == name:
+                      return v
+              return None
+          id_re = re.compile(r"\Aenv_[0-9A-HJKMNP-TV-Z]{26}\Z")
+          emit(bool(id_re.match(env1 or "")) and bool(id_re.match(env2 or "")) and env1 != env2,
+               "envIds valid and distinct", (env1, env2))
+
+          fresh = load(os.path.join(out, "m1-registry-00-fresh.json"))
+          emit(isinstance(fresh, dict) and fresh.get("version") == 1 and fresh.get("environments") == []
+               and fresh.get("onboarded") is False and fresh.get("default_persona") == "android_phone"
+               and fresh.get("last_active_env") == "",
+               "fresh registry initial state", fresh if not isinstance(fresh, dict) else {k: fresh.get(k) for k in ("version","environments","onboarded","default_persona","last_active_env")})
+
+          reg1 = load(os.path.join(out, "m1-registry-01.json")) or {}
+          e1 = (reg1.get("environments") or [])
+          m1 = e1[0] if len(e1) == 1 else {}
+          emit(reg1.get("version") == 1 and reg1.get("onboarded") is True
+               and reg1.get("default_persona") == "android_phone" and reg1.get("last_active_env") == env1
+               and len(e1) == 1,
+               "registry after onboarding create", {k: reg1.get(k) for k in ("version","onboarded","default_persona","last_active_env")} )
+          emit(m1.get("envId") == env1 and m1.get("name") == "我的环境 1" and m1.get("template") == "phone"
+               and m1.get("persona") == "android_phone" and m1.get("color") == "#1A73E8" and m1.get("order") == 0
+               and m1.get("revision") == 1 and isinstance(m1.get("createdAt"), int) and m1.get("createdAt") > 0
+               and m1.get("updatedAt") == m1.get("createdAt"),
+               "registry env1 meta", m1)
+
+          reg2 = load(os.path.join(out, "m1-registry-02.json")) or {}
+          e2 = reg2.get("environments") or []
+          m2 = e2[1] if len(e2) == 2 else {}
+          emit(reg2.get("onboarded") is True and reg2.get("default_persona") == "desktop_emulated"
+               and reg2.get("last_active_env") == env1 and len(e2) == 2 and e2[0] == m1,
+               "registry after env2 create", {k: reg2.get(k) for k in ("onboarded","default_persona","last_active_env")})
+          emit(m2.get("envId") == env2 and m2.get("name") == "我的环境 2" and m2.get("template") == "desktop"
+               and m2.get("persona") == "desktop_emulated" and m2.get("color") == "#E8710A" and m2.get("order") == 1
+               and m2.get("revision") == 1 and isinstance(m2.get("createdAt"), int)
+               and m2.get("createdAt", 0) >= (m1.get("createdAt") or 0) and m2.get("updatedAt") == m2.get("createdAt"),
+               "registry env2 meta", m2)
+
+          sw1 = readtext(os.path.join(out, "m1-switches-env1.txt"))
+          sw2 = readtext(os.path.join(out, "m1-switches-env2.txt"))
+          l1 = [x.strip() for x in sw1.splitlines() if x.strip() and not x.strip().startswith("#")]
+          l2 = [x.strip() for x in sw2.splitlines() if x.strip() and not x.strip().startswith("#")]
+          expect1 = [
+              "--fingerprint-platform=android", "--fingerprint-platform-version=15.0.0",
+              "--fingerprint-form-factors=mobile", "--fingerprint-brand=chrome",
+              "--fingerprint-brand-version=162.0.8228.27", "--fingerprint-device-model=Pixel 8 Pro",
+              "--fingerprint-screen-width=448", "--fingerprint-screen-height=997",
+              "--fingerprint-device-scale-factor=3", "--fingerprint-hardware-concurrency=9",
+              "--fingerprint-device-memory=8", "--timezone=Asia/Singapore",
+              "--fingerprint-language=en-SG,en-US,zh-CN",
+              "--fingerprint-webrtc-policy=disable_non_proxied_udp", "--fingerprint-disable-quic",
+              "--fingerprint-media-video-count=2", "--fingerprint-media-audio-count=2",
+              "--fingerprint-media-audio-output-count=2", "--fingerprint-sensors",
+              "--fingerprinting-canvas-image-data-noise", "--fingerprinting-canvas-measuretext-noise"]
+          expect2 = [
+              "--fingerprint-platform=windows", "--fingerprint-platform-version=19.0.0",
+              "--fingerprint-form-factors=desktop", "--fingerprint-brand=chrome",
+              "--fingerprint-brand-version=162.0.8228.27", "--fingerprint-device-model=Desktop PC",
+              "--fingerprint-screen-width=1920", "--fingerprint-screen-height=1080",
+              "--fingerprint-device-scale-factor=1", "--fingerprint-hardware-concurrency=16",
+              "--fingerprint-device-memory=8", "--timezone=America/Los_Angeles",
+              "--fingerprint-language=en-US,en", "--fingerprint-webrtc-policy=disable_non_proxied_udp",
+              "--fingerprint-disable-quic", "--fingerprint-media-video-count=0",
+              "--fingerprint-media-audio-count=0", "--fingerprint-media-audio-output-count=0",
+              "--fingerprint-sensors", "--fingerprinting-canvas-image-data-noise",
+              "--fingerprinting-canvas-measuretext-noise"]
+          seed1 = l1[0][len("--fingerprint="):] if l1 and l1[0].startswith("--fingerprint=") else ""
+          seed2 = l2[0][len("--fingerprint="):] if l2 and l2[0].startswith("--fingerprint=") else ""
+          emit(len(l1) == 22 and len(l2) == 22 and bool(re.fullmatch(r"[0-9a-f]{64}", seed1))
+               and bool(re.fullmatch(r"[0-9a-f]{64}", seed2)) and seed1 != seed2,
+               "env switches counts 22/22 with distinct 64-hex seeds", (len(l1), len(l2), seed1[:8], seed2[:8]))
+          emit(l1[1:] == expect1 and l2[1:] == expect2, "env1 phone / env2 desktop switch lists exact",
+               {"env1_missing": [x for x in expect1 if x not in l1], "env1_extra": [x for x in l1[1:] if x not in expect1],
+                "env2_missing": [x for x in expect2 if x not in l2], "env2_extra": [x for x in l2[1:] if x not in expect2]})
+          # only the fingerprint seed may contain a single '@'? none expected; and no userinfo/proxy
+          emit("@" not in sw1 and "@" not in sw2 and "--fingerprint-proxy" not in sw1
+               and "--fingerprint-proxy" not in sw2 and not any(x.startswith("--instruction") for x in l1 + l2),
+               "env switches contain no userinfo, no proxy, no command-line args",
+               (sw1.count("@"), sw2.count("@")))
+
+          dir1 = readtext(os.path.join(out, "m1-env1-dir.txt")).split()
+          dir2 = readtext(os.path.join(out, "m1-env2-dir.txt")).split()
+          emit("aurora-env.switches" in dir1 and "profile" in dir1
+               and "aurora-env.switches" in dir2 and "profile" in dir2,
+               "kernel created profile dir alongside switches for env1/env2", (dir1, dir2))
+
+          p1 = load(os.path.join(out, "m1-profile-env1.json"))
+          p2 = load(os.path.join(out, "m1-profile-env2.json"))
+          def common_ok(p, env, name, pclass, os_name, os_ver, brand, model, cores, arch,
+                        sw, sh, dpr, orient, fonts, tz, langs, accept, loc, hc, media):
+              if not isinstance(p, dict):
+                  return False, "missing"
+              per = p.get("persona") or {}
+              dev = per.get("device") or {}
+              scr = per.get("screen") or {}
+              locn = per.get("locale") or {}
+              mediaj = p.get("media") or {}
+              noise = p.get("noise") or {}
+              net = p.get("network") or {}
+              checks = [
+                  (p.get("schema_version") == 1, "schema_version"),
+                  (p.get("env_id") == env, "env_id"),
+                  (p.get("name") == name, "name"),
+                  (p.get("env_slot") == 0, "env_slot"),
+                  (p.get("tags") == [], "tags"),
+                  (p.get("revision") == 1, "revision"),
+                  (p.get("seed_ref") == "vault://env/%s/seed" % env, "seed_ref"),
+                  (per.get("class") == pclass, "persona.class"),
+                  ((per.get("os") or {}).get("name") == os_name and (per.get("os") or {}).get("version") == os_ver, "os"),
+                  ((per.get("browser") or {}).get("channel") == "stable"
+                   and (per.get("browser") or {}).get("major") == 162
+                   and (per.get("browser") or {}).get("full_version") == "162.0.8228.27", "browser"),
+                  (dev.get("brand") == brand and dev.get("model") == model
+                   and dev.get("cpu_cores") == cores and dev.get("memory_gb") == 8.0
+                   and dev.get("arch") == arch, "device"),
+                  (scr.get("width") == sw and scr.get("height") == sh and scr.get("dpr") == dpr
+                   and scr.get("color_depth") == 24 and scr.get("orientation") == orient, "screen"),
+                  ((per.get("fonts") or {}).get("profile") == fonts
+                   and (per.get("fonts") or {}).get("allow_local_font_access") is False, "fonts"),
+                  (per.get("timezone") == tz and per.get("languages") == langs
+                   and per.get("accept_language") == accept, "locale_tz"),
+                  (locn.get("default") == loc and locn.get("calendar") == "gregory"
+                   and locn.get("numbering_system") == "latn" and locn.get("hour_cycle") == hc, "locale_obj"),
+                  ((noise.get("canvas2d") or {}) == {"enabled": True, "amplitude": 2}, "noise.canvas2d"),
+                  ((noise.get("webgl") or {}) == {"enabled": True, "amplitude": 1, "spoof_params": True}, "noise.webgl"),
+                  ((noise.get("webgpu") or {}) == {"enabled": True, "spoof_adapter": True}, "noise.webgpu"),
+                  ((noise.get("audio") or {}) == {"enabled": True, "amplitude_ppm": 1.5}, "noise.audio"),
+                  ((noise.get("sensors") or {}) == {"enabled": True, "jitter": 0.02}, "noise.sensors"),
+                  ((noise.get("text_metrics") or {}) == {"enabled": True, "width_scale_ppm": 150.0}, "noise.text_metrics"),
+                  (mediaj == media, "media"),
+                  (net.get("proxy") == {"type": "", "host": "", "port": 0} and net.get("quic") is False
+                   and net.get("webrtc_policy") == "disable_non_proxied_udp" and net.get("geo_align") is True, "network"),
+              ]
+              bad = [k for ok, k in checks if not ok]
+              return not bad, bad
+          ok1, bad1 = common_ok(p1, env1, "我的环境 1", "android_phone", "Android", "15", "Google", "Pixel 8 Pro", 9, "arm64",
+                                1344, 2992, 3.0, "portrait-primary", "android_15_aosp", "Asia/Singapore",
+                                ["en-SG","en-US","zh-CN"], "en-SG,en-US;q=0.9,zh-CN;q=0.8", "en-SG", "h23",
+                                {"camera": "virtual:file", "microphone": "virtual:silence", "device_count": 2})
+          emit(ok1, "env1 phone profile template exact", bad1)
+          ok2, bad2 = common_ok(p2, env2, "我的环境 2", "desktop_emulated", "Windows", "11", "Generic", "Desktop PC", 16, "x64",
+                                1920, 1080, 1.0, "landscape-primary", "windows_11_latin", "America/Los_Angeles",
+                                ["en-US","en"], "en-US,en;q=0.9", "en-US", "h12",
+                                {"camera": "none", "microphone": "none", "device_count": 0})
+          emit(ok2, "env2 desktop profile template exact", bad2)
+          if isinstance(p1, dict) and isinstance(p2, dict):
+              g1 = (p1.get("persona") or {}).get("gpu") or {}
+              g2 = (p2.get("persona") or {}).get("gpu") or {}
+              emit(g1.get("vendor") == "ARM" and g1.get("renderer") == "Mali-G715" and g1.get("tier") == "flagship",
+                   "env1 phone gpu fields", g1)
+              emit(g2.get("vendor") == "Google Inc. (NVIDIA)" and g2.get("tier") == "flagship"
+                   and "NVIDIA GeForce RTX 4060" in str(g2.get("renderer")), "env2 desktop gpu fields", g2)
+
+          reg4 = load(os.path.join(out, "m1-registry-04-after-delete-all.json")) or {}
+          emit(reg4.get("version") == 1 and reg4.get("onboarded") is True
+               and reg4.get("default_persona") == "desktop_emulated"
+               and reg4.get("last_active_env") == "" and reg4.get("environments") == [],
+               "registry after deleting both envs", {k: reg4.get(k) for k in ("version","onboarded","default_persona","last_active_env","environments")})
+          reg3 = load(os.path.join(out, "m1-registry-03-after-delete-env2.json")) or {}
+          e3 = reg3.get("environments") or []
+          emit(len(e3) == 1 and e3[0].get("envId") == env1 and reg3.get("last_active_env") == env1,
+               "registry after deleting env2 keeps env1 only", {k: reg3.get(k) for k in ("last_active_env","environments")})
+          root_final = readtext(os.path.join(out, "m1-envroot-final.txt"))
+          emit("registry.json" in root_final and env1 not in root_final and env2 not in root_final,
+               "AuroraEnvs final holds only registry.json", root_final[-240:])
+          prof_final = readtext(os.path.join(out, "m1-profiles-final.txt"))
+          emit(env1 not in prof_final and env2 not in prof_final and ".json" not in prof_final,
+               "profiles dir final has no env json", prof_final[-240:])
+
+          # ---- reports + headers ----
+          def hdrs(tag):
+              return load(os.path.join(out, "reports", tag + ".headers.json")) or {}
+          def ualow(d):
+              return (d or {}).get("uaDataLow") or {}
+          def uahigh(d):
+              return (d or {}).get("uaDataHigh") or {}
+          ph = load(os.path.join(out, "reports", "m1-phone.json"))
+          dh = load(os.path.join(out, "reports", "m1-desktop.json"))
+          bk = load(os.path.join(out, "reports", "m1-phone-back.json"))
+          for tag, d in (("m1-phone", ph), ("m1-desktop", dh), ("m1-phone-back", bk)):
+              emit(isinstance(d, dict) and d.get("tag") == tag, "report[%s] present" % tag,
+                   "missing" if not isinstance(d, dict) else d.get("tag"))
+          if isinstance(ph, dict):
+              emit(ph.get("tag") == "m1-phone" and ph.get("hardwareConcurrency") == 9 and ph.get("deviceMemory") == 8,
+                   "phone hw/memory", (ph.get("hardwareConcurrency"), ph.get("deviceMemory")))
+              scr = ph.get("screen") or {}; inn = ph.get("inner") or {}
+              emit(scr.get("width") == 448 and scr.get("height") == 997 and ph.get("devicePixelRatio") == 3,
+                   "phone screen 448x997 dpr3", (scr.get("width"), scr.get("height"), ph.get("devicePixelRatio")))
+              emit(inn.get("width") == 448 and inn.get("height") == 913, "phone viewport inner 448x913", inn)
+              emit(ph.get("orientation") == "portrait-primary", "phone orientation portrait-primary", ph.get("orientation"))
+              emit(ph.get("pointerCoarse") is True and ph.get("pointerFine") is False
+                   and ph.get("ontouchstartInWindow") is True and ph.get("maxTouchPoints") == 5,
+                   "phone touch/pointer", (ph.get("pointerCoarse"), ph.get("pointerFine"), ph.get("ontouchstartInWindow"), ph.get("maxTouchPoints")))
+              emit(ph.get("language") == "en-SG" and "en-SG" in (ph.get("languages") or [])
+                   and "zh-CN" in (ph.get("languages") or []) and ph.get("timezone") == "Asia/Singapore"
+                   and ph.get("locale") == "en-SG",
+                   "phone locale/timezone", (ph.get("language"), ph.get("languages"), ph.get("timezone"), ph.get("locale")))
+              emit(ph.get("platform") == "Linux armv81", "phone navigator.platform Linux armv81", ph.get("platform"))
+              md = ph.get("mediaDevices") or {}
+              cnt = md.get("counts") or {}
+              emit(md.get("supported") is True and ph.get("mediaDevicesError") is None
+                   and all(isinstance(cnt.get(k, 0), int) and 0 <= cnt.get(k, 0) <= 2
+                           for k in ("videoinput", "audioinput", "audiooutput"))
+                   and isinstance(md.get("count"), int) and md.get("count") <= 6,
+                   "phone media caps <=2 each total<=6", md)
+              lo = ualow(ph); hi = uahigh(ph)
+              emit(lo.get("mobile") is True and lo.get("platform") == "Android", "phone uaDataLow mobile/Android", lo)
+              emit(hi.get("platform") == "Android" and hi.get("platformVersion") == "15.0.0"
+                   and hi.get("model") == "Pixel 8 Pro" and not (hi.get("architecture") or "")
+                   and not (hi.get("bitness") or ""),
+                   "phone uaDataHigh Android 15.0.0 Pixel 8 Pro no arch/bitness", {k: hi.get(k) for k in ("platform","platformVersion","model","architecture","bitness","mobile")})
+              ua = ph.get("userAgent") or ""
+              emit("Android 10" in ua and "Mobile" in ua, "phone UA Android 10 Mobile", ua)
+              hh = hdrs("m1-phone")
+              scua = hget(hh, "sec-ch-ua") or ""
+              fvl = hget(hh, "sec-ch-ua-full-version-list") or ""
+              emit("Chromium" in scua and "Google Chrome" in scua and 'v="162"' in scua
+                   and hget(hh, "sec-ch-ua-mobile") == "?1",
+                   "phone sec-ch-ua brands/version/mobile", (scua, hget(hh, "sec-ch-ua-mobile")))
+              emit(hget(hh, "sec-ch-ua-platform") == '"Android"'
+                   and hget(hh, "sec-ch-ua-platform-version") == '"15.0.0"'
+                   and hget(hh, "sec-ch-ua-model") == '"Pixel 8 Pro"'
+                   and (hget(hh, "sec-ch-ua-arch") in (None, "", '""'))
+                   and (hget(hh, "sec-ch-ua-bitness") in (None, "", '""')),
+                   "phone sec-ch headers platform/version/model/no arch-bit", {k: hget(hh, k) for k in ("sec-ch-ua-platform","sec-ch-ua-platform-version","sec-ch-ua-model","sec-ch-ua-arch","sec-ch-ua-bitness")})
+              emit("162.0.8228.27" in fvl and "Chromium" in fvl and "Google Chrome" in fvl,
+                   "phone full-version-list 162.0.8228.27", fvl)
+              al = hget(hh, "accept-language") or ""
+              emit(al == "en-SG,en-US;q=0.9,zh-CN;q=0.8,en;q=0.7,zh;q=0.6", "phone Accept-Language", al)
+          if isinstance(dh, dict):
+              emit(dh.get("hardwareConcurrency") == 16 and dh.get("deviceMemory") == 8,
+                   "desktop hw16/mem8", (dh.get("hardwareConcurrency"), dh.get("deviceMemory")))
+              scr = dh.get("screen") or {}; inn = dh.get("inner") or {}
+              emit(scr.get("width") == 1920 and scr.get("height") == 1080 and dh.get("devicePixelRatio") == 1,
+                   "desktop screen 1920x1080 dpr1", (scr.get("width"), scr.get("height"), dh.get("devicePixelRatio")))
+              emit((inn.get("width"), inn.get("height"), inn.get("outerWidth"), inn.get("outerHeight")) == (1920, 1080, 1920, 1080),
+                   "desktop inner==outer 1920x1080", inn)
+              emit(dh.get("orientation") == "landscape-primary", "desktop orientation landscape-primary", dh.get("orientation"))
+              emit(dh.get("pointerFine") is True and dh.get("pointerCoarse") is False
+                   and dh.get("hoverHover") is True and dh.get("hoverNone") is False
+                   and dh.get("ontouchstartInWindow") is False and dh.get("maxTouchPoints") == 0,
+                   "desktop fine pointer/hover/no touch", (dh.get("pointerFine"), dh.get("pointerCoarse"), dh.get("hoverHover"), dh.get("hoverNone"), dh.get("ontouchstartInWindow"), dh.get("maxTouchPoints")))
+              emit(dh.get("language") == "en-US" and (dh.get("languages") or [])[:2] == ["en-US","en"]
+                   and dh.get("timezone") == "America/Los_Angeles" and dh.get("locale") == "en-US",
+                   "desktop locale/timezone", (dh.get("language"), dh.get("languages"), dh.get("timezone"), dh.get("locale")))
+              emit(dh.get("platform") == "Win32", "desktop navigator.platform Win32", dh.get("platform"))
+              md = dh.get("mediaDevices") or {}
+              cnt = md.get("counts") or {}
+              emit(md.get("supported") is True and dh.get("mediaDevicesError") is None
+                   and md.get("count") == 0 and not any(cnt.get(k, 0) for k in ("videoinput","audioinput","audiooutput")),
+                   "desktop media devices zero", md)
+              lo = ualow(dh); hi = uahigh(dh)
+              emit(lo.get("mobile") is False and lo.get("platform") == "Windows", "desktop uaDataLow mobile=false/Windows", lo)
+              emit(hi.get("platform") == "Windows" and hi.get("platformVersion") == "19.0.0"
+                   and hi.get("model") == "Desktop PC" and hi.get("architecture") == "x86"
+                   and hi.get("bitness") == "64" and hi.get("mobile") is False,
+                   "desktop uaDataHigh Windows 19.0.0 Desktop PC x86/64", {k: hi.get(k) for k in ("platform","platformVersion","model","architecture","bitness","mobile")})
+              ua = dh.get("userAgent") or ""
+              emit("Windows NT 10.0; Win64; x64" in ua and "Android" not in ua and "Mobile" not in ua,
+                   "desktop UA Windows NT 10.0 Win64 no Mobile", ua)
+              hh = hdrs("m1-desktop")
+              scua = hget(hh, "sec-ch-ua") or ""
+              fvl = hget(hh, "sec-ch-ua-full-version-list") or ""
+              emit("Chromium" in scua and "Google Chrome" in scua and 'v="162"' in scua
+                   and hget(hh, "sec-ch-ua-mobile") == "?0",
+                   "desktop sec-ch-ua brands/version/mobile", (scua, hget(hh, "sec-ch-ua-mobile")))
+              emit(hget(hh, "sec-ch-ua-platform") == '"Windows"'
+                   and hget(hh, "sec-ch-ua-platform-version") == '"19.0.0"'
+                   and hget(hh, "sec-ch-ua-model") == '"Desktop PC"'
+                   and hget(hh, "sec-ch-ua-arch") == '"x86"'
+                   and hget(hh, "sec-ch-ua-bitness") == '"64"',
+                   "desktop sec-ch headers platform/version/model/arch/bit", {k: hget(hh, k) for k in ("sec-ch-ua-platform","sec-ch-ua-platform-version","sec-ch-ua-model","sec-ch-ua-arch","sec-ch-ua-bitness")})
+              emit("162.0.8228.27" in fvl and "Chromium" in fvl and "Google Chrome" in fvl,
+                   "desktop full-version-list 162.0.8228.27", fvl)
+              al = hget(hh, "accept-language") or ""
+              emit(al == "en-US,en;q=0.9", "desktop Accept-Language", al)
+          if isinstance(bk, dict) and isinstance(ph, dict):
+              def core(d):
+                  scr = d.get("screen") or {}; lo = ualow(d); hi = uahigh(d)
+                  return (d.get("userAgent"), d.get("platform"), d.get("hardwareConcurrency"), d.get("deviceMemory"),
+                          d.get("language"), d.get("languages"), d.get("timezone"), d.get("locale"),
+                          d.get("devicePixelRatio"), scr.get("width"), scr.get("height"),
+                          lo.get("mobile"), lo.get("platform"), hi.get("platformVersion"), hi.get("model"))
+              emit(core(bk) == core(ph), "phone-back persona matches initial phone env",
+                   {"back": core(bk), "phone": core(ph)})
+              emit(bk.get("devicePixelRatio") == 3 and (bk.get("screen") or {}).get("width") == 448
+                   and bk.get("pointerCoarse") is True and bk.get("maxTouchPoints") == 5,
+                   "phone-back screen/touch restored after env2->env1 switch",
+                   (bk.get("devicePixelRatio"), bk.get("screen"), bk.get("pointerCoarse"), bk.get("maxTouchPoints")))
+          PY_M1_ASSERT
+          )
+          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
+          adb shell pm clear "$CONSOLE_PKG" >/dev/null 2>&1 || true
+          adb shell pm clear "$CHROME_PKG" >/dev/null 2>&1 || true
+          snap m1-99-cleared
 
           mark "seed Console profile json via run-as"
           adb shell am force-stop "$CONSOLE_PKG" >/dev/null 2>&1 || true
