@@ -16,8 +16,17 @@ import org.json.JSONObject;
  * 多环境状态只读视图(M2 管理台)。
  *
  * 数据来源(均由内核写,管理台不改):
- *   - <filesDir>/aurora/status/<envId>.json:运行状态 / pid / 窗口数 / 最近自检读数;
+ *   - <filesDir>/aurora/status/<envId>.json:运行状态 / pid / bootId / 最近自检读数;
  *   - <filesDir>/AuroraEnvs/<envId>/snapshot.json:上次标签页快照(标签数 / 标题)。
+ *
+ * 运行判定:不能只信 running:true。必须 pid>0 且 /proc/<pid> 存活(非僵尸);
+ * 状态里带 bootId 时还要与 /proc/sys/kernel/random/boot_id 一致(设备重启后旧状态作废)。
+ *
+ * selfTest 口径(内核新 schema):顶层 bootstrap 与 selfTest{reported,result} 分开;
+ * 只有 selfTest.reported==true 才算自检已回报,对象存在或只有 bootstrap 不等于已回报。
+ *
+ * windowCount:单 APK 单窗口模型下恒为 running?1:0(内核字段保留用于 schema 兼容,
+ * 管理台不展示多窗口计数)。
  *
  * 两个文件都可能不存在(从未启动)、正在被原子替换或来自旧版本:解析一律容错,
  * 坏文件按"无状态"处理,不影响列表其它环境与管理台可用性。
@@ -35,6 +44,7 @@ final class AuroraEnvStatus {
         final int windowCount;
         final long updatedAt;
         final boolean selfTestReported;
+        final String selfTestResult;
         final String lastError;
         final boolean snapshotKnown;
         final int tabCount;
@@ -47,6 +57,7 @@ final class AuroraEnvStatus {
                 int windowCount,
                 long updatedAt,
                 boolean selfTestReported,
+                String selfTestResult,
                 String lastError,
                 boolean snapshotKnown,
                 int tabCount,
@@ -57,6 +68,7 @@ final class AuroraEnvStatus {
             this.windowCount = windowCount;
             this.updatedAt = updatedAt;
             this.selfTestReported = selfTestReported;
+            this.selfTestResult = selfTestResult;
             this.lastError = lastError;
             this.snapshotKnown = snapshotKnown;
             this.tabCount = tabCount;
@@ -65,7 +77,7 @@ final class AuroraEnvStatus {
     }
 
     private static final State EMPTY =
-            new State(false, false, 0, 0, 0L, false, "", false, 0, Collections.emptyList());
+            new State(false, false, 0, 0, 0L, false, "", "", false, 0, Collections.emptyList());
 
     static State read(File filesDir, String envId) {
         if (!AuroraEnvPaths.isValidEnvId(envId)) return EMPTY;
@@ -87,24 +99,34 @@ final class AuroraEnvStatus {
         int windowCount = 0;
         long updatedAt = 0L;
         boolean selfTestReported = false;
+        String selfTestResult = "";
         String lastError = "";
         if (st != null) {
             pid = (int) Math.min(Integer.MAX_VALUE, firstLong(st, 0L, "pid", "processId", "process_id"));
             String state = firstString(st, "state", "status");
+            boolean rawRunning;
             if (st.has("running") && !st.isNull("running")) {
-                running = st.optBoolean("running", false);
+                rawRunning = st.optBoolean("running", false);
             } else if (!state.isEmpty()) {
-                running = isRunningState(state);
+                rawRunning = isRunningState(state);
             } else {
-                running = pid > 0;
+                rawRunning = pid > 0;
             }
-            windowCount = (int) firstLong(
-                    st, running ? 1L : 0L, "windowCount", "window_count", "windows");
-            if (windowCount < 0) windowCount = 0;
-            selfTestReported = st.optJSONObject("selfTest") != null
-                    || st.optJSONObject("self_test") != null
-                    || st.optJSONObject("readings") != null
-                    || !firstString(st, "selfTestAt", "self_test_at", "selfTestReportedAt").isEmpty();
+            // 状态只是内核上次写入的快照:必须确认 pid 仍在且 bootId 对得上才算运行中。
+            running = rawRunning
+                    && pid > 0
+                    && isPidAlive(pid)
+                    && (firstString(st, "bootId", "boot_id").isEmpty()
+                            || bootIdMatches(firstString(st, "bootId", "boot_id")));
+            // 单 APK 单窗口模型:运行中窗口数恒为 1,停止恒为 0。
+            windowCount = running ? 1 : 0;
+            JSONObject selfTest = st.optJSONObject("selfTest");
+            if (selfTest == null) selfTest = st.optJSONObject("self_test");
+            // 只有显式 reported==true 才算已回报;bootstrap 或空 selfTest 对象都不算。
+            selfTestReported = selfTest != null && selfTest.optBoolean("reported", false);
+            selfTestResult = selfTest == null
+                    ? ""
+                    : clamp(firstString(selfTest, "result", "status"), 40);
             lastError = clamp(firstString(st, "lastError", "last_error"), 120);
             updatedAt = firstLong(st, 0L, "updatedAt", "updated_at", "reportedAt", "reported_at", "ts");
         }
@@ -134,7 +156,7 @@ final class AuroraEnvStatus {
             if (snapUpdated > updatedAt) updatedAt = snapUpdated;
         }
         return new State(statusKnown, running, pid, windowCount, updatedAt, selfTestReported,
-                lastError, snapshotKnown, tabCount, Collections.unmodifiableList(titles));
+                selfTestResult, lastError, snapshotKnown, tabCount, Collections.unmodifiableList(titles));
     }
 
     /** 卡片上的状态一行(状态胶囊):运行中 / 未运行 + 标签数与 pid 等补充。 */
@@ -146,7 +168,6 @@ final class AuroraEnvStatus {
         } else if (s.running) {
             sb.append("已启动");
             if (s.pid > 0) sb.append(" · pid ").append(s.pid);
-            if (s.windowCount > 1) sb.append(" · ").append(s.windowCount).append(" 窗口");
             if (s.selfTestReported) sb.append(" · 自检已回报");
         } else {
             sb.append("未运行");
@@ -157,6 +178,43 @@ final class AuroraEnvStatus {
             }
         }
         return sb.toString();
+    }
+
+    /** pid 对应进程是否存在且不是僵尸/已退出。管理台与浏览器同 uid,可直接读 /proc。 */
+    private static boolean isPidAlive(int pid) {
+        if (pid <= 0) return false;
+        File dir = new File("/proc/" + pid);
+        if (!dir.isDirectory()) return false;
+        File stat = new File(dir, "stat");
+        if (stat.isFile()) {
+            try {
+                String text = AuroraProfileStore.readText(stat).trim();
+                int close = text.lastIndexOf(')');
+                if (close >= 0 && close + 2 < text.length()) {
+                    char state = text.charAt(close + 2);
+                    if (state == 'Z' || state == 'X' || state == 'x') return false;
+                }
+            } catch (Exception ignored) {
+                // 读不到 stat 时退回目录存在判定(可能刚退出,下一次轮询会纠正)。
+            }
+        }
+        return true;
+    }
+
+    /** 状态文件登记的 bootId 必须与本次开机一致;本机读不到 boot_id 时不据此否定。 */
+    private static boolean bootIdMatches(String statusBootId) {
+        String current = currentBootId();
+        return current.isEmpty() || statusBootId.isEmpty() || current.equals(statusBootId);
+    }
+
+    private static String currentBootId() {
+        File f = new File("/proc/sys/kernel/random/boot_id");
+        try {
+            if (!f.isFile() || f.length() <= 0 || f.length() > 256) return "";
+            return AuroraProfileStore.readText(f).trim();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private static boolean isRunningState(String state) {

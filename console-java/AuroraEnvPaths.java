@@ -10,18 +10,20 @@ import java.util.regex.Pattern;
 /**
  * Aurora 自研内嵌管理台(路线 A)的磁盘路径约定。
  *
- * 与现有外部 Console / 内核 0040 保持兼容:
- *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches   (内核读取/写入的清单副本)
+ * 管理台自有磁盘布局(单 APK 内嵌管理台,位于应用私有目录):
+ *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches   (管理台写,内核首开读取并迁移到 AuroraProfiles)
  *   <filesDir>/AuroraEnvs/registry.json                 (环境元数据注册表,唯一真值)
- *   <filesDir>/profiles/<envId>.json                    (完整 Profile JSON,与外部 Console 同格式)
+ *   <filesDir>/profiles/<envId>.json                    (完整 Profile JSON)
  *
- * M2 多环境状态/控制(M2 管理台内嵌,均位于应用私有目录):
- *   <filesDir>/aurora/pending_env.json                  (管理台→内核 的一次性环境请求: open/focus/close)
- *   <filesDir>/aurora/status/<envId>.json               (内核写,管理台只读: 运行状态/pid/标签数/自检)
+ * M2 单 APK 内核布局 / 控制面:
+ *   <filesDir>/AuroraProfiles/<envId>/aurora-env.switches (内核运行 Profile 目录/清单,首开从 AuroraEnvs 迁移)
+ *   <filesDir>/aurora/pending_env.json                  (管理台→内核 的一次性环境请求: open/focus/close,读后即删)
+ *   <filesDir>/aurora/status/<envId>.json               (内核写,管理台只读: 运行状态/pid/bootId/自检)
  *   <filesDir>/AuroraEnvs/<envId>/snapshot.json         (内核写: 上次标签页快照,管理台只读)
  */
 final class AuroraEnvPaths {
     static final String ENVS_DIR = "AuroraEnvs";
+    static final String AURORA_PROFILES_DIR = "AuroraProfiles";
     static final String SWITCHES_FILE = "aurora-env.switches";
     static final String REGISTRY_FILE = "registry.json";
     static final String PROFILES_DIR = "profiles";
@@ -102,6 +104,19 @@ final class AuroraEnvPaths {
 
     static File profilesDir(File filesDir) {
         return new File(filesDir, PROFILES_DIR);
+    }
+
+    /** 内核运行 Profile 根目录 <filesDir>/AuroraProfiles(共享 --user-data-dir)。 */
+    static File auroraProfilesDir(File filesDir) {
+        return new File(filesDir, AURORA_PROFILES_DIR);
+    }
+
+    /** 单环境内核 Profile 目录 <filesDir>/AuroraProfiles/<envId>。 */
+    static File auroraProfileDir(File filesDir, String envId) {
+        if (!isValidEnvId(envId)) {
+            throw new IllegalArgumentException(envIdError(envId));
+        }
+        return new File(auroraProfilesDir(filesDir), envId);
     }
 
     static File profileFile(File filesDir, String envId) {

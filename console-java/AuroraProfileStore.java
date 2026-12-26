@@ -275,13 +275,24 @@ final class AuroraProfileStore {
         if (pf.exists() && !pf.delete()) Log.w(TAG, "profile delete failed: " + pf);
         File dir = AuroraEnvPaths.envDir(mFilesDir, envId);
         deleteRecursively(dir);
-        // M2:运行状态文件与挂起请求同属该环境,删除时一并清理(避免残留状态把已删环境
-        // 显示为运行中,或让内核读到指向已删环境的 pending 请求)。
+        // M2 单 APK:内核运行 Profile 目录 AuroraProfiles/<envId> 由管理台删除时同步清理
+        // (内核冷启也会按 registry 清孤儿,这里是双保险);运行状态文件与挂起请求同属该
+        // 环境,一并清理(避免残留状态把已删环境显示为运行中,或让内核读到指向已删环境的请求)。
         try {
             File sf = AuroraEnvPaths.statusFile(mFilesDir, envId);
             if (sf.exists() && !sf.delete()) Log.w(TAG, "status delete failed: " + sf);
         } catch (Exception e) {
             Log.w(TAG, "status delete error envId=" + envId + ": " + e.getMessage());
+        }
+        try {
+            File kp = AuroraEnvPaths.auroraProfileDir(mFilesDir, envId);
+            if (kp.exists()) {
+                deleteRecursively(kp);
+                if (kp.exists()) Log.w(TAG, "kernel profile delete incomplete: " + kp);
+                else Log.i(TAG, "kernel profile deleted envId=" + envId);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "kernel profile delete error envId=" + envId + ": " + e.getMessage());
         }
         clearPendingRequestFor(envId);
         Log.i(TAG, "delete envId=" + envId + " removedMeta=" + removed);

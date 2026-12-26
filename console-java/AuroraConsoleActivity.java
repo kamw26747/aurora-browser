@@ -34,24 +34,21 @@ import org.json.JSONObject;
 /**
  * 内嵌精简管理台(路线 A,GN 编入 chrome_java,独立 :aurora_console 进程)。
  *
- * 功能(M1 + M2 管理台增量):
+ * 功能(M1 + M2 单 APK 管理台):
  *   - 首次启动(无任何环境)显示引导,创建第一个环境并选择/记住默认人格;
- *   - 环境列表:状态胶囊(运行中/未运行 · 进程/窗口/标签数,每 2s 轮询状态文件)、
+ *   - 环境列表:状态胶囊(运行中/未运行 · 进程/标签数/自检,每 2s 轮询状态文件)、
  *     新建(模板+人格)、打开/切换、关闭(仅运行中)、编辑、删除(带确认);
  *   - 编辑页:修改 Profile 已有字段并做一致性检查(R1~R7 子集,ERROR 拒绝保存,
  *     WARNING 自动修正回写),保存前干跑 switches 渲染,失败不落半更新;
- *   - 数据存储与外部 Console 兼容(profiles/<envId>.json + AuroraEnvs/registry.json
- *     + AuroraEnvs/<envId>/aurora-env.switches),不落盘代理凭据,不写 SharedPreferences;
- *   - 打开/切换/关闭通过 {@link AuroraEnvBridge}(aurora/pending_env.json) 交给内核。
+ *   - 数据存储沿用迁移前磁盘布局(profiles/<envId>.json + AuroraEnvs/registry.json
+ *     + AuroraEnvs/<envId>/aurora-env.switches);内核首次打开时把 switches 迁移到
+ *     AuroraProfiles/<envId>/,删除时管理台同步清掉 AuroraProfiles/<envId>/;
+ *     不落盘代理凭据,不写 SharedPreferences;
+ *   - 打开/切换/关闭只通过 {@link AuroraEnvBridge}(aurora/pending_env.json) 交给内核,
+ *     不发送旧 aurora.* extras,也不发送已退场的旧停止动作。
  */
 public class AuroraConsoleActivity extends Activity {
     private static final String TAG = "AuroraConsole";
-    private static final String CHROME_ACTIVITY =
-            "org.chromium.chrome.browser.ChromeTabbedActivity";
-    private static final String ACTION_STOP_ENV = "org.aurora.action.STOP_ENV";
-    private static final String EXTRA_ENV_ID = "aurora.envId";
-    private static final String EXTRA_ENV_SWITCHES = "aurora.envSwitches";
-
     private static final int BG = Color.rgb(248, 249, 250);
     private static final int CARD = Color.WHITE;
     private static final int TEXT = Color.rgb(32, 33, 36);
@@ -61,9 +58,6 @@ public class AuroraConsoleActivity extends Activity {
     private static final int BORDER = Color.rgb(218, 220, 224);
     private static final int OK_GREEN = Color.rgb(24, 128, 56);
 
-    // 删除当前环境时先发 STOP_ENV(仅 M1 内核无状态文件时的过渡路径),
-    // 等内核异步刷完 cookie 并退出进程后再删文件。
-    private static final long ACTIVE_DELETE_SETTLE_MS = 2500L;
     private static final long POLL_INTERVAL_MS = 2000L;
 
     private AuroraProfileStore mStore;
@@ -673,27 +667,17 @@ public class AuroraConsoleActivity extends Activity {
                 if (mDeletePending) return;
                 mDeletePending = true;
                 boolean wasActive = rec.envId.equals(mStore.lastActiveEnv());
-                // M1 内核不写状态文件:最后一个环境被删且是当前活跃时,沿用 STOP_ENV + settle。
-                boolean legacyStop = wasActive && !state.statusKnown;
-                if (legacyStop) stopChromeProcessLegacy();
                 dialog.dismiss();
-                Runnable finishDelete = () -> {
-                    mDeletePending = false;
-                    boolean ok = mStore.delete(rec.envId);
-                    Log.i(TAG, "delete confirmed envId=" + rec.envId
-                            + " wasActive=" + wasActive + " legacyStop=" + legacyStop
-                            + " ok=" + ok);
-                    Toast.makeText(this, ok ? "已删除环境" : "删除失败", Toast.LENGTH_SHORT).show();
-                    if (mEditing != null && rec.envId.equals(mEditing.rec.envId)) mEditing = null;
-                    render();
-                };
-                if (legacyStop) {
-                    Toast.makeText(this, "正在停止并删除「" + rec.name + "」…", Toast.LENGTH_SHORT)
-                            .show();
-                    mMainHandler.postDelayed(finishDelete, ACTIVE_DELETE_SETTLE_MS);
-                } else {
-                    finishDelete.run();
-                }
+                // 运行中的环境在上面已被拦住(必须先关闭);这里只做本地删除,不再发
+                // 旧停止动作或任何旧控制协议。内核侧按 registry 兜底清孤儿,管理台同步清
+                // AuroraProfiles/<envId>。
+                mDeletePending = false;
+                boolean ok = mStore.delete(rec.envId);
+                Log.i(TAG, "delete confirmed envId=" + rec.envId
+                        + " wasActive=" + wasActive + " ok=" + ok);
+                Toast.makeText(this, ok ? "已删除环境" : "删除失败", Toast.LENGTH_SHORT).show();
+                if (mEditing != null && rec.envId.equals(mEditing.rec.envId)) mEditing = null;
+                render();
             });
         });
         dialog.show();
@@ -708,11 +692,12 @@ public class AuroraConsoleActivity extends Activity {
             Toast.makeText(this, "环境清单生成失败，请检查 Profile", Toast.LENGTH_SHORT).show();
             return false;
         }
-        // M2:单一通道写 pending_env.json 唤醒内核;open/focus 仍附带 M1 内核可识别的旧 extras
-        // 作为过渡兼容(M2 内核会忽略 extras,以 pending 为准)。
+        // M2 单 APK:只写 pending_env.json 再同包私有唤醒内核;switchesFor 先落盘
+        // AuroraEnvs/<envId>/aurora-env.switches,内核首开时迁移到 AuroraProfiles/<envId>/。
+        // 不再随唤醒 Intent 携带 aurora.envId / aurora.envSwitches 旧 extras。
         AuroraEnvBridge.Result result = state.running
-                ? AuroraEnvBridge.requestFocus(this, rec.envId, switches)
-                : AuroraEnvBridge.requestOpen(this, rec.envId, null, switches);
+                ? AuroraEnvBridge.requestFocus(this, rec.envId)
+                : AuroraEnvBridge.requestOpen(this, rec.envId, null);
         if (!result.ok()) {
             Log.e(TAG, "launch failed envId=" + rec.envId + ": " + result.error);
             Toast.makeText(this, "启动失败：" + result.error, Toast.LENGTH_SHORT).show();
@@ -745,18 +730,6 @@ public class AuroraConsoleActivity extends Activity {
             Toast.makeText(this, "已登记关闭请求，等待内核处理", Toast.LENGTH_LONG).show();
         } else {
             Toast.makeText(this, "正在关闭「" + rec.name + "」…", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void stopChromeProcessLegacy() {
-        Intent stop = new Intent(ACTION_STOP_ENV);
-        stop.setClassName(getPackageName(), CHROME_ACTIVITY);
-        stop.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            startActivity(stop);
-            Log.i(TAG, "legacy stop chrome requested");
-        } catch (Exception e) {
-            Log.w(TAG, "legacy stop chrome failed: " + e.getMessage());
         }
     }
 
