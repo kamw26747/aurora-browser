@@ -173,6 +173,78 @@ final class AuroraProfileStore {
         }
     }
 
+    static final class UpdateResult {
+        final boolean ok;
+        final long revision;
+        final String error;
+
+        UpdateResult(boolean ok, long revision, String error) {
+            this.ok = ok;
+            this.revision = revision;
+            this.error = error;
+        }
+
+        static UpdateResult fail(String message) {
+            return new UpdateResult(false, 0L, message == null ? "未知错误" : message);
+        }
+    }
+
+    /**
+     * 编辑已有环境(M2 管理台):同时更新 profiles/<envId>.json、aurora-env.switches 与
+     * registry.json 的 name/persona/template/updatedAt/revision。
+     *
+     * 落盘前先干跑 EnvSwitches.render:字段不合法(如代理缺 host、媒体模式不支持)时直接返回
+     * 失败,不会留下半更新文件。envId 与颜色/顺序/创建时间不变;seed 不变(同 envId 派生)。
+     */
+    synchronized UpdateResult update(String envId, String rawName, JSONObject profile) {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) {
+            return UpdateResult.fail(AuroraEnvPaths.envIdError(envId));
+        }
+        if (profile == null) return UpdateResult.fail("缺少 Profile");
+        JSONObject root = loadRegistry();
+        JSONArray envs = root.optJSONArray("environments");
+        int idx = envs == null ? -1 : findMeta(envs, envId);
+        if (idx < 0) return UpdateResult.fail("环境不存在: " + envId);
+        JSONObject meta = envs.optJSONObject(idx);
+        if (meta == null) return UpdateResult.fail("环境元数据损坏: " + envId);
+        try {
+            JSONObject p = new JSONObject(profile.toString());
+            p.put("env_id", envId);
+            String name = sanitizeName(rawName);
+            if (name.isEmpty()) name = sanitizeName(meta.optString("name", ""));
+            if (name.isEmpty()) return UpdateResult.fail("环境名称不能为空");
+            p.put("name", name);
+            JSONObject personaObj = p.optJSONObject("persona");
+            if (personaObj == null) return UpdateResult.fail("Profile 缺少 persona");
+            String persona = personaObj.optString("class", "").trim().toLowerCase(Locale.ROOT);
+            if (!persona.equals(PERSONA_PHONE)
+                    && !persona.equals(PERSONA_TABLET)
+                    && !persona.equals(PERSONA_DESKTOP)) {
+                return UpdateResult.fail("不支持的人格类别: " + persona);
+            }
+            personaObj.put("class", persona);
+            long prevRev = meta.optLong("revision", p.optInt("revision", 1));
+            long revision = Math.max(prevRev + 1, p.optInt("revision", 0) + 1);
+            p.put("revision", revision);
+            String envSeedHex = AuroraEnvSeed.envSeedHex(mVault.getOrCreateMasterSeed(), envId);
+            // 干跑:字段 -> 开关渲染失败的在这里就拒绝,不碰磁盘。
+            String switchesText = AuroraEnvSwitches.render(p, envSeedHex);
+            saveProfileFile(envId, p);
+            writeSwitchesText(envId, switchesText);
+            meta.put("name", name);
+            meta.put("persona", persona);
+            meta.put("template", templateForPersona(persona));
+            meta.put("updatedAt", System.currentTimeMillis());
+            meta.put("revision", revision);
+            saveRegistry(root);
+            Log.i(TAG, "update envId=" + envId + " revision=" + revision + " persona=" + persona);
+            return new UpdateResult(true, revision, null);
+        } catch (Exception e) {
+            Log.e(TAG, "update failed envId=" + envId + ": " + e.getMessage());
+            return UpdateResult.fail(e.getMessage());
+        }
+    }
+
     synchronized boolean delete(String envId) {
         if (!AuroraEnvPaths.isValidEnvId(envId)) return false;
         JSONObject root = loadRegistry();
@@ -203,6 +275,15 @@ final class AuroraProfileStore {
         if (pf.exists() && !pf.delete()) Log.w(TAG, "profile delete failed: " + pf);
         File dir = AuroraEnvPaths.envDir(mFilesDir, envId);
         deleteRecursively(dir);
+        // M2:运行状态文件与挂起请求同属该环境,删除时一并清理(避免残留状态把已删环境
+        // 显示为运行中,或让内核读到指向已删环境的 pending 请求)。
+        try {
+            File sf = AuroraEnvPaths.statusFile(mFilesDir, envId);
+            if (sf.exists() && !sf.delete()) Log.w(TAG, "status delete failed: " + sf);
+        } catch (Exception e) {
+            Log.w(TAG, "status delete error envId=" + envId + ": " + e.getMessage());
+        }
+        clearPendingRequestFor(envId);
         Log.i(TAG, "delete envId=" + envId + " removedMeta=" + removed);
         return removed || !dir.exists();
     }
@@ -275,11 +356,32 @@ final class AuroraProfileStore {
         byte[] masterSeed = mVault.getOrCreateMasterSeed();
         String envSeedHex = AuroraEnvSeed.envSeedHex(masterSeed, envId);
         String text = AuroraEnvSwitches.render(profile, envSeedHex);
+        writeSwitchesText(envId, text);
+        return text;
+    }
+
+    private void writeSwitchesText(String envId, String text) throws Exception {
         File dir = AuroraEnvPaths.envDir(mFilesDir, envId);
         makeOwnerOnlyDir(dir);
-        File file = new File(dir, AuroraEnvPaths.SWITCHES_FILE);
-        atomicWrite(file, text);
-        return text;
+        atomicWrite(new File(dir, AuroraEnvPaths.SWITCHES_FILE), text);
+    }
+
+    /** 清掉指向该环境的挂起请求(若有);文件只留给内核消费,这里只在删除后兜底。 */
+    private void clearPendingRequestFor(String envId) {
+        File pf = AuroraEnvPaths.pendingEnvFile(mFilesDir);
+        if (!pf.isFile()) return;
+        try {
+            JSONObject req = new JSONObject(readText(pf));
+            if (envId.equals(req.optString("envId", ""))) {
+                if (pf.delete()) {
+                    Log.i(TAG, "pending request cleared envId=" + envId);
+                } else {
+                    Log.w(TAG, "pending request delete failed: " + pf);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "pending request unreadable, left for kernel: " + e.getMessage());
+        }
     }
 
     private void saveProfileFile(String envId, JSONObject profile) throws Exception {
@@ -596,7 +698,7 @@ final class AuroraProfileStore {
                 .put("hour_cycle", hourCycle);
     }
 
-    private static void atomicWrite(File target, String text) throws Exception {
+    static void atomicWrite(File target, String text) throws Exception {
         File parent = target.getParentFile();
         if (parent != null) makeOwnerOnlyDir(parent);
         File tmp = new File(parent, target.getName() + ".tmp");
@@ -618,7 +720,7 @@ final class AuroraProfileStore {
         }
     }
 
-    private static String readText(File file) throws Exception {
+    static String readText(File file) throws Exception {
         FileInputStream in = new FileInputStream(file);
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
