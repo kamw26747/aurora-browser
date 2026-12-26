@@ -36,7 +36,9 @@ case "$lower" in
       echo "error: apksigner verify failed for $SRC" >&2
       exit 1
     }
-    raw="$(printf '%s\n' "$out" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
+    # 兼容 build-tools <= 36（"Signer #1 certificate SHA-256 digest: "）与
+    # build-tools 37+（"V3.0 Signer: certificate SHA-256 digest: "）
+    raw="$(printf '%s\n' "$out" | sed -nE 's/^(Signer #1|V[0-9]+(\.[0-9]+)? Signer( #1)?:?) certificate SHA-256 digest: //p' | head -n 1)"
     ;;
   *)
     raw="$(openssl x509 -in "$SRC" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')" || {

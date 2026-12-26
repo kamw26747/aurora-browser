@@ -104,12 +104,24 @@ def make_fake_apksigner(path: Path, fp: str) -> None:
           echo "Verified using v2 scheme (APK Signature Scheme v2): ${{FAKE_V2:-true}}"
           echo "Verified using v3 scheme (APK Signature Scheme v3): ${{FAKE_V3:-true}}"
           echo "Verified using v4 scheme (APK Signature Scheme v4): false"
-          echo "Signer #1 certificate DN: CN=Polydact Test, OU=Android, O=Polydact, C=CN"
-          echo "Signer #1 certificate SHA-256 digest: {fp}"
-          echo "Signer #1 certificate SHA-1 digest: 00:00:00"
-          echo "Signer #1 certificate MD5 digest: 00:00:00"
-          if [ "${{FAKE_SECOND_SIGNER:-0}}" = "1" ]; then
-            echo "Signer #2 certificate SHA-256 digest: {ZERO_FP}"
+          if [ "${{FAKE_APKSIGNER_FORMAT:-legacy}}" = "v37" ]; then
+            # build-tools 37+ 的 --print-certs 格式
+            echo "Number of signers: 1"
+            echo "V3.0 Signer: certificate DN: CN=Polydact Test, OU=Android, O=Polydact, C=CN"
+            echo "V3.0 Signer: certificate SHA-256 digest: {fp}"
+            echo "V3.0 Signer: certificate SHA-1 digest: 00:00:00"
+            echo "V3.0 Signer: certificate MD5 digest: 00:00:00"
+            if [ "${{FAKE_SECOND_SIGNER:-0}}" = "1" ]; then
+              echo "V2 Signer #2: certificate SHA-256 digest: {ZERO_FP}"
+            fi
+          else
+            echo "Signer #1 certificate DN: CN=Polydact Test, OU=Android, O=Polydact, C=CN"
+            echo "Signer #1 certificate SHA-256 digest: {fp}"
+            echo "Signer #1 certificate SHA-1 digest: 00:00:00"
+            echo "Signer #1 certificate MD5 digest: 00:00:00"
+            if [ "${{FAKE_SECOND_SIGNER:-0}}" = "1" ]; then
+              echo "Signer #2 certificate SHA-256 digest: {ZERO_FP}"
+            fi
           fi
           exit 0
         fi
@@ -387,6 +399,29 @@ class CertGuardTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, env_extra)
             self.assertIn(needle, proc.stderr, env_extra)
 
+    def test_guard_positive_v37_signer_format(self) -> None:
+        # build-tools 37+ 用 "V3.0 Signer: certificate SHA-256 digest: " 而非 "Signer #1 ..."
+        expected = self.write_expected(f"{self.fp}\n")
+        proc = self.run_guard(expected, env=clean_env(FAKE_APKSIGNER_FORMAT="v37"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        kv = parse_kv(proc.stdout)
+        self.assertEqual(kv["cert_sha256"], self.fp)
+        self.assertEqual(kv["cert_expected"], self.fp)
+
+    def test_guard_negative_v37_mismatch(self) -> None:
+        expected = self.write_expected(f"{ZERO_FP}\n")
+        proc = self.run_guard(expected, env=clean_env(FAKE_APKSIGNER_FORMAT="v37"))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("mismatch", proc.stderr)
+
+    def test_guard_negative_v37_second_signer(self) -> None:
+        expected = self.write_expected(f"{self.fp}\n")
+        proc = self.run_guard(
+            expected, env=clean_env(FAKE_APKSIGNER_FORMAT="v37", FAKE_SECOND_SIGNER="1")
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("multiple signers", proc.stderr)
+
     def test_guard_cert_secret_extra_check(self) -> None:
         expected = self.write_expected(f"{self.fp}\n")
         proc = self.run_guard(expected, env=clean_env(POLYDACT_CERT_SHA256=self.fp.upper()))
@@ -402,6 +437,14 @@ class CertGuardTest(unittest.TestCase):
 
     def test_gen_script_from_apk_mock(self) -> None:
         proc = run_cmd(["bash", str(GEN), str(self.apk), str(self.apksigner)])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), self.fp)
+
+    def test_gen_script_from_apk_mock_v37_format(self) -> None:
+        proc = run_cmd(
+            ["bash", str(GEN), str(self.apk), str(self.apksigner)],
+            env=clean_env(FAKE_APKSIGNER_FORMAT="v37"),
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), self.fp)
 

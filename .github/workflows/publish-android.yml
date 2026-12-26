@@ -190,6 +190,7 @@ jobs:
           echo "source_apk=$SRC_DIR/src.apk size=$SRC_SIZE sha256=$SRC_SHA"
 
       - name: Install Android build-tools 35.0.0
+        id: bt
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
@@ -217,6 +218,10 @@ jobs:
           fi
           echo "apksigner=$BT/apksigner"
           echo "zipalign=$BT/zipalign"
+          {
+            echo "apksigner=$BT/apksigner"
+            echo "zipalign=$BT/zipalign"
+          } >> "$GITHUB_OUTPUT"
           command -v zip >/dev/null 2>&1 || { echo "::error::zip not installed"; exit 1; }
 
       - name: Sign, verify certificate fingerprint, and stage release assets
@@ -232,8 +237,12 @@ jobs:
           SOURCE_RUN_ID: ${{ inputs.run_id }}
         run: |
           set -euo pipefail
+          # 显式指定上一步安装的 build-tools：runner 镜像可能预装更高版本
+          # （如 37.0.0），其 --print-certs 输出格式与旧版不同，不能让脚本自动挑最高版本。
           bash release/publish_android.sh \
             --apk "$RUNNER_TEMP/polydact-src/src.apk" \
+            --apksigner "${{ steps.bt.outputs.apksigner }}" \
+            --zipalign "${{ steps.bt.outputs.zipalign }}" \
             --chromium-rev "$REV" \
             --out-dir "$GITHUB_WORKSPACE/dist" \
             --repo-commit "$GITHUB_SHA" \

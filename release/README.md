@@ -104,6 +104,8 @@ python3 release/version_props.py plan --chromium-rev b31e66e88d4469faff21e271113
 
 签名参数：先删除旧 v1 签名文件（`META-INF/*.SF|*.RSA|*.DSA|*.EC` 与 `MANIFEST.MF`）→ `zipalign -p -f 4` → `apksigner sign --min-sdk-version 29 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false` → `apksigner verify --min-sdk-version 24 --verbose --print-certs`（APK manifest minSdk=29，默认验签只验 v3 并把 v2 报 false，必须显式压到 24 才能同时验证 v2/v3 签名块）检查 v2/v3、单一签名者、证书 SHA-256 与 `release/expected-cert-sha256.txt`（及非空的 `POLYDACT_CERT_SHA256`）一致；任何不一致立即失败且不发布。
 
+工具版本：workflow 显式使用上一步安装的 build-tools 35.0.0 的 `apksigner`/`zipalign`（通过 `--apksigner`/`--zipalign` 传入），不自动挑 runner 镜像上预装的更高版本。`apksigner --print-certs` 的指纹行格式随版本变化：build-tools ≤36 为 `Signer #1 certificate SHA-256 digest: …`，37+ 为 `V3.0 Signer: certificate SHA-256 digest: …`（多签名者 `Signer #2` / `V2 Signer #2:`）；`check_apk_signature.sh` 与 `gen_expected_cert_sha256.sh` 两种都接受，并用 `Number of signers` 与 `Signer #2` 双重拒绝多签名者。
+
 发布产物（Release tag `polydact-<chromium_rev 前 12 位>`，如 `polydact-b31e66e88d44`）：
 
 - `polydact-browser-x64.apk` — 已签名 x64 release APK
@@ -138,7 +140,7 @@ python3 -m unittest discover -s tools/tests -v
 6. **真实发布**：再次 Run workflow，`dry_run=false`，等待 `release` environment 审批通过。job 会依次：校验分支/rev → 下载未签 APK → 安装 Android build-tools 35.0.0 → 签名并验签/比对指纹 → 创建 tag 与 Release 并上传 3 个资产 → 回写 `release/version.properties` 并 push 到 `main`。
 7. **发布后验收**：
    - Release 页面 `polydact-<rev12>` 下存在 3 个资产；`polydact-build-info-x64.txt` 中 `versionCode` 为本次版本、`cert_sha256` 与登记一致；
-   - 下载 APK 后本地验签：`apksigner verify --min-sdk-version 24 --verbose --print-certs polydact-browser-x64.apk`，v2/v3 为 `true`、`Signer #1 certificate SHA-256 digest` 等于登记指纹；或 `release/check_apk_signature.sh polydact-browser-x64.apk release/expected-cert-sha256.txt`；
+   - 下载 APK 后本地验签：`apksigner verify --min-sdk-version 24 --verbose --print-certs polydact-browser-x64.apk`，v2/v3 为 `true`、证书 SHA-256 行（`Signer #1 certificate SHA-256 digest` 或 build-tools 37+ 的 `V3.0 Signer: certificate SHA-256 digest`）等于登记指纹；或 `release/check_apk_signature.sh polydact-browser-x64.apk release/expected-cert-sha256.txt`；
    - 确认 `main` 上 `release/version.properties` 的 `versionCode` 已 +1，提交信息为 `chore(release): bump versionCode after polydact-<rev12>`；
    - 如需更新 `aurora` 发布说明/下载链接，另行处理（本流水线不改 `test-android.yml` 或 `kernel-build.yml`）。
 
