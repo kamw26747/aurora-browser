@@ -1,0 +1,81 @@
+// Copyright 2026 Aurora Browser Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+package org.chromium.chrome.browser.aurora;
+
+import java.io.File;
+import java.util.regex.Pattern;
+
+/**
+ * Aurora 自研内嵌管理台(路线 A)的磁盘路径约定。
+ *
+ * 与现有外部 Console / 内核 0040 保持兼容:
+ *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches   (内核读取/写入的清单副本)
+ *   <filesDir>/AuroraEnvs/registry.json                 (环境元数据注册表,唯一真值)
+ *   <filesDir>/profiles/<envId>.json                    (完整 Profile JSON,与外部 Console 同格式)
+ */
+final class AuroraEnvPaths {
+    static final String ENVS_DIR = "AuroraEnvs";
+    static final String SWITCHES_FILE = "aurora-env.switches";
+    static final String REGISTRY_FILE = "registry.json";
+    static final String PROFILES_DIR = "profiles";
+
+    static final String ENV_ID_RULE =
+            "env_ + 26 位 Crockford Base32(0-9 与 A-HJKMNP-TV-Z,不含 I/L/O/U)";
+
+    private static final Pattern ENV_ID_RE =
+            Pattern.compile("\\Aenv_[0-9A-HJKMNP-TV-Z]{26}\\z");
+
+    private AuroraEnvPaths() {}
+
+    static boolean isValidEnvId(String envId) {
+        return envId != null && ENV_ID_RE.matcher(envId).matches();
+    }
+
+    static String envIdError(String envId) {
+        if (isValidEnvId(envId)) return null;
+        return "非法 envId(需为 " + ENV_ID_RULE + ");收到:" + sanitizeForMessage(envId);
+    }
+
+    static String sanitizeForMessage(String raw) {
+        if (raw == null) return "<空>";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length() && sb.length() < 40; i++) {
+            char c = raw.charAt(i);
+            if (c >= 0x20 && c <= 0x7e) sb.append(c);
+        }
+        if (sb.length() == 0) return "<空或不可打印>";
+        return "\"" + sb + "\"" + (sb.length() < raw.length() ? "…(共 " + raw.length() + " 字符)" : "");
+    }
+
+    static File envsDir(File filesDir) {
+        return new File(filesDir, ENVS_DIR);
+    }
+
+    static File registryFile(File filesDir) {
+        return new File(envsDir(filesDir), REGISTRY_FILE);
+    }
+
+    static File envDir(File filesDir, String envId) {
+        if (!isValidEnvId(envId)) {
+            throw new IllegalArgumentException(envIdError(envId));
+        }
+        return new File(envsDir(filesDir), envId);
+    }
+
+    static File switchesFile(File filesDir, String envId) {
+        return new File(envDir(filesDir, envId), SWITCHES_FILE);
+    }
+
+    static File profilesDir(File filesDir) {
+        return new File(filesDir, PROFILES_DIR);
+    }
+
+    static File profileFile(File filesDir, String envId) {
+        if (!isValidEnvId(envId)) {
+            throw new IllegalArgumentException(envIdError(envId));
+        }
+        return new File(profilesDir(filesDir), envId + ".json");
+    }
+}

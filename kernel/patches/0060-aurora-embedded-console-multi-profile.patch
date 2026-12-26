@@ -1,0 +1,111 @@
+From 540cb7ae97c3ea897c0fd89700fc5f273fe4b012 Mon Sep 17 00:00:00 2001
+From: Aurora Dev <aurora@example.com>
+Date: Sat, 26 Dec 2026 07:06:28 +0000
+Subject: [PATCH] 0060: add embedded Aurora console wiring for multi-profile
+ onboarding
+
+---
+ chrome/android/chrome_java_sources.gni            |  9 +++++++++
+ chrome/android/java/AndroidManifest.xml           | 15 ++++++++++++++-
+ chrome/android/java/res/xml/main_preferences.xml  |  5 +++++
+ .../chrome/browser/settings/MainSettings.java     |  9 +++++++++
+ 4 files changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 25604cb..a27bb8d 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1309,6 +1309,15 @@ chrome_java_sources = [
+   "java/src/org/chromium/chrome/browser/webshare/ShareServiceImplementationFactory.java",
+ ]
+ 
++chrome_java_sources += [
++  "java/src/org/chromium/chrome/browser/aurora/AuroraConsoleActivity.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvPaths.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvSeed.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvSwitches.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraMasterSeedVault.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraProfileStore.java",
++]
++
+ if (enable_screen_capture) {
+   chrome_java_sources += [
+     "java/src/org/chromium/chrome/browser/media/MediaCapturePickerDelegate.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index fc6b809..331c324 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -689,6 +689,20 @@ by a child template that "extends" this file.
+             <property android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
+                 android:value="true" />
+         </activity>
++        <activity android:name="org.chromium.chrome.browser.aurora.AuroraConsoleActivity"
++            android:label="Polydact"
++            android:taskAffinity="{{ manifest_package }}.aurora_console"
++            android:process=":aurora_console"
++            android:exported="true"
++            android:launchMode="singleTask"
++            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
++            android:theme="@android:style/Theme.Material.Light.NoActionBar">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++        </activity>
+         <activity-alias android:name="com.google.android.apps.chrome.Main"
+             android:targetActivity="org.chromium.chrome.browser.ChromeTabbedActivity"
+             android:exported="true">
+@@ -697,7 +711,6 @@ by a child template that "extends" this file.
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.DEFAULT" />
+-                <category android:name="android.intent.category.LAUNCHER" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <category android:name="android.intent.category.APP_BROWSER" />
+                 {% if channel in ['dev', 'canary', 'default'] %}
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+index ffc642d..460462b 100644
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -135,5 +135,10 @@ found in the LICENSE file.
+         android:key="about_chrome"
+         android:order="32"
+         android:title="@string/prefs_about_chrome"/>
++    <org.chromium.components.browser_ui.settings.ChromeBasePreference
++        android:key="aurora_console"
++        android:order="33"
++        android:title="Aurora 环境"
++        android:summary="管理多环境：新建、切换与删除"/>
+ 
+ </PreferenceScreen>
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+index a395bce..1dd4ab1 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/settings/MainSettings.java
+@@ -145,6 +145,9 @@ public class MainSettings extends ChromeBaseSettingsFragment
+     public static final String PREF_CONTENT_SETTINGS = "content_settings";
+     static final String PREF_LANGUAGES = "languages";
+     static final String PREF_ABOUT_CHROME = "about_chrome";
++    public static final String PREF_AURORA_CONSOLE = "aurora_console";
++    private static final String AURORA_CONSOLE_ACTIVITY =
++            "org.chromium.chrome.browser.aurora.AuroraConsoleActivity";
+ 
+     // Tag for Fragment backstack entry loading the search results into the display fragment.
+     // Popping the entry means we are transitioning from result -> search state.
+@@ -396,6 +399,12 @@ public class MainSettings extends ChromeBaseSettingsFragment
+ 
+     @Override
+     public boolean onPreferenceTreeClick(Preference preference) {
++        if (PREF_AURORA_CONSOLE.equals(preference.getKey())) {
++            Intent intent = new Intent();
++            intent.setClassName(getContext(), AURORA_CONSOLE_ACTIVITY);
++            getContext().startActivity(intent);
++            return true;
++        }
+         onPreferenceSelected(preference);
+         return super.onPreferenceTreeClick(preference);
+     }
+-- 
+2.39.5
+

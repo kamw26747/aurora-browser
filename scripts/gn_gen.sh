@@ -93,6 +93,34 @@ else
   exit 1
 fi
 
+# 1c. 落地内嵌精简管理台 Java(0060 的 chrome_java_sources.gni 引用):
+#     源码实体在仓库 console-java/,这里复制进 Chromium 树,不把源码再复制
+#     一份进补丁(避免两处真值)。缺文件直接失败,免得 gn gen 报找不到源文件。
+CONSOLE_SRC_DIR="$AURORA_REPO_ROOT/console-java"
+CONSOLE_DST_DIR="$SRC_DIR/chrome/android/java/src/org/chromium/chrome/browser/aurora"
+CONSOLE_JAVA_FILES=(
+  AuroraConsoleActivity.java
+  AuroraEnvPaths.java
+  AuroraEnvSeed.java
+  AuroraEnvSwitches.java
+  AuroraMasterSeedVault.java
+  AuroraProfileStore.java
+)
+if [ -d "$CONSOLE_SRC_DIR" ]; then
+  say "staging embedded console Java from console-java/"
+  mkdir -p "$CONSOLE_DST_DIR"
+  for f in "${CONSOLE_JAVA_FILES[@]}"; do
+    if [ ! -f "$CONSOLE_SRC_DIR/$f" ]; then
+      echo "::error::缺少 console-java/$f(0060 需要)" >&2
+      exit 1
+    fi
+    install -m 0644 "$CONSOLE_SRC_DIR/$f" "$CONSOLE_DST_DIR/$f"
+  done
+else
+  echo "::error::缺少 console-java/ 目录(0060 需要)" >&2
+  exit 1
+fi
+
 # 2. 写入 args.gn 并生成
 mkdir -p "$OUT_DIR"
 cp "$ARGS_FILE" "$OUT_DIR/args.gn"
