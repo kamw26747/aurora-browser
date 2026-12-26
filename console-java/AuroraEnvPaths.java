@@ -14,12 +14,21 @@ import java.util.regex.Pattern;
  *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches   (内核读取/写入的清单副本)
  *   <filesDir>/AuroraEnvs/registry.json                 (环境元数据注册表,唯一真值)
  *   <filesDir>/profiles/<envId>.json                    (完整 Profile JSON,与外部 Console 同格式)
+ *
+ * M2 多环境状态/控制(M2 管理台内嵌,均位于应用私有目录):
+ *   <filesDir>/aurora/pending_env.json                  (管理台→内核 的一次性环境请求: open/focus/close)
+ *   <filesDir>/aurora/status/<envId>.json               (内核写,管理台只读: 运行状态/pid/标签数/自检)
+ *   <filesDir>/AuroraEnvs/<envId>/snapshot.json         (内核写: 上次标签页快照,管理台只读)
  */
 final class AuroraEnvPaths {
     static final String ENVS_DIR = "AuroraEnvs";
     static final String SWITCHES_FILE = "aurora-env.switches";
     static final String REGISTRY_FILE = "registry.json";
     static final String PROFILES_DIR = "profiles";
+    static final String AURORA_DIR = "aurora";
+    static final String PENDING_ENV_FILE = "pending_env.json";
+    static final String STATUS_DIR = "status";
+    static final String SNAPSHOT_FILE = "snapshot.json";
 
     static final String ENV_ID_RULE =
             "env_ + 26 位 Crockford Base32(0-9 与 A-HJKMNP-TV-Z,不含 I/L/O/U)";
@@ -66,6 +75,29 @@ final class AuroraEnvPaths {
 
     static File switchesFile(File filesDir, String envId) {
         return new File(envDir(filesDir, envId), SWITCHES_FILE);
+    }
+
+    static File auroraDir(File filesDir) {
+        return new File(filesDir, AURORA_DIR);
+    }
+
+    static File pendingEnvFile(File filesDir) {
+        return new File(auroraDir(filesDir), PENDING_ENV_FILE);
+    }
+
+    static File statusDir(File filesDir) {
+        return new File(auroraDir(filesDir), STATUS_DIR);
+    }
+
+    static File statusFile(File filesDir, String envId) {
+        if (!isValidEnvId(envId)) {
+            throw new IllegalArgumentException(envIdError(envId));
+        }
+        return new File(statusDir(filesDir), envId + ".json");
+    }
+
+    static File snapshotFile(File filesDir, String envId) {
+        return new File(envDir(filesDir, envId), SNAPSHOT_FILE);
     }
 
     static File profilesDir(File filesDir) {
