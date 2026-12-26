@@ -16,14 +16,14 @@ Also guard MultiInstanceOrchestratorFactory.getInstance() in
 tryFocusAuroraProfileWindow with a RuntimeException catch so warm focus
 falls back to dispatchAuroraRelaunch cold start instead of crashing.
 ---
- .../browser/SplitChromeApplication.java       | 46 +++++++++++++++++
+ .../browser/base/SplitChromeApplication.java  | 46 +++++++++++++++++
  .../init/AsyncInitializationActivity.java     | 50 ++++++++-----------
  2 files changed, 68 insertions(+), 28 deletions(-)
 
-diff --git a/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
 index d4e1bc7..3402f04 100644
---- a/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java
-+++ b/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
 @@ -38,6 +38,7 @@ import org.chromium.chrome.modules.on_demand.OnDemandModule;
  import org.chromium.components.variations.VariationsSwitches;
  import org.chromium.components.variations.firstrun.VariationsSeedFetcher;
