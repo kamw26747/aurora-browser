@@ -1301,6 +1301,59 @@ jobs:
 
           AURORA_EOF_RUN_SH
 
+      - name: Append M2 kernel assertions (harness part 3)
+        run: |
+          set -euo pipefail
+          cat >> /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN_SH'
+          # ---- M2: kernel exported/extras lockdown (0063) ----
+          # 0063 后 ChromeTabbedActivity 与 com.google.android.apps.chrome.Main alias 均
+          # exported=false：外部(adb shell / 其他 App)不能带 aurora.envId / aurora.envSwitches
+          # / commandLineArgs 直启内核，也不能再发 STOP_ENV/ENV_SWITCH_KILLED 控制。旧 M1 段
+          # 仍按双包/extras 口径断言(待 M2 迁移)；这里只做独立于 Console UI 的 M2 内核断言。
+          mark "m2 kernel exported/extras lockdown"
+          M2_FAKE_ENV="env_0123456789ABCDEFGHJKMNPQR"
+          M2_FAKE_START="$OUT/m2-external-legacy-start.txt"
+          M2_EXTRA_DIR="$OUT/m2-external-legacy-dir.txt"
+          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
+          adb logcat -c >/dev/null 2>&1 || true
+          timeout 20 adb shell am start -W -a android.intent.action.VIEW -d 'about:blank' \
+            -n "$CHROME_PKG/$CHROME_ACT" \
+            --es aurora.envId "$M2_FAKE_ENV" \
+            --esa aurora.envSwitches '--fingerprint-platform=windows,aurora-env.switches' \
+            > "$M2_FAKE_START" 2>&1 || true
+          if grep -qiE 'Permission Denial|SecurityException|not exported|does not exist' "$M2_FAKE_START"; then
+            assert_ok "M2 external am start ChromeTabbedActivity with legacy extras rejected"
+          else
+            assert_fail "M2 external am start ChromeTabbedActivity was not rejected: $(head -c 200 "$M2_FAKE_START" | tr '\n' ' ')"
+          fi
+          adb shell "su 0 ls -d /data/data/$CHROME_PKG/files/AuroraProfiles/$M2_FAKE_ENV" > "$M2_EXTRA_DIR" 2>&1 || true
+          if grep -q "$M2_FAKE_ENV" "$M2_EXTRA_DIR"; then
+            assert_fail "M2 external legacy start created profile dir for $M2_FAKE_ENV"
+          else
+            assert_ok "M2 external legacy start created no profile dir under AuroraProfiles"
+          fi
+          adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' > "$OUT/m2-logcat-after-external.txt" || true
+          if grep -qE "AuroraChrome:.*${M2_FAKE_ENV}" "$OUT/m2-logcat-after-external.txt"; then
+            assert_fail "M2 external legacy start reached kernel apply path ($M2_FAKE_ENV)"
+          else
+            assert_ok "M2 external legacy extras never entered kernel apply path"
+          fi
+          adb shell dumpsys package "$CHROME_PKG" 2>/dev/null | tr -d '\r' > "$OUT/m2-dumpsys-package.txt" || true
+          if grep -q 'com.aurora.console' "$OUT/m2-dumpsys-package.txt"; then
+            assert_fail "M2 package still references com.aurora.console (AURORA_CONTROL?)"
+          else
+            assert_ok "M2 package declares no com.aurora.console permission/cross-package reference"
+          fi
+          if sed -n '/Activity Resolver Table:/,/Receiver Resolver Table:/p' "$OUT/m2-dumpsys-package.txt" \
+               | grep -qE 'ChromeTabbedActivity|com.google.android.apps.chrome.Main'; then
+            assert_fail "M2 exported resolver table still exposes ChromeTabbedActivity/Main alias"
+          else
+            assert_ok "M2 resolver table exposes neither ChromeTabbedActivity nor chrome.Main alias"
+          fi
+          lc m2-lockdown
+
+          AURORA_EOF_RUN_SH
+
       - name: Append smoke harness tail (part 3) and check syntax
         run: |
           set -euo pipefail
