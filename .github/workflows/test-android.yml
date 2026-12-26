@@ -639,6 +639,10 @@ jobs:
             adb shell settings put global "$k" 0 >/dev/null 2>&1 || true
           done
           adb shell settings put global heads_up_notifications_enabled 0 >/dev/null 2>&1 || true
+          # 这个慢镜像里 Pixel Launcher 持续 ANR,约每 5s 弹一次 "Pixel Launcher isn't responding",
+          # 弹窗出现 0.26s 后落下的 Console 点击会被直接吞掉(2026-12-26 冒烟实测)。
+          # 用系统开关直接禁止弹出错误/ANR 对话框;ui.py 里的 tap Wait 仍作兜底。
+          adb shell settings put global hide_error_dialogs 1 >/dev/null 2>&1 || true
 
           mark "device info + root"
           {
@@ -824,11 +828,14 @@ jobs:
           fi
 
           M1_UI_FAIL=0
-          m1_ui onboarding-tap-create tap "创建第一个环境" 10
-          sleep 3
-          for i in $(seq 1 30); do
-            m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-01.json" >/dev/null
-            M1_ENV1=$(python3 - "$OUT/m1-registry-01.json" <<'PY'
+          M1_ENV1=""
+          # 点 "创建第一个环境" 后核对 registry;若点击被瞬时弹窗吞掉(registry 仍空),再点一次。
+          for attempt in 1 2 3; do
+            m1_ui onboarding-tap-create tap "创建第一个环境" 10
+            sleep 3
+            for i in $(seq 1 12); do
+              m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-01.json" >/dev/null
+              M1_ENV1=$(python3 - "$OUT/m1-registry-01.json" <<'PY'
           import json, sys
           try:
               d = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -837,8 +844,11 @@ jobs:
               print("")
           PY
           )
+              [ -n "$M1_ENV1" ] && break
+              sleep 1
+            done
             [ -n "$M1_ENV1" ] && break
-            sleep 1
+            echo "onboarding create tap attempt=$attempt did not register env, retrying"
           done
           echo "M1_ENV1=$M1_ENV1"
           if [ -n "$M1_ENV1" ] && m1_wait_env "$M1_ENV1" 60 m1-01-create-env1; then
@@ -866,10 +876,12 @@ jobs:
           m1_ui dialog-desktop-checked checked "桌面仿真 · Windows 11" true 10
           m1_ui dialog-phone-unchecked checked "手机 · Pixel 8 Pro" false 10
           snap m1-03-new-dialog
-          m1_ui dialog-create tap "创建" 10
-          sleep 3
-          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-02.json"
-          M1_ENV2=$(python3 - "$OUT/m1-registry-02.json" <<'PY'
+          M1_ENV2=""
+          for attempt in 1 2 3; do
+            m1_ui dialog-create tap "创建" 10
+            sleep 3
+            m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-02.json"
+            M1_ENV2=$(python3 - "$OUT/m1-registry-02.json" <<'PY'
           import json, sys
           try:
               d = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -879,6 +891,9 @@ jobs:
               print("")
           PY
           )
+            [ -n "$M1_ENV2" ] && break
+            echo "new-env dialog create tap attempt=$attempt did not register env2, retrying"
+          done
           echo "M1_ENV2=$M1_ENV2"
           m1_pull "AuroraEnvs/$M1_ENV2/aurora-env.switches" "$OUT/m1-switches-env2.txt"
           m1_pull "profiles/$M1_ENV2.json" "$OUT/m1-profile-env2.json"
