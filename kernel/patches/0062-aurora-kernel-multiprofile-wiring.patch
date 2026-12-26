@@ -1,0 +1,310 @@
+From aadbdd05f09fdfaaf8476d32fe7f3f2a44d13167 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:40:17 +0000
+Subject: [PATCH] Aurora(0062): single-process multi-profile wiring (shared
+ user-data-dir, profile-directory, window focus, per-profile tab state)
+
+---
+ .../init/AsyncInitializationActivity.java     | 115 +++++++++++++++++-
+ .../TabbedModeTabPersistencePolicy.java       |   7 +-
+ .../tabpersistence/TabStateDirectory.java     |  46 ++++++-
+ 3 files changed, 160 insertions(+), 8 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 1d711c5..ccb5762 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -58,10 +58,14 @@ import org.chromium.chrome.browser.incognito.IncognitoUtils;
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcherProvider;
+ import org.chromium.chrome.browser.metrics.SimpleStartupForegroundSessionDetector;
++import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
++import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcherImpl;
++import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+ import org.chromium.chrome.browser.multiwindow.WindowOcclusionTracker;
+ import org.chromium.chrome.browser.profiles.Profile;
++import org.chromium.chrome.browser.profiles.ProfileManager;
+ import org.chromium.chrome.browser.profiles.ProfileManagerUtils;
+ import org.chromium.chrome.browser.profiles.ProfileProvider;
+ import org.chromium.chrome.browser.profiles.ProfileTokenProvider;
+@@ -84,6 +88,8 @@ import java.io.File;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
+ import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
+ 
+ /**
+  * An activity that talks with application and activity level delegates for async initialization.
+@@ -129,6 +135,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     public static final String AURORA_ACTION_STOP_ENV = "org.aurora.action.STOP_ENV";
+     private static final String AURORA_TAG = "AuroraChrome";
+     private static final String AURORA_USER_DATA_DIR_SWITCH = "user-data-dir";
++    // Aurora(0062): 单 APK 单进程多 regular Profile wiring。
++    private static final String AURORA_PROFILE_DIRECTORY_SWITCH = "profile-directory";
++    private static final String AURORA_ENABLE_FEATURES_SWITCH = "enable-features";
++    private static final String AURORA_FEATURE_ANDROID_MULTIPROFILE = "AndroidMultiprofile";
+     // Aurora(0054): 代理凭据(userinfo)不落盘,完整值只留在进程命令行。
+     private static final String AURORA_PROXY_SWITCH_PREFIX = "--fingerprint-proxy=";
+     private static final String AURORA_PROXY_SWITCH_NAME = "fingerprint-proxy";
+@@ -549,12 +559,16 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 // 的 signature 权限的调用方),其余丢弃并留取证日志。
+                 String caller = describeAuroraCommandLineCaller(context);
+                 if (isTrustedAuroraCommandLineCaller(context)) {
+-                    CommandLine.getInstance().appendSwitchesAndArguments(legacyArgs);
++                    // Aurora(0062): 共享进程命令行禁止携带任何 --fingerprint*(多 Profile 下会
++                    // 串到所有环境);逐项剥离并留日志。0028 的命令行回退以 --fingerprint 为
++                    // 触发条件,剥离后该回退在多 Profile 形态下不再被触发(空清单回中性默认)。
++                    int dropped = appendAuroraFilteredCommandLineArgs(legacyArgs);
+                     Log.i(
+                             AURORA_TAG,
+-                            "commandLineArgs accepted from %s args=%d",
++                            "commandLineArgs accepted from %s args=%d dropped_fingerprint=%d",
+                             caller,
+-                            legacyArgs.length);
++                            legacyArgs.length - dropped,
++                            dropped);
+                 } else {
+                     Log.w(
+                             AURORA_TAG,
+@@ -575,6 +589,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // 所有 Aurora Chrome 启动都跳过首次运行引导;Chrome 自身的 CommandLine 开关由
+         // FirstRunFlowSequencer.checkIfFirstRunIsNecessary() 读取。
+         appendAuroraChromeSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE);
++        // Aurora(0062): 单进程多 Profile 由 AndroidMultiprofile 门控(默认关),Aurora 启动
++        // 显式打开并与已有 --enable-features 值合并(不覆盖)。
++        appendAuroraFeature(AURORA_FEATURE_ANDROID_MULTIPROFILE);
+         // Aurora(0041): Chrome 层遥测/后台外联默认关闭(所有 Aurora Chrome 启动,
+         // 与 Shell 形态 0023 的目标一致;在浏览器主进程启动前追加,ChromeMain 与各
+         // 服务初始化时读取):
+@@ -652,9 +669,19 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "failed to write env switches: %s", switchesFile);
+             return false;
+         }
++        // Aurora(0062): 单进程多 regular Profile:共享 --user-data-dir=<filesDir>/AuroraProfiles,
++        // 由 --profile-directory=<envId> 让 Chrome 自己创建/加载该环境 Profile(不走
++        // createMultiProfileAsync);清单仍落 <AuroraProfiles>/<envId>/aurora-env.switches。
++        File profilesRoot = AuroraEnvFiles.profilesRoot(context.getFilesDir());
++        if (!AuroraEnvFiles.makeOwnerOnlyDir(profilesRoot)) {
++            Log.e(AURORA_TAG, "failed to create profiles root: %s", profilesRoot);
++            return false;
++        }
+         CommandLine.getInstance()
+                 .appendSwitchWithValue(
+-                        AURORA_USER_DATA_DIR_SWITCH, profileDir.getAbsolutePath());
++                        AURORA_USER_DATA_DIR_SWITCH, profilesRoot.getAbsolutePath());
++        CommandLine.getInstance()
++                .appendSwitchWithValue(AURORA_PROFILE_DIRECTORY_SWITCH, envId);
+         // Aurora(0045): 标签切换器缩略图/活动标签元数据目录在 app 数据根下,不随
+         // --user-data-dir 隔离,按 tab id 复用会显示上一环境的页面截图;标签会话本体
+         // 已由 TabStateDirectory 改存 <profile>/app_tabs。每个新进程应用环境时清一次。
+@@ -692,6 +719,77 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         }
+     }
+ 
++    /** Aurora(0062): 向 --enable-features 合并追加一个特性名(已存在则不变)。 */
++    private static void appendAuroraFeature(String featureName) {
++        CommandLine commandLine = CommandLine.getInstance();
++        String current = commandLine.getSwitchValue(AURORA_ENABLE_FEATURES_SWITCH);
++        if (current == null) current = "";
++        for (String token : current.split(",")) {
++            String name = token.trim();
++            int lt = name.indexOf('<');
++            if (lt >= 0) name = name.substring(0, lt);
++            if (featureName.equals(name)) return;
++        }
++        commandLine.appendSwitchWithValue(
++                AURORA_ENABLE_FEATURES_SWITCH,
++                current.isEmpty() ? featureName : current + "," + featureName);
++    }
++
++    /**
++     * Aurora(0062): 追加一次性命令行参数时剥离 --fingerprint*(含 --fingerprinting*),
++     * 避免环境指纹开关进入共享进程命令行。返回被丢弃的参数个数。
++     */
++    private static int appendAuroraFilteredCommandLineArgs(String[] args) {
++        List<String> kept = new ArrayList<>();
++        int dropped = 0;
++        for (String arg : args) {
++            if (arg == null) continue;
++            String name = arg;
++            int eq = arg.indexOf('=');
++            if (eq >= 0) name = arg.substring(0, eq);
++            if (name.startsWith("--")) name = name.substring(2);
++            if (name.startsWith("fingerprint")) {
++                dropped++;
++                continue;
++            }
++            kept.add(arg);
++        }
++        if (!kept.isEmpty()) {
++            CommandLine.getInstance().appendSwitchesAndArguments(kept.toArray(new String[0]));
++        }
++        return dropped;
++    }
++
++    /**
++     * Aurora(0062): 暖进程里聚焦/新建已加载环境 Profile 的窗口。只在 AndroidMultiprofile
++     * 已启用、多实例 API31 布局就绪且目标 Profile 已加载时执行;否则返回 false 交回冷启路径
++     * (--profile-directory=<envId> 只能在进程启动时生效)。
++     */
++    private static boolean tryFocusAuroraProfileWindow(
++            AsyncInitializationActivity activity, String envId) {
++        if (!isValidAuroraEnvId(envId)) return false;
++        if (!ChromeFeatureList.sAndroidMultiprofile.isEnabled()) return false;
++        if (!MultiWindowUtils.isMultiInstanceApi31Enabled()) return false;
++        if (!ProfileManager.isInitialized()) return false;
++        Profile target = null;
++        for (Profile profile : ProfileManager.getLoadedProfiles()) {
++            if (profile == null || profile.isOffTheRecord()) continue;
++            if (envId.equals(profile.getBaseName())) {
++                target = profile;
++                break;
++            }
++        }
++        if (target == null) return false;
++        boolean opened =
++                MultiInstanceOrchestratorFactory.getInstance()
++                        .focusExistingWindowOrCreateNewForProfile(
++                                activity, target, NewWindowAppSource.UNKNOWN);
++        if (opened) {
++            Log.i(AURORA_TAG, "multi-profile window focused/created env=%s", envId);
++        }
++        return opened;
++    }
++
+     /**
+      * Aurora(0044/0046): 冷启动收到 Console 的停止环境请求(进程已死时停止操作会拉起空进程)时,
+      * 走框架 abortLaunch 同款收尾(super.onCreate(null) + finishAndRemoveTask),不展示浏览器
+@@ -778,7 +876,14 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 return true;
+             }
+             if (sAuroraEnvApplied) {
+-                // 暖进程请求另一个环境:取该环境落盘清单,复用 0055 的自启通道冷启新进程。
++                // Aurora(0062): 目标 Profile 已在本进程加载且多实例布局就绪时,直接经编排器
++                // 聚焦其窗口(没有则新建带 Profile token 的窗口),不杀进程、不重启。
++                if (tryFocusAuroraProfileWindow(activity, pending.envId)) {
++                    AuroraEnvStatusStore.refreshRunning(activity, pending.envId);
++                    return true;
++                }
++                // 目标 Profile 尚未加载:Chrome 只在进程启动时按 --profile-directory 创建/
++                // 加载 Profile,所以仍需冷启一次;取该环境落盘清单,复用 0055 的自启通道。
+                 String[] switches =
+                         AuroraEnvFiles.readSwitches(activity.getFilesDir(), pending.envId);
+                 if (switches == null) {
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabbedModeTabPersistencePolicy.java b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabbedModeTabPersistencePolicy.java
+index 9e81bb9..3db6df3 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabbedModeTabPersistencePolicy.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/tabmodel/TabbedModeTabPersistencePolicy.java
+@@ -74,6 +74,9 @@ public class TabbedModeTabPersistencePolicy implements TabPersistencePolicy {
+     private final @Nullable String mOtherWindowTag;
+     private final boolean mMergeTabsOnStartup;
+     private final int mMaxSelectors;
++    // Aurora(0062): 本策略所属 Profile 的目录名(ProfileToken.relativePath),用于把标签会话
++    // 落到 <base>/<profileKey>/0。
++    private final @Nullable String mProfileKey;
+ 
+     private @Nullable TabContentManager mTabContentManager;
+     private @Nullable Supplier<Boolean> mIsRecreatingSupplier;
+@@ -101,6 +104,7 @@ public class TabbedModeTabPersistencePolicy implements TabPersistencePolicy {
+             boolean tabMergingEnabled,
+             Supplier<Boolean> isRecreatingSupplier) {
+         mMetadataFileName = metadataFileName;
++        mProfileKey = profileToken != null ? profileToken.getRelativePath() : null;
+         if (mergeTabsOnStartup || tabMergingEnabled) {
+             assert otherWindowTag != null
+                     : "otherMetadataFileName must be non-null if tab merging is enabled.";
+@@ -142,7 +146,8 @@ public class TabbedModeTabPersistencePolicy implements TabPersistencePolicy {
+ 
+     @Override
+     public File getOrCreateStateDirectory() {
+-        return TabStateDirectory.getOrCreateTabbedModeStateDirectory();
++        // Aurora(0062): 按 Profile 隔离标签会话目录(多 Profile 共用进程)。
++        return TabStateDirectory.getOrCreateTabbedModeStateDirectory(mProfileKey);
+     }
+ 
+     @Override
+diff --git a/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java b/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
+index 397009e..324857b 100644
+--- a/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
++++ b/chrome/browser/tabpersistence/android/java/src/org/chromium/chrome/browser/tabpersistence/TabStateDirectory.java
+@@ -20,7 +20,9 @@ import java.io.File;
+ import java.nio.charset.StandardCharsets;
+ import java.security.MessageDigest;
+ import java.security.NoSuchAlgorithmException;
++import java.util.HashMap;
+ import java.util.Locale;
++import java.util.Map;
+ 
+ /**
+  * Manages the directory where tab state is saved.
+@@ -59,6 +61,9 @@ public class TabStateDirectory {
+     private static final Object CUSTOM_TABS_DIR_CREATION_LOCK = new Object();
+ 
+     private static @Nullable File sTabbedModeStateDirectory;
++    // Aurora(0062): 多 Profile 共用进程时按 Profile 名缓存各自标签会话目录。
++    private static final Map<String, File> sTabbedModeStateDirectoriesByProfile =
++            new HashMap<>();
+     private static @Nullable File sCustomTabsStateDirectory;
+ 
+     /**
+@@ -78,6 +83,41 @@ public class TabStateDirectory {
+         return sTabbedModeStateDirectory;
+     }
+ 
++    /**
++     * Aurora(0062): 多 Profile 共用进程时,按 Profile 名(base name)隔离标签会话目录
++     * <base>/<profileKey>/0,避免不同环境 Profile 的标签列表/URL 互相恢复。profileKey 只
++     * 接受 [A-Za-z0-9_-];非法或为空时退回单 Profile 目录。
++     */
++    public static File getOrCreateTabbedModeStateDirectory(@Nullable String profileKey) {
++        if (profileKey == null || profileKey.isEmpty()) {
++            return getOrCreateTabbedModeStateDirectory();
++        }
++        for (int i = 0; i < profileKey.length(); i++) {
++            char c = profileKey.charAt(i);
++            boolean ok =
++                    (c >= 'a' && c <= 'z')
++                            || (c >= 'A' && c <= 'Z')
++                            || (c >= '0' && c <= '9')
++                            || c == '_'
++                            || c == '-';
++            if (!ok) return getOrCreateTabbedModeStateDirectory();
++        }
++        synchronized (TABBED_MODE_DIR_CREATION_LOCK) {
++            File dir = sTabbedModeStateDirectoriesByProfile.get(profileKey);
++            if (dir == null) {
++                dir =
++                        new File(
++                                new File(getOrCreateBaseStateDirectory(), profileKey),
++                                TABBED_MODE_DIRECTORY);
++                sTabbedModeStateDirectoriesByProfile.put(profileKey, dir);
++            }
++            if (!dir.exists() && !dir.mkdirs()) {
++                Log.e(TAG, "Failed to create state folder: %s", dir);
++            }
++            return dir;
++        }
++    }
++
+     /**
+      * The folder where the state should be saved to.
+      * @return A file representing the directory that contains TabModelSelector states.
+@@ -188,8 +228,10 @@ public class TabStateDirectory {
+             // Aurora(0045): 标签会话(标签列表/URL/导航状态)默认落在 app 数据根目录的
+             // app_tabs(由 Context.getDir("tabs") 加上 app_ 前缀),不随 --user-data-dir
+             // 切换 Profile:换环境后 Chrome 会把上一环境的标签恢复进新环境(跨环境泄漏)。
+-            // Aurora 环境启动时把基目录改到 <user-data-dir>/app_tabs,每个环境独立
+-            // 保存/恢复自己的标签会话。
++            // Aurora(0062): 单进程多 Profile 下所有环境共享一个 --user-data-dir,基目录
++            // 改到 <user-data-dir>/app_tabs,各 Profile 再经
++            // getOrCreateTabbedModeStateDirectory(String profileKey) 落到
++            // <user-data-dir>/app_tabs/<profileKey>/0 独立保存/恢复自己的标签会话。
+             String userDataDir = CommandLine.getInstance().getSwitchValue("user-data-dir");
+             if (userDataDir != null && !userDataDir.isEmpty()) {
+                 File envTabs = new File(userDataDir, "app_tabs");
+-- 
+2.39.5
+
