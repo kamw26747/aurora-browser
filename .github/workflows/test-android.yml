@@ -721,13 +721,43 @@ jobs:
 
           m1_ui() { # m1_ui LABEL CMD [ARGS...]
             local label="$1"; shift
-            dumpui "m1-$label"
+            local k
+            for k in 1 2 3; do
+              dumpui "m1-$label"
+              # ANR 对话框(Pixel Launcher / System UI isn't responding)会盖住 Console,
+              # 沿用 ui.py 里的 "tap Wait" 处理后再重新 dump 证据。
+              if grep -qE "isn't responding|keeps stopping" "$OUT/ui/m1-$label.xml" 2>/dev/null; then
+                python3 "$WORK/ui.py" tap "Wait" 0 >/dev/null 2>&1 || true
+                sleep 1
+                continue
+              fi
+              break
+            done
             python3 "$WORK/ui.py" "$@" > "$OUT/ui/m1-$label.out" 2>&1
             local rc=$?
             local last
             last=$(tail -n 1 "$OUT/ui/m1-$label.out" 2>/dev/null || true)
             echo "ui[$label] rc=$rc $last"
             if [ "$rc" != "0" ]; then M1_UI_FAIL=$((M1_UI_FAIL + 1)); fi
+            return 0
+          }
+          m1_scroll_to() { # m1_scroll_to TARGET
+            # env 列表是 ScrollView:第二张卡片(env2)的操作按钮落在首屏折叠线下,
+            # uiautomator 只暴露屏幕内节点,先向上滑到目标可见再点。
+            local target="$1" k
+            for k in 1 2 3 4; do
+              if python3 "$WORK/ui.py" has "$target" 1 >/dev/null 2>&1; then
+                echo "scroll_to[$target] visible after $((k - 1)) swipe(s)"
+                return 0
+              fi
+              adb shell input swipe 540 1800 540 900 300 >/dev/null 2>&1 || true
+              sleep 1
+            done
+            if python3 "$WORK/ui.py" has "$target" 3 >/dev/null 2>&1; then
+              echo "scroll_to[$target] visible after 4 swipes"
+            else
+              echo "scroll_to[$target] still not visible after 4 swipes"
+            fi
             return 0
           }
           m1_pull() { # m1_pull RELPATH DEST
@@ -739,9 +769,12 @@ jobs:
             echo "pull[$rel] bytes=$(wc -c < "$dest" 2>/dev/null || echo 0)"
           }
           m1_wait_env() { # m1_wait_env ENV_ID TIMEOUT PREFIX
-            local env="$1" lim="${2:-60}" prefix="$3" i
+            local env="$1" lim="${2:-60}" prefix="$3" i tmp="$OUT/m1-wait-env.tmp"
             for ((i=0; i<lim; i++)); do
-              if adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -qE "AuroraChrome: env=${env} switches=22 "; then
+              # 不用 logcat | tr | grep -q:pipefail 下 grep -q 找到即退出会让上游收到
+              # SIGPIPE(管道返回 141),把命中的日志误判成超时。先落文件再 grep 文件。
+              adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' > "$tmp" || true
+              if grep -qE "AuroraChrome: env=${env} switches=22 " "$tmp"; then
                 echo "m1 env=$env ready after ${i}s"
                 lc "$prefix"
                 return 0
@@ -858,7 +891,8 @@ jobs:
           m1_ui envlist-after-new has "我的环境 2" 10
           m1_ui envlist-after-new-desktop has "桌面仿真 · Windows 11" 10
           m1_ui envlist-after-default has "默认人格：桌面仿真 · Windows 11（新建时可更改）" 10
-          # 等 env2 卡片出现后点启动按钮(自定义 contentDescription 精确匹配)
+          # env2 卡片在折叠线下:先滑到 "启动环境 我的环境 2" 可见再点
+          m1_scroll_to "启动环境 我的环境 2"
           OLD_PID=$(getpid "$CHROME_PKG")
           echo "old_pid=[$OLD_PID]"
           adb logcat -c >/dev/null 2>&1 || true
@@ -897,6 +931,7 @@ jobs:
 
           # 删除非活跃 env2
           timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-reopen-console-3.txt" 2>&1 || true
+          m1_scroll_to "删除环境 我的环境 2"
           m1_ui delete-env2 tap "删除环境 我的环境 2" 15
           m1_ui delete-dialog-title has "删除环境" 10
           m1_ui delete-dialog-msg has "确定删除「我的环境 2」吗？" 10
