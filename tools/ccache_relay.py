@@ -14,6 +14,7 @@
   verify       校验某个 gen 的分片大小与 sha256
   extract      按 state.json 顺序解压 base 与所有 delta 到目标 ccache 目录
   compact      把 base + 所有 delta 合并为新的 base,清空 delta
+  consolidate  把多条车道合并后的目录打包成主车道的新 base,并记录 consolidated_lanes
 
 本模块不做任何网络请求,便于本地与 CI 复用、单元测试。
 """
@@ -290,15 +291,35 @@ def cmd_pack(args: argparse.Namespace) -> dict[str, Any]:
     return result
 
 
+def _select_archives(state: dict[str, Any], min_gen: int | None) -> list[dict[str, Any]]:
+    """按 gen 升序返回需要还原的归档;min_gen 给定时只保留 gen > min_gen 的归档。"""
+    archives: list[dict[str, Any]] = []
+    base = state.get("base")
+    if base and (min_gen is None or int(base.get("gen", 0)) > min_gen):
+        archives.append(base)
+    for delta in sorted(state.get("deltas", []), key=lambda d: int(d["gen"])):
+        if min_gen is not None and int(delta["gen"]) <= min_gen:
+            continue
+        archives.append(delta)
+    return archives
+
+
 def cmd_plan(args: argparse.Namespace) -> dict[str, Any]:
     state = read_json(Path(args.state))
+    min_gen = getattr(args, "min_gen", None)
     assets: list[str] = []
-    base = state.get("base")
-    if base:
-        assets.extend(p["name"] for p in base["parts"])
-    for delta in sorted(state.get("deltas", []), key=lambda d: int(d["gen"])):
-        assets.extend(p["name"] for p in delta["parts"])
-    return {"gen": state.get("gen"), "assets": assets, "count": len(assets)}
+    total_bytes = 0
+    for archive in _select_archives(state, min_gen):
+        for part in archive["parts"]:
+            assets.append(part["name"])
+            total_bytes += int(part.get("size", 0))
+    return {
+        "gen": state.get("gen"),
+        "assets": assets,
+        "count": len(assets),
+        "bytes": total_bytes,
+        "min_gen": min_gen,
+    }
 
 
 def cmd_merge_manifests(args: argparse.Namespace) -> dict[str, Any]:
@@ -363,10 +384,7 @@ def cmd_extract(args: argparse.Namespace) -> dict[str, Any]:
     dest = Path(args.dest)
     dest.mkdir(parents=True, exist_ok=True)
 
-    archives: list[dict[str, Any]] = []
-    if state.get("base"):
-        archives.append(state["base"])
-    archives.extend(sorted(state.get("deltas", []), key=lambda d: int(d["gen"])))
+    archives = _select_archives(state, getattr(args, "min_gen", None))
 
     extracted_files = 0
     archives_done = 0
@@ -446,6 +464,68 @@ def cmd_compact(args: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "entries": len(entries), "parts": len(parts), "base": new_base}
 
 
+def cmd_consolidate(args: argparse.Namespace) -> dict[str, Any]:
+    """把多条车道已解压合并的目录打包成主车道的新 base(单次迁移 / 车道合并)。
+
+    生成 state.json 时写入 ``consolidated_lanes: {lane: gen}``,记录每条车道
+    已被本 base 覆盖到的 gen;restore 脚本据此跳过已覆盖的旧车道,只增量拉取
+    gen 更高的 delta。manifest 只列实际存在于 merged 目录里的条目。
+    """
+    merged = Path(args.merged_dir)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    compressor = args.compressor
+    gen = int(args.gen)
+
+    entries = ccache_entries(merged)
+    if not entries:
+        raise ValueError(f"merged 目录没有 ccache 条目: {merged}")
+    all_paths = list(entries.keys())
+
+    with tempfile.TemporaryDirectory(prefix="relay-consolidate-") as tmp:
+        tar_path = Path(tmp) / "base.tar"
+        _build_tar(merged, all_paths, tar_path)
+        archive_name = f"base.tar{archive_ext(compressor)}"
+        archive_path = Path(tmp) / f"out_{archive_name}"
+        _compress(tar_path, archive_path, compressor)
+        parts = split_file(archive_path, out_dir, archive_name, args.chunk_bytes)
+
+    covered: dict[str, int] = {}
+    for item in args.covered_lane or []:
+        if "=" not in item:
+            raise ValueError(f"--covered-lane 需要 lane=gen 格式: {item}")
+        lane, raw_gen = item.split("=", 1)
+        covered[lane] = int(raw_gen)
+
+    new_base = {
+        "gen": gen,
+        "archive": archive_name,
+        "size": sum(p["size"] for p in parts),
+        "entry_count": len(entries),
+        "parts": parts,
+    }
+    state = empty_state(args.chromium_rev or "")
+    state["gen"] = gen
+    state["base"] = new_base
+    state["deltas"] = []
+    state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if covered:
+        state["consolidated_lanes"] = dict(sorted(covered.items()))
+    write_json(out_dir / "state.json", state)
+    write_json(
+        out_dir / f"manifest-{gen:04d}.json",
+        {"version": STATE_VERSION, "gen": gen, "entry_count": len(entries), "entries": entries},
+    )
+    return {
+        "ok": True,
+        "gen": gen,
+        "entries": len(entries),
+        "parts": len(parts),
+        "base": new_base,
+        "consolidated_lanes": state.get("consolidated_lanes", {}),
+    }
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
@@ -471,6 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("plan")
     s.add_argument("--state", required=True)
+    s.add_argument("--min-gen", type=int, default=None,
+                   help="只列出 gen 大于该值的归档(已由主车道 base 覆盖的旧 delta 跳过)")
     s.set_defaults(func=cmd_plan)
 
     s = sub.add_parser("merge-manifests")
@@ -490,6 +572,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--state", required=True)
     s.add_argument("--dest", required=True)
     s.add_argument("--verify", action="store_true")
+    s.add_argument("--min-gen", type=int, default=None,
+                   help="只解压 gen 大于该值的归档(用于增量车道)")
     s.set_defaults(func=cmd_extract)
 
     s = sub.add_parser("compact")
@@ -499,6 +583,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--chunk-bytes", type=int, default=DEFAULT_CHUNK_BYTES)
     s.add_argument("--compressor", choices=["none", "gzip", "zstd"], default="zstd")
     s.set_defaults(func=cmd_compact)
+
+    s = sub.add_parser("consolidate")
+    s.add_argument("--merged-dir", required=True)
+    s.add_argument("--out-dir", required=True)
+    s.add_argument("--gen", type=int, required=True)
+    s.add_argument("--chromium-rev", default="")
+    s.add_argument("--covered-lane", action="append", default=[],
+                   metavar="LANE=GEN", help="记录已被新 base 覆盖到的车道 gen,可重复")
+    s.add_argument("--chunk-bytes", type=int, default=DEFAULT_CHUNK_BYTES)
+    s.add_argument("--compressor", choices=["none", "gzip", "zstd"], default="zstd")
+    s.set_defaults(func=cmd_consolidate)
     return p
 
 
