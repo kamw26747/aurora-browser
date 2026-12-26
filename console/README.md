@@ -1,6 +1,7 @@
 # Aurora Console(控制端)
 
-独立于 Chromium 内核的 Kotlin 应用,负责环境的增删改查、代理池、模板、审计,以及通过契约启动 Core。
+M2 单 APK 形态的管理台源码在仓库根目录 `console-java/`(包名 `org.chromium.chrome.browser.aurora`,由 `scripts/gn_gen.sh` 编入内核 APK,随 `com.polydact.browser` 一起安装)。
+本目录的 Kotlin 应用是早期独立控制端(`com.aurora.console`)的实现与参考,其旧双包启动协议(旧 extras / `STOP_ENV`)已被单 APK 管理台取代。
 界面为 Compose + Material 3,设计见 [docs/05-移动端UI设计.md](../docs/05-移动端UI设计.md)。
 
 ## 结构
@@ -85,41 +86,40 @@ cd console
 - [ ] AIDL 绑定替换 Intent 壳;`onProfileEvent` 驱动运行状态圆点
 - [ ] 本地自动化 API 与 RPA 桥接
 
-## 启动桥(无 adb 启动内核)
+## 单 APK 内置管理台(M2 现状)
 
-手机上没有 adb/root 时,用 Console 按环境启动内核(`0.4.0` 起 main 主线为 **Aurora Chrome**):
+单 APK 只安装一个 `aurora-chrome-<arch>.apk`(包名 `com.polydact.browser`):
 
-1. 装 Console(`aurora-console-debug.apk`)与内核包 `aurora-chrome-<arch>.apk`(`org.chromium.chrome`,
-   含 Aurora 标记);回退形态 `aurora-core-<arch>.apk`(`org.chromium.content_shell_apk`)仍兼容;
-2. Console 里新建/编辑环境 → 保存(`ProfileStore.save` 会把清单写进 Console 自己的
-   `files/AuroraEnvs/<envId>/aurora-env.switches`);
-3. 点「启动环境」→ `ControlClient.launch()` 发现未装 Core → `ShellLauncher.launch()`:
-   - 优先检测带 `AuroraChrome` 标记的 Chrome(扫描 APK `classes*.dex`,按更新时间+大小缓存),
-     没有才回退 Content Shell(0.3.8 行为保留);
-   - **Aurora Chrome(0040~0046,单槽)**:`EnvWriter.write(profile)` 重写清单 →
-     `Intent(ACTION_VIEW)` 显式指向 `org.chromium.chrome.browser.ChromeTabbedActivity`,传
-     - `aurora.envId` / `aurora.envSwitches`(内核 0040 写自己的副本、`--user-data-dir=<envId>/profile`、`--disable-fre`,`--disable-*` 遥测默认关);
-     - `commandLineArgs`(仅一次性开关:假媒体自测等,0043);
-     - 换环境:Android 14+ 禁止跨包 `killBackgroundProcesses`,由内核 0044 守卫在旧进程收到新 envId
-       时广播 `org.aurora.action.ENV_SWITCH_KILLED` 后自杀,Console 动态接收器延迟 700ms 冷启新环境
-       (旧进程已退出时首次启动直接成功,不重复启动);
-     - 同环境带一次性开关:先发 `org.aurora.action.STOP_ENV` 结束旧进程再冷启;
-     - 停止:发 `STOP_ENV`,内核 `finishAndRemoveTask` + 杀进程(0044),进程已死时冷启动 STOP_ENV 只结束任务不杀进程,避免系统重试循环(0046);标签会话/缩略图按环境隔离(0045)。
-   - **Content Shell(0034~0039 回退形态,双槽)**:保留原逻辑 ——
-   - `killBackgroundProcesses("org.chromium.content_shell_apk")`:Content Shell 是 `singleTask`
-     且 `CommandLine` 进程内只初始化一次,不杀进程切环境不会生效;
-   - `Intent(ACTION_VIEW)` 显式指向 `ContentShellActivity`/`AuroraEnv<slot>Activity`,传 3 个 extra:
-     - `aurora.envId`(环境 ID)、`aurora.envSwitches`(清单逐行解析出的 `String[]`);
-     - `commandLineArgs`(同值 `String[]`,兼容未含 0030 的旧内核/M1 形态);
-     并 `NEW_TASK | CLEAR_TASK`,data 默认 `about:blank`;
-4. **含 0030 的内核**(R2 起):`ContentShellActivity` 把 `aurora.envSwitches` 写到**内核自己**的
-   `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches`,并追加
-   `--user-data-dir=<filesDir>/AuroraEnvs/<envId>/profile` —— 每个环境独立持久 Profile
-   (Cookie/LocalStorage/IndexedDB/缓存互不可见),0003/0004b 的清单通道在浏览器进程与渲染进程
-   同时生效(0020/0021/0027 不再依赖命令行回退);
-5. Content Shell 打开后即可在地址栏输入要访问的页面(或 `file://` 回归页)验证该环境指纹。
+- 唯一 LAUNCHER 是内置管理台 `org.chromium.chrome.browser.aurora.AuroraConsoleActivity`
+  (`android:process=":aurora_console"`、`exported=true`),界面由仓库根目录 `console-java/` 编译进内核;
+- 浏览器窗口 `ChromeTabbedActivity` 与别名 `com.google.android.apps.chrome.Main` 均 `exported=false`,
+  外部 App / adb 不能带旧 extras 或 `commandLineArgs` 直接启动内核;
+- 管理台写自己的 `profiles/<envId>.json`、`AuroraEnvs/registry.json`、旧路径
+  `AuroraEnvs/<envId>/aurora-env.switches`;打开/聚焦/关闭只通过同包私有通道完成:
+  1. 原子写 `<filesDir>/aurora/pending_env.json`:
+     `{version:1, requestId, action:"open"|"focus"|"close", envId, url?, requestedAt, source:"aurora_console"}`;
+     `envId` 必须是 `env_` + 26 位 Crockford Base32(`[0-9A-HJKMNP-TV-Z]`);
+  2. 用不带任何 extras 的 `Intent(ACTION_VIEW)` 显式唤醒同包 `ChromeTabbedActivity`;
+  3. 内核读后即删 `pending_env.json`,按 `action` 冷启 open / 刷新 focus / 收尾 close;
+- 内核首开环境时把旧路径 `AuroraEnvs/<envId>/aurora-env.switches` 迁移到
+  `<filesDir>/AuroraProfiles/<envId>/aurora-env.switches`,并写
+  `<filesDir>/aurora/status/<envId>.json`(`version/envId/pid/running/state/windowCount/updatedAt/lastError/selfTest`,
+  新内核还会写 `bootId` 与 `selfTest{reported,result}`);
+- 管理台读状态不只看 `running:true`:校验 `pid` 在 `/proc` 存活且非僵尸,状态带 `bootId` 时校验与本次开机一致;
+  `windowCount` 在单窗口模型下恒为 `running?1:0`;`selfTest.reported==true` 才算自检已回报;
+- 删除环境要求先关闭(运行中的卡片会提示先点「关闭」),确认删除后同步清理 registry、profile JSON、
+  `AuroraEnvs/<envId>`、`AuroraProfiles/<envId>` 与状态文件;内核冷启时按 registry 再兜底清理孤儿目录/状态。
 
-限制:这条桥只服务 `content_shell_apk` 形态(单环境顺序切换:切环境前杀后台内核进程;
-**不支持两个环境同时存活**,那是 R3/正式 Core 的活。也不提供"清空某环境数据"入口 ——
-内核私有目录 Console 无权删除,需要内核侧后续加 reset extra)。正式 Core(M2:同签名 AIDL、
-多 Profile 并行)仍待 Core 壳落地。
+旧双包协议(外部 `com.aurora.console`、`aurora.envId`/`aurora.envSwitches` extras、
+`commandLineArgs`、`org.aurora.action.STOP_ENV`、`org.aurora.action.ENV_SWITCH_KILLED` 广播)已删除,不要再使用。
+
+## 校验
+
+单 APK 管理台 Java 源码可用 JDK 17 + Android SDK `android.jar` 做最小编译检查(无 Android 构建产物):
+
+```bash
+javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-34/android.jar" -d /tmp/console-java-classes console-java/*.java
+```
+
+GitHub Actions 的 `.github/workflows/test-android.yml` 会在 `console-java-compile` job 跑同一检查,
+并用单个 `aurora-chrome-<arch>.apk` 在 API 34 模拟器跑单 APK 管理台流程(M1 UI + M2 控制面/锁定断言)。
