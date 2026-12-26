@@ -133,7 +133,6 @@ final class AuroraProfileStore {
         JSONArray envs = root.optJSONArray("environments");
         if (envs == null) {
             envs = new JSONArray();
-            root.put("environments", envs);
         }
         String envId = newEnvId();
         while (profileFile(envId).exists() || findMeta(envs, envId) >= 0) envId = newEnvId();
@@ -179,20 +178,25 @@ final class AuroraProfileStore {
         JSONObject root = loadRegistry();
         JSONArray envs = root.optJSONArray("environments");
         boolean removed = false;
-        if (envs != null) {
-            JSONArray kept = new JSONArray();
-            for (int i = 0; i < envs.length(); i++) {
-                JSONObject meta = envs.optJSONObject(i);
-                if (meta != null && envId.equals(meta.optString("envId", ""))) {
-                    removed = true;
-                    continue;
+        try {
+            if (envs != null) {
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < envs.length(); i++) {
+                    JSONObject meta = envs.optJSONObject(i);
+                    if (meta != null && envId.equals(meta.optString("envId", ""))) {
+                        removed = true;
+                        continue;
+                    }
+                    kept.put(meta);
                 }
-                kept.put(meta);
+                root.put("environments", kept);
             }
-            root.put("environments", kept);
-        }
-        if (envId.equals(root.optString("last_active_env", ""))) {
-            root.put("last_active_env", "");
+            if (envId.equals(root.optString("last_active_env", ""))) {
+                root.put("last_active_env", "");
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "delete registry update failed envId=" + envId + ": " + e.getMessage());
+            return false;
         }
         saveRegistry(root);
         File pf = profileFile(envId);

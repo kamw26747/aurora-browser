@@ -260,7 +260,8 @@ public class AuroraConsoleActivity extends Activity {
         persona.setLineSpacing(dp(3), 1f);
         card.addView(persona, lp(0, 0, 0, dp(8)));
 
-        TextView idView = text(rec.envId, 11, Color.rgb(128, 134, 139), Typeface.MONOSPACE);
+        TextView idView = text(rec.envId, 11, Color.rgb(128, 134, 139), Typeface.NORMAL);
+        idView.setTypeface(Typeface.MONOSPACE);
         idView.setLetterSpacing(0.02f);
         card.addView(idView, lp(0, 0, 0, dp(12)));
 
