@@ -73,7 +73,7 @@ index 61f381b..1d711c5 100644
      private static volatile boolean sAuroraEnvApplied;
      private static volatile boolean sAuroraLegacyCmdLineApplied;
 +    // Aurora(0061): pending_env.json 单进程只消费一次;冷启与 onNewIntent 共用同一份结果。
-+    private static volatile @Nullable AuroraPendingEnv.Request sAuroraPendingRequest;
++    private static volatile AuroraPendingEnv.@Nullable Request sAuroraPendingRequest;
 +    private static volatile boolean sAuroraPendingConsumed;
 +    private static volatile boolean sAuroraOrphanSweepDone;
  
@@ -213,7 +213,7 @@ index 61f381b..1d711c5 100644
      }
  
 +    /** Aurora(0061): 读取并缓存本进程唯一一次 pending_env.json 请求(读后即删)。 */
-+    private static @Nullable AuroraPendingEnv.Request auroraPendingRequest(Context context) {
++    private static AuroraPendingEnv.@Nullable Request auroraPendingRequest(Context context) {
 +        if (!sAuroraPendingConsumed) {
 +            synchronized (AsyncInitializationActivity.class) {
 +                if (!sAuroraPendingConsumed) {
@@ -236,7 +236,7 @@ index 61f381b..1d711c5 100644
 -        if (intent == null || !AURORA_ACTION_STOP_ENV.equals(intent.getAction())) return false;
 -        Log.i(AURORA_TAG, "stop requested on cold start, finishing");
 +    private boolean abortAuroraStopOnColdStart(
-+            @Nullable Intent intent, @Nullable AuroraPendingEnv.Request pending) {
++            @Nullable Intent intent, AuroraPendingEnv.@Nullable Request pending) {
 +        // 进程已应用过环境(Activity 重建)时不走冷启收尾,交给 onNewIntent 热路径。
 +        if (sAuroraEnvApplied) return false;
 +        boolean legacyStop = intent != null && AURORA_ACTION_STOP_ENV.equals(intent.getAction());

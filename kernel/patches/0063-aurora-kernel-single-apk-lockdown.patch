@@ -95,7 +95,7 @@ index ccb5762..e7753cb 100644
      private static volatile boolean sAuroraEnvApplied;
 -    private static volatile boolean sAuroraLegacyCmdLineApplied;
      // Aurora(0061): pending_env.json 单进程只消费一次;冷启与 onNewIntent 共用同一份结果。
-     private static volatile @Nullable AuroraPendingEnv.Request sAuroraPendingRequest;
+     private static volatile AuroraPendingEnv.@Nullable Request sAuroraPendingRequest;
      private static volatile boolean sAuroraPendingConsumed;
 @@ -435,13 +423,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
          // 并保留失败日志供 Console/模拟器冒烟取证。
@@ -233,7 +233,7 @@ index ccb5762..e7753cb 100644
       * UI。不能在此 killProcess,也不能跳过 super 直接返回:前者会让系统判定启动失败反复
       * 重拉(实测约 80ms 一次死循环),后者抛 SuperNotCalledException。
 @@ -800,16 +738,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
-             @Nullable Intent intent, @Nullable AuroraPendingEnv.Request pending) {
+             @Nullable Intent intent, AuroraPendingEnv.@Nullable Request pending) {
          // 进程已应用过环境(Activity 重建)时不走冷启收尾,交给 onNewIntent 热路径。
          if (sAuroraEnvApplied) return false;
 -        boolean legacyStop = intent != null && AURORA_ACTION_STOP_ENV.equals(intent.getAction());

@@ -50,7 +50,7 @@ index 2c5b7eb..f697ae1 100644
 +    }
 +
      /** Aurora(0061): 读取并缓存本进程唯一一次 pending_env.json 请求(读后即删)。 */
-     private static @Nullable AuroraPendingEnv.Request auroraPendingRequest(Context context) {
+     private static AuroraPendingEnv.@Nullable Request auroraPendingRequest(Context context) {
          if (!sAuroraPendingConsumed) {
 @@ -736,6 +744,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
          boolean pendingClose = pending != null && pending.isClose();
