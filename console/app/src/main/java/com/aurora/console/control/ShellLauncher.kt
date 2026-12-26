@@ -51,7 +51,8 @@ import com.aurora.console.model.FingerprintProfile
  *   - 停止环境 = 发 [ACTION_STOP_ENV],只结束该槽,不影响另一槽。
  *
  * M2a(内核补丁 0040~0043)起支持 **Aurora Chrome**(`chrome_public_apk`,包名
- * `org.chromium.chrome`,入口 `ChromeTabbedActivity`,main 主线形态):
+ * `com.polydact.browser`(0059 起;main 双包期仍为 `org.chromium.chrome`),入口
+ * `ChromeTabbedActivity`,main 主线形态):
  *   - 只认带 Aurora 标记(`AuroraChrome` 字符串在 classes*.dex)的 Chrome 包,系统自带
  *     Chrome 不会被当成内核;检测到 Aurora Chrome 时优先于 Content Shell(回退形态);
  *   - 启动契约与 Shell 一致:`aurora.envId` + `aurora.envSwitches`(内核 0040 自己写
@@ -61,7 +62,7 @@ import com.aurora.console.model.FingerprintProfile
  *   - Chrome 原生自带 PDF 查看器(0042 编译期开启)与 WebShare,不再追加 Shell 的
  *     [COMPAT_SWITCHES];
  *   - M2a 为**单槽**:一个 Chrome 进程只承载一个环境 Profile。换环境前先
- *     `killBackgroundProcesses("org.chromium.chrome")`,延迟 [CHROME_SWITCH_DELAY_MS]
+ *     `killBackgroundProcesses("com.polydact.browser")`,延迟 [CHROME_SWITCH_DELAY_MS]
  *     等旧进程退出后再用新 envId 启动;同 envId 直接复用进程(Chrome 会开新标签)。
  *     若旧进程杀不掉(前台服务等),内核 0040 的换环境守卫会 Toast + 杀进程,
  *     再次点启动即可;双槽并行(M2b)后续补。
@@ -80,12 +81,12 @@ class ShellLauncher(
         const val EXTRA_ENV_ID = "aurora.envId"
         /** 0030 契约:环境开关清单的 `String[]`(与 [EXTRA_COMMAND_LINE_ARGS] 同格式)。 */
         const val EXTRA_ENV_SWITCHES = "aurora.envSwitches"
-        /** M2a 契约:Aurora Chrome 包名 / 入口 Activity(0040 export 自 Chrome manifest)。 */
-        const val CHROME_PACKAGE = "org.chromium.chrome"
+        /** M2a/0059 契约:Aurora Chrome 包名(0059 起 `com.polydact.browser`) / 入口 Activity。 */
+        const val CHROME_PACKAGE = "com.polydact.browser"
         const val CHROME_ACTIVITY = "org.chromium.chrome.browser.ChromeTabbedActivity"
         /**
          * 0040/0043 编译进 Chrome APK `classes*.dex` 的日志标记,用来识别"带 Aurora 补丁的
-         * Chrome"而不是系统自带 Chrome(同名包 `org.chromium.chrome`)。
+         * Chrome"而不是系统自带 Chrome(main 双包期为同名包 `org.chromium.chrome`;0059 起新包名)。
          */
         const val CHROME_AURORA_MARKER = "AuroraChrome"
         /** Chrome 单进程换环境:首次启动 Intent 与 STOP_ENV 后等待的延迟。 */
@@ -256,7 +257,7 @@ class ShellLauncher(
     }.getOrDefault(false)
 
     /**
-     * 已安装的 `org.chromium.chrome` 是否是 Aurora 的 chrome 内核(而不是系统自带 Chrome):
+     * 已安装的 `com.polydact.browser` 是否是 Aurora 的 chrome 内核(而不是系统自带 Chrome):
      * 扫描 APK `classes*.dex` 是否含 0040/0043 的日志标记 [CHROME_AURORA_MARKER];结果按
      * APK 更新时间+大小缓存,只在换包后扫一次(dex 约十几 MB,远小于 libchrome.so)。
      */

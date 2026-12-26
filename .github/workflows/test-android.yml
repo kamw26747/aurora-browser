@@ -480,7 +480,7 @@ jobs:
           ENV_B="${ENV_B:-env_01JQZPRBWNDWS000000000000B}"
           NAME_A="Probe-Android-A"
           NAME_B="Probe-Windows-B"
-          CHROME_PKG="org.chromium.chrome"
+          CHROME_PKG="com.polydact.browser"
           CHROME_ACT="org.chromium.chrome.browser.ChromeTabbedActivity"
           CONSOLE_PKG="com.aurora.console"
           CONSOLE_ACT="com.aurora.console.MainActivity"
@@ -545,7 +545,7 @@ jobs:
               adb exec-out su 0 cat "/data/data/$CONSOLE_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-$label.txt" 2>>"$OUT/switches-$label.err" || true
             fi
             adb exec-out run-as "$CONSOLE_PKG" ls -l "files/AuroraEnvs/$env" > "$OUT/switches-$label.ls.txt" 2>&1 || true
-            # kernel (Chrome 0040) writes its own copy under org.chromium.chrome filesDir; adb is root here
+            # kernel (Chrome 0040) writes its own copy under $CHROME_PKG filesDir; adb is root here
             adb exec-out su 0 cat "/data/data/$CHROME_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-kernel-$label.txt" 2>"$OUT/switches-kernel-$label.err" || true
             adb shell "su 0 ls -l /data/data/$CHROME_PKG/files/AuroraEnvs/$env" 2>&1 | tr -d '\r' > "$OUT/switches-kernel-$label.ls.txt" || true
             # run-as prints "cat: ... No such file" on the same stream when the file is absent; do not treat that as switches
