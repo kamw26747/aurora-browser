@@ -83,6 +83,19 @@ if sub == "download":
             i += 1
     if dest is None:
         fail("fake gh: --dir required")
+    hang_pattern = os.environ.get("FAKE_GH_HANG_PATTERN", "")
+    if hang_pattern and hang_pattern in pattern:
+        import time
+        time.sleep(600)
+    fail_pattern = os.environ.get("FAKE_GH_FAIL_PATTERN", "")
+    fail_tag = os.environ.get("FAKE_GH_FAIL_TAG", "")
+    if fail_pattern and fail_pattern in pattern and (not fail_tag or fail_tag in tag):
+        fail_times = int(os.environ.get("FAKE_GH_FAIL_TIMES", "1"))
+        cnt_file = ROOT / ".fail_count"
+        n = int(cnt_file.read_text()) + 1 if cnt_file.exists() else 1
+        cnt_file.write_text(str(n))
+        if n <= fail_times:
+            fail(f"simulated network failure for pattern {pattern} (attempt {n})")
     if pattern == "state.json":
         counter = ROOT / ".state_dl_count"
         n = int(counter.read_text()) + 1 if counter.exists() else 1
@@ -186,13 +199,14 @@ class CcacheDedupE2ETest(unittest.TestCase):
             "CCACHE_DIR": str(ccache_dir),
             "RUNNER_TEMP": str(runner_temp),
         })
-        for key in ("FAKE_GH_HOOK_CMD", "FAKE_GH_HOOK_COUNT"):
+        for key in ("FAKE_GH_HOOK_CMD", "FAKE_GH_HOOK_COUNT", "FAKE_GH_FAIL_PATTERN",
+                    "FAKE_GH_FAIL_TIMES", "FAKE_GH_FAIL_TAG", "FAKE_GH_HANG_PATTERN"):
             env.pop(key, None)
         return env
 
     def reset_gh_log(self) -> None:
         self.log.write_text("")
-        for name in (".state_dl_count", ".hook_fired"):
+        for name in (".state_dl_count", ".hook_fired", ".fail_count"):
             p = self.fake_root / name
             if p.exists():
                 p.unlink()
@@ -388,6 +402,91 @@ class CcacheDedupE2ETest(unittest.TestCase):
         self.assertIn("restore summary: full_lanes=2 incremental_lanes=0 skipped_lanes=0", proc.stdout)
         self.assertIn(f"lane s2: release {MAIN_RELEASE}-s2 不存在", proc.stdout)
         self.assertEqual(self.r_files(cc5), {n * 16 + "R" for n in "abcdg"})
+
+    def restore_env(self, tags: list[str], ccache_dir: Path, runner_temp: Path,
+                    env_extra: dict[str, str], timeout: int = 120) -> subprocess.CompletedProcess:
+        env = self.base_env(runner_temp, ccache_dir)
+        env.update(env_extra)
+        return subprocess.run(
+            ["bash", str(RESTORE), *tags], env=env,
+            capture_output=True, text=True, check=False, timeout=timeout,
+        )
+
+    def _assert_degrade_contract(self, proc: subprocess.CompletedProcess) -> None:
+        """restore 是纯优化:无论多惨都 rc=0、打印 summary+WARNING、带耗时。"""
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("restore summary:", proc.stdout)
+        self.assertRegex(proc.stdout, r"elapsed_s=\d+ budget_s=\d+ status=(ok|degraded)")
+        self.assertIn("status=degraded", proc.stdout)
+        self.assertIn("WARNING:", proc.stdout + proc.stderr)
+
+    def test_restore_asset_retry_then_success(self) -> None:
+        """单个资产下载失败 2 次后第 3 次成功:重试生效,状态仍为 ok。"""
+        main_cc = self.root / "retry-main"
+        main_cc.mkdir()
+        rt = self.root / "rt-retry"
+        make_entry(main_cc, "a" * 16, b"a" * 32)
+        self.publish("main", main_cc, rt)
+        self.reset_gh_log()
+        cc = self.root / "retry-restored"
+        proc = self.restore_env(
+            ["main"], cc, self.root / "rt-retry-restore",
+            {"FAKE_GH_FAIL_PATTERN": "delta-0001", "FAKE_GH_FAIL_TIMES": "2",
+             "RESTORE_MAX_ATTEMPTS": "3"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("attempt 1/3 failed", proc.stderr)
+        self.assertIn("attempt 2/3 failed", proc.stderr)
+        self.assertIn("degraded_lanes=0", proc.stdout)
+        self.assertIn("status=ok", proc.stdout)
+        self.assertEqual(self.r_files(cc), {"a" * 16 + "R"})
+        self.assertTrue((self.root / "rt-retry-restore" / "manifests" / "main.json").exists())
+
+    def test_restore_single_lane_failure_degrades_but_keeps_others(self) -> None:
+        """主车道+s1 正常、s2 的 delta 资产重试耗尽:只丢 s2,主车道与 s1 照常还原。"""
+        self.build_legacy_lanes()
+        self.reset_gh_log()
+        cc = self.root / "partial"
+        proc = self.restore_env(
+            ["main", "s1", "s2"], cc, self.root / "rt-partial",
+            {"FAKE_GH_FAIL_TAG": "-s2", "FAKE_GH_FAIL_PATTERN": "delta-0001",
+             "FAKE_GH_FAIL_TIMES": "99", "RESTORE_MAX_ATTEMPTS": "2"},
+        )
+        self._assert_degrade_contract(proc)
+        self.assertIn("degraded_lanes=1", proc.stdout)
+        self.assertIn("missing lane s2:", proc.stdout)
+        self.assertEqual(self.r_files(cc), {"a" * 16 + "R", "b" * 16 + "R",
+                                            "c" * 16 + "R", "d" * 16 + "R"})
+
+    def test_restore_hung_download_times_out_and_degrades_fast(self) -> None:
+        """gh 下载卡死(state.json):单次超时生效,整脚本在预算内退出并降级,绝不挂 22 分钟。"""
+        self.build_legacy_lanes()
+        self.reset_gh_log()
+        cc = self.root / "timeout"
+        proc = self.restore_env(
+            ["main", "s1"], cc, self.root / "rt-timeout",
+            {"FAKE_GH_HANG_PATTERN": "state.json", "RESTORE_STATE_TIMEOUT_SEC": "1",
+             "RESTORE_MAX_ATTEMPTS": "2", "RESTORE_BUDGET_SEC": "4"},
+            timeout=40,
+        )
+        self._assert_degrade_contract(proc)
+        self.assertIn("degraded_lanes=", proc.stdout)
+        self.assertEqual(self.r_files(cc), set())
+        elapsed = int(proc.stdout.split("elapsed_s=")[1].split()[0])
+        self.assertLess(elapsed, 25)
+
+    def test_restore_budget_exhausted_skips_remaining_lanes(self) -> None:
+        """总预算用尽:不再尝试任何 gh 调用,剩余车道全部降级跳过。"""
+        self.build_legacy_lanes()
+        self.reset_gh_log()
+        cc = self.root / "budget"
+        proc = self.restore_env(
+            ["main", "s1", "s2"], cc, self.root / "rt-budget",
+            {"RESTORE_BUDGET_SEC": "0"},
+        )
+        self._assert_degrade_contract(proc)
+        self.assertIn("degraded_lanes=3", proc.stdout)
+        self.assertEqual(self.r_files(cc), set())
 
     def test_shards_minus16_path(self) -> None:
         """shards=-16 的 build 段:restore main s1..s16,合并后 16 条分片全部跳过。"""

@@ -269,7 +269,17 @@ jobs:
           cat "$RUNNER_TEMP/restore.log"
           echo "---- fetch chromium (rc=$rc_fetch) ----"
           cat "$RUNNER_TEMP/fetch.log"
-          [ "$rc_restore" -eq 0 ] || exit "$rc_restore"
+          # restore ccache 是纯优化:脚本自带单次超时+重试+总预算,失败/超时只降级为
+          # 「部分/无缓存继续 ninja」,绝不让整步失败(以前一次挂 22min 后整棒作废)。
+          if [ "$rc_restore" -ne 0 ] || grep -q '^WARNING:' "$RUNNER_TEMP/restore.log"; then
+            echo "::warning::ccache restore degraded (rc=$rc_restore); 以部分/无缓存继续编译"
+            {
+              echo "### ccache restore degraded (rc=$rc_restore)"
+              echo '```'
+              grep -E '^(WARNING:|restore summary:)' "$RUNNER_TEMP/restore.log" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           [ "$rc_fetch" -eq 0 ] || exit "$rc_fetch"
           ccache -s || true
 
@@ -510,7 +520,17 @@ jobs:
           cat "$RUNNER_TEMP/restore.log"
           echo "---- fetch chromium (rc=$rc_fetch) ----"
           cat "$RUNNER_TEMP/fetch.log"
-          [ "$rc_restore" -eq 0 ] || exit "$rc_restore"
+          # restore ccache 是纯优化:脚本自带单次超时+重试+总预算,失败/超时只降级为
+          # 「部分/无缓存继续 ninja」,绝不让整步失败(以前一次挂 22min 后整棒作废)。
+          if [ "$rc_restore" -ne 0 ] || grep -q '^WARNING:' "$RUNNER_TEMP/restore.log"; then
+            echo "::warning::ccache restore degraded (rc=$rc_restore); 以部分/无缓存继续编译"
+            {
+              echo "### ccache restore degraded (rc=$rc_restore)"
+              echo '```'
+              grep -E '^(WARNING:|restore summary:)' "$RUNNER_TEMP/restore.log" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           [ "$rc_fetch" -eq 0 ] || exit "$rc_fetch"
           ccache -s || true
 
