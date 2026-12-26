@@ -1,53 +1,75 @@
-name: Android Emulator Smoke
+name: Android Single-APK Console Smoke
 
 on:
   workflow_dispatch:
     inputs:
       arch:
-        description: "APK architecture (emulator itself is x86_64; only x64 is usable on this runner)"
+        description: "APK architecture (emulator only supports x64)"
         required: true
         default: "x64"
         type: choice
         options:
           - "x64"
       apk_tag:
-        description: "Release tag holding aurora-chrome-<arch>.apk and aurora-console-debug.apk"
+        description: "Release tag holding aurora-chrome-<arch>.apk and build-info"
         required: true
         default: "aurora-b31e66e88d4469faff21e27111387f2879f31d89"
         type: string
       env_a:
-        description: "First synthetic envId (Android persona profile, switch target)"
+        description: "First synthetic envId (Android persona profile)"
         required: true
         default: "env_01JQZPRBANDRD000000000000A"
         type: string
       env_b:
-        description: "Second synthetic envId (Windows desktop persona profile, launched first)"
+        description: "Second synthetic envId (legacy profile migration / orphan test)"
         required: true
         default: "env_01JQZPRBWNDWS000000000000B"
         type: string
-      export_smoke_only:
-        description: "Only run the Console export/import encrypted package v1 smoke job (skip the probe emulator-smoke job)"
-        required: false
-        default: false
-        type: boolean
   push:
     branches:
       - main
     paths:
-      - "tools/android-smoke/**"
-      - "tools/regression/**"
+      - "console-java/**"
+      - ".github/workflows/test-android.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-emulator-smoke-${{ github.ref }}
+  group: android-single-apk-smoke-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  console-java-compile:
+    name: Minimal javac check for console-java
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile console-java against android.jar
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          JAR="$(find "$ANDROID_HOME/platforms" -name android.jar 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$JAR" ] || [ ! -f "$JAR" ]; then
+            echo "android.jar not found under $ANDROID_HOME/platforms"
+            exit 1
+          fi
+          echo "javac $(javac -version 2>&1) cp=$JAR"
+          OUT_DIR="$(mktemp -d)"
+          javac -encoding UTF-8 -Xlint:all -cp "$JAR" -d "$OUT_DIR" console-java/*.java
+          echo "console-java javac OK"
+
   emulator-smoke:
-    name: API 34 x86_64 emulator smoke + fingerprint probe
-    if: ${{ !inputs.export_smoke_only }}
+    name: API 34 x86_64 single-APK embedded console smoke
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -55,13 +77,11 @@ jobs:
       APK_TAG: ${{ inputs.apk_tag || 'aurora-b31e66e88d4469faff21e27111387f2879f31d89' }}
       ENV_A: ${{ inputs.env_a || 'env_01JQZPRBANDRD000000000000A' }}
       ENV_B: ${{ inputs.env_b || 'env_01JQZPRBWNDWS000000000000B' }}
-      PORT: "8765"
     steps:
       - name: Checkout repository (read-only test inputs)
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-
       - name: Validate inputs
         run: |
           set -euo pipefail
@@ -69,51 +89,40 @@ jobs:
           echo "arch=$APK_ARCH tag=$APK_TAG env_a=$ENV_A env_b=$ENV_B"
           test "$APK_ARCH" = "x64" || { echo "only arch=x64 is supported on the x86_64 emulator"; exit 1; }
           [[ "$APK_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad apk_tag"; exit 1; }
-          [[ "$ENV_A" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_a (expected schema env_id: env_ + 26 Crockford chars)"; exit 1; }
-          [[ "$ENV_B" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_b (expected schema env_id: env_ + 26 Crockford chars)"; exit 1; }
+          [[ "$ENV_A" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_a (expected env_ + 26 Crockford chars)"; exit 1; }
+          [[ "$ENV_B" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_b (expected env_ + 26 Crockford chars)"; exit 1; }
           test "$ENV_A" != "$ENV_B" || { echo "env_a and env_b must differ"; exit 1; }
           {
             echo "workflow_file=.github/workflows/test-android.yml"
             echo "workflow_sha=${GITHUB_SHA:-unknown}"
             echo "run_id=${GITHUB_RUN_ID:-unknown}"
-            echo "run_attempt=${GITHUB_RUN_ATTEMPT:-unknown}"
-            echo "event=${GITHUB_EVENT_NAME:-unknown}"
-            echo "ref=${GITHUB_REF:-unknown}"
             echo "apk_arch=$APK_ARCH"
             echo "apk_tag=$APK_TAG"
             echo "env_a=$ENV_A"
             echo "env_b=$ENV_B"
-            echo "emulator=API34 google_apis x86_64 pixel_5"
+            echo "mode=single-apk-embedded-console"
           } | tee /tmp/aurora-out/run-meta.txt
-
       - name: Enable KVM
         run: |
           set -euo pipefail
-          echo "--- /dev/kvm before"
-          ls -l /dev/kvm || true
           if [ ! -c /dev/kvm ]; then
             echo "/dev/kvm is missing; nested virtualization is unavailable on this runner"
-            (lsmod | grep -i kvm) || true
             exit 1
           fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo chmod 0666 /dev/kvm
-          ls -l /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
-
-      - name: Download release APKs and verify sha256
+      - name: Download single Aurora Chrome APK and verify sha256
         run: |
           set -euo pipefail
           BASE="https://github.com/kamw26747/aurora-browser/releases/download/${APK_TAG}"
           CHROME="aurora-chrome-${APK_ARCH}.apk"
-          CONSOLE="aurora-console-debug.apk"
           INFO="aurora-build-info-chrome-${APK_ARCH}.txt"
-          for f in "$CHROME" "$CHROME.sha256" "$CONSOLE" "$CONSOLE.sha256" "$INFO"; do
+          for f in "$CHROME" "$CHROME.sha256" "$INFO"; do
             echo "downloading $f"
-            curl --proto '=https' --tlsv1.2 -fL --retry 5 --retry-all-errors --retry-delay 4 \
-              --connect-timeout 30 -C - -o "/tmp/aurora-apk/$f" "$BASE/$f"
+            curl --proto '=https' --tlsv1.2 -fL --retry 5 --retry-all-errors --retry-delay 4 --connect-timeout 30 -C - -o "/tmp/aurora-apk/$f" "$BASE/$f"
             ls -lh "/tmp/aurora-apk/$f"
           done
           verify() {
@@ -125,256 +134,18 @@ jobs:
             test "$expected" = "$actual" || { echo "SHA256 MISMATCH for $file"; exit 1; }
           }
           verify "/tmp/aurora-apk/$CHROME" "/tmp/aurora-apk/$CHROME.sha256"
-          verify "/tmp/aurora-apk/$CONSOLE" "/tmp/aurora-apk/$CONSOLE.sha256"
           {
             echo "tag=$APK_TAG"
             echo "chrome=$CHROME sha256=$(sha256sum "/tmp/aurora-apk/$CHROME" | awk '{print $1}')"
-            echo "console=$CONSOLE sha256=$(sha256sum "/tmp/aurora-apk/$CONSOLE" | awk '{print $1}')"
             echo "--- build-info-chrome"
             cat "/tmp/aurora-apk/$INFO"
           } | tee /tmp/aurora-out/downloads.txt
           cp "/tmp/aurora-apk/$INFO" /tmp/aurora-out/
           rm -f /tmp/aurora-apk/*.sha256
-
-      - name: Set up JDK 17 for Console build
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Build Console 0.4.0 from repo source (release debug APK is stale 0.3.8)
-        timeout-minutes: 15
+      - name: Write single-APK M2 smoke support scripts
         run: |
           set -euo pipefail
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          ls "$ANDROID_HOME" || true
-          SDKMGR="$(command -v sdkmanager || true)"
-          [ -n "$SDKMGR" ] || SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          [ -x "$SDKMGR" ] || { echo "sdkmanager not found"; exit 1; }
-          (yes || true) | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-          "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" > /tmp/aurora-out/sdkmanager.log 2>&1 || {
-            echo "sdkmanager failed"; tail -60 /tmp/aurora-out/sdkmanager.log; exit 1; }
-          cd console
-          chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace :app:assembleDebug > /tmp/aurora-out/console-build.log 2>&1 || {
-            echo "Console gradle build failed"; tail -120 /tmp/aurora-out/console-build.log; exit 1; }
-          cp app/build/outputs/apk/debug/app-debug.apk /tmp/aurora-apk/aurora-console-built-0.4.0.apk
-          sha256sum /tmp/aurora-apk/aurora-console-built-0.4.0.apk | tee /tmp/aurora-out/console-built-sha256.txt
-          ls -lh /tmp/aurora-apk/aurora-console-built-0.4.0.apk
-          /usr/local/lib/android/sdk/build-tools/35.0.0/aapt2 dump badging /tmp/aurora-apk/aurora-console-built-0.4.0.apk 2>/dev/null | head -3 || true
-          echo "Console 0.4.0 built; this is the only business source involved (built, never modified)"
-
-      - name: Write smoke harness (runtime-only files, never committed)
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/aurora-smoke/profiles /tmp/aurora-smoke/www /tmp/aurora-out/reports
-          cat > /tmp/aurora-smoke/probe.html <<'AURORA_EOF_PROBE_HTML'
-          <!doctype html>
-          <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-          <title>Aurora Probe</title>
-          <style>body{font-family:sans-serif;padding:24px;background:#eef;color:#112}#st{white-space:pre-wrap;font:14px monospace;background:#fff;padding:12px;border:1px solid #99c}</style>
-          </head><body>
-          <h1>Aurora Fingerprint Probe</h1>
-          <p id="tag">tag: (pending)</p>
-          <div id="st">collecting...</div>
-          <script>
-          (async function(){
-            const q = new URLSearchParams(location.search);
-            const tag = q.get('tag') || 'default';
-            document.getElementById('tag').textContent = 'tag: ' + tag;
-            const st = document.getElementById('st');
-            const out = {
-              tag,
-              collectedAt: new Date().toISOString(),
-              href: location.href,
-              origin: location.origin,
-              userAgent: navigator.userAgent,
-              platform: navigator.platform,
-              appVersion: navigator.appVersion,
-              vendor: navigator.vendor,
-              product: navigator.product,
-              maxTouchPoints: navigator.maxTouchPoints,
-              ontouchstartInWindow: ('ontouchstart' in window),
-              touchEventInWindow: ('ontouchstart' in window) || ('ontouchend' in window),
-              screen: {width: screen.width, height: screen.height, availWidth: screen.availWidth, availHeight: screen.availHeight, colorDepth: screen.colorDepth, pixelDepth: screen.pixelDepth},
-              devicePixelRatio: window.devicePixelRatio,
-              inner: {width: window.innerWidth, height: window.innerHeight, outerWidth: window.outerWidth, outerHeight: window.outerHeight},
-              hardwareConcurrency: navigator.hardwareConcurrency,
-              deviceMemory: (typeof navigator.deviceMemory === 'undefined' ? null : navigator.deviceMemory),
-              language: navigator.language,
-              languages: Array.from(navigator.languages || []),
-              timezone: (()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone}catch(e){return String(e)}})(),
-              locale: (()=>{try{return Intl.DateTimeFormat().resolvedOptions().locale}catch(e){return String(e)}})(),
-              pointerCoarse: matchMedia('(pointer: coarse)').matches,
-              pointerFine: matchMedia('(pointer: fine)').matches,
-              anyPointerCoarse: matchMedia('(any-pointer: coarse)').matches,
-              hoverHover: matchMedia('(hover: hover)').matches,
-              hoverNone: matchMedia('(hover: none)').matches,
-              orientation: (screen.orientation && screen.orientation.type) || null,
-              pdfViewerEnabled: (typeof navigator.pdfViewerEnabled === 'undefined' ? null : navigator.pdfViewerEnabled),
-              pluginCount: navigator.plugins ? navigator.plugins.length : null,
-              mimeTypeCount: navigator.mimeTypes ? navigator.mimeTypes.length : null,
-              cookieEnabled: navigator.cookieEnabled,
-              webdriver: navigator.webdriver,
-              uaDataPresent: !!navigator.userAgentData
-            };
-            // Aurora(0057): cookie 30s commit-window probe. ?setsetcookie=1 写一个持久 cookie,
-            // 切环境后在新进程读取;documentCookieBeforeReport 供断言判断是否落盘/串味。
-            const cookieName = q.get('cookiename') || 'aurora_cookie_probe';
-            const cookieValue = q.get('cookievalue') || '';
-            out.cookieName = cookieName;
-            if (q.get('setsetcookie') === '1') {
-              try {
-                document.cookie = cookieName + '=' + encodeURIComponent(cookieValue) + '; Max-Age=86400; Path=/; SameSite=Lax';
-                await new Promise(r => setTimeout(r, 800));
-                out.cookieSet = true;
-              } catch(e) { out.cookieSet = false; out.cookieSetError = String(e); }
-            }
-            try { out.documentCookieBeforeReport = document.cookie; } catch(e) { out.documentCookieBeforeReport = null; }
-            try {
-              out.uaDataLow = navigator.userAgentData ? {
-                brands: Array.from(navigator.userAgentData.brands || []).map(b=>({brand:b.brand,version:b.version})),
-                mobile: navigator.userAgentData.mobile,
-                platform: navigator.userAgentData.platform
-              } : null;
-            } catch(e) { out.uaDataLowError = String(e); }
-            try {
-              out.uaDataHigh = (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues)
-                ? await navigator.userAgentData.getHighEntropyValues(['platformVersion','model','uaFullVersion','architecture','bitness','fullVersionList','platform','mobile'])
-                : null;
-            } catch(e) { out.uaDataHighError = String(e); }
-            try {
-              const c = document.createElement('canvas');
-              const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
-              if (gl) {
-                const ext = gl.getExtension('WEBGL_debug_renderer_info');
-                out.webgl = {
-                  vendor: gl.getParameter(gl.VENDOR),
-                  renderer: gl.getParameter(gl.RENDERER),
-                  version: gl.getParameter(gl.VERSION),
-                  shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
-                  unmaskedVendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : null,
-                  unmaskedRenderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null
-                };
-              } else { out.webgl = null; }
-            } catch(e) { out.webglError = String(e); }
-            const fontNames = [
-              'Roboto','Noto Sans','Noto Sans CJK SC','Noto Sans CJK JP','Noto Serif CJK SC','Noto Color Emoji',
-              'Droid Sans','Droid Serif','Droid Sans Mono','Cutive Mono','Coming Soon','Dancing Script','Carrois Gothic',
-              'Roboto Condensed','Roboto Slab','Roboto Mono','Noto Sans SC','Noto Sans JP',
-              'Segoe UI','Segoe UI Historic','Arial','Arial Black','Calibri','Tahoma','Verdana','Times New Roman',
-              'Courier New','Consolas','Cambria','Candara','Bahnschrift','Franklin Gothic','Microsoft YaHei','SimSun','MS Gothic',
-              'DejaVu Sans','Liberation Sans','Liberation Serif','Liberation Mono','Ubuntu','Cantarell','FreeSans','FreeSerif'
-            ];
-            function detectFont(name) {
-              const bases = ['monospace','sans-serif','serif'];
-              const text = 'mmmmmmmmmmlliWWWWWWWWWWFFFFFFFFF';
-              const c = document.createElement('canvas');
-              const ctx = c.getContext('2d');
-              for (const base of bases) {
-                ctx.font = '72px ' + base;
-                const w1 = ctx.measureText(text).width;
-                ctx.font = '72px "' + name + '", ' + base;
-                const w2 = ctx.measureText(text).width;
-                if (Math.abs(w1 - w2) > 1.0) return true;
-              }
-              return false;
-            }
-            out.fontsDetected = {};
-            try { for (const f of fontNames) out.fontsDetected[f] = detectFont(f); } catch(e) { out.fontsError = String(e); }
-            out.fontsTrue = Object.keys(out.fontsDetected).filter(k => out.fontsDetected[k]);
-            // Aurora P1 probe: robust font test against a family that never exists,
-            // plus the measured widths so aliases (e.g. Android fontconfig mapping
-            // Arial->Roboto) can be told apart from a real install.
-            out.fontsDetected2 = {};
-            out.fontWidths = {};
-            try {
-              const cm = document.createElement('canvas');
-              const cx = cm.getContext('2d');
-              const probeText = 'mmmmmmmmmmlliWWWWWWWWWWFFFFFFFFF';
-              cx.font = '72px "AuroraMissingFamily9f3b"';
-              const missingW = cx.measureText(probeText).width;
-              for (const f of fontNames) {
-                cx.font = '72px "' + f + '", "AuroraMissingFamily9f3b"';
-                const w = cx.measureText(probeText).width;
-                out.fontsDetected2[f] = Math.abs(w - missingW) > 1.0;
-                if (out.fontsDetected2[f]) out.fontWidths[f] = Math.round(w * 100) / 100;
-              }
-              out.fontsMissingBaselineWidth = missingW;
-            } catch(e) { out.fonts2Error = String(e); }
-            out.fontsTrue2 = Object.keys(out.fontsDetected2).filter(k => out.fontsDetected2[k]);
-            // Aurora P1 probe: mediaDevices enumeration counts/labels/ids
-            try {
-              out.mediaDevices = {supported: !!(navigator.mediaDevices && navigator.mediaDevices.enumerateDevices)};
-              if (out.mediaDevices.supported) {
-                const devs = await navigator.mediaDevices.enumerateDevices();
-                const counts = {};
-                for (const dv of devs) counts[dv.kind] = (counts[dv.kind] || 0) + 1;
-                out.mediaDevices.count = devs.length;
-                out.mediaDevices.counts = counts;
-                out.mediaDevices.labels = devs.map(dv => dv.kind + '|' + (dv.label || ''));
-                out.mediaDevices.deviceIds = devs.map(dv => dv.kind + '|' + (dv.deviceId || '').slice(0, 12));
-              }
-            } catch(e) { out.mediaDevicesError = String(e); }
-            out.screenX = window.screenX; out.screenY = window.screenY; out.screenLeft = window.screenLeft; out.screenTop = window.screenTop;
-            out.clientWidth = document.documentElement.clientWidth; out.clientHeight = document.documentElement.clientHeight;
-            out.visualViewport = window.visualViewport ? {width: window.visualViewport.width, height: window.visualViewport.height, scale: window.visualViewport.scale} : null;
-            try {
-              st.textContent = JSON.stringify(out, null, 2);
-              await fetch('/report?tag=' + encodeURIComponent(tag), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(out)});
-              st.textContent = 'REPORTED ' + tag + '\n' + st.textContent;
-            } catch(e) { st.textContent = 'REPORT FAILED ' + tag + ': ' + e + '\n' + st.textContent; }
-          })();
-          </script>
-          </body></html>
-          AURORA_EOF_PROBE_HTML
-          cat > /tmp/aurora-smoke/serve.py <<'AURORA_EOF_SERVE_PY'
-          #!/usr/bin/env python3
-          import json, os, re, sys, time
-          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-          from urllib.parse import urlparse, parse_qs
-          OUT = sys.argv[1]
-          ROOT = sys.argv[2]
-          PORT = int(sys.argv[3])
-          os.makedirs(os.path.join(OUT, "reports"), exist_ok=True)
-          class H(SimpleHTTPRequestHandler):
-              def __init__(self, *a, **kw):
-                  super().__init__(*a, directory=ROOT, **kw)
-              def log_message(self, fmt, *args):
-                  line = "%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), fmt % args)
-                  with open(os.path.join(OUT, "http-access.log"), "a", encoding="utf-8") as f:
-                      f.write(line)
-              def end_headers(self):
-                  # 0059 probe: request high-entropy UA-CH headers on follow-up same-origin requests.
-                  self.send_header("Accept-CH", "Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Arch, Sec-CH-UA-Bitness")
-                  super().end_headers()
-              def do_POST(self):
-                  u = urlparse(self.path)
-                  if u.path != "/report":
-                      self.send_error(404); return
-                  n = int(self.headers.get("Content-Length", "0"))
-                  body = self.rfile.read(min(n, 2_000_000))
-                  tag = parse_qs(u.query).get("tag", ["unknown"])[0]
-                  safe = re.sub(r"[^A-Za-z0-9_.-]", "_", tag)[:80]
-                  with open(os.path.join(OUT, "reports", safe + ".json"), "wb") as f:
-                      f.write(body)
-                  sec_ch = {k: v for k, v in self.headers.items()
-                            if k.lower().startswith("sec-ch-ua") or k.lower() in ("user-agent", "accept-language")}
-                  with open(os.path.join(OUT, "reports", safe + ".headers.json"), "w", encoding="utf-8") as f:
-                      json.dump(sec_ch, f, ensure_ascii=False, indent=2)
-                  with open(os.path.join(OUT, "reports", "index.log"), "a", encoding="utf-8") as f:
-                      f.write("%s %s %d\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), safe, len(body)))
-                  self.send_response(204)
-                  self.send_header("Access-Control-Allow-Origin", "*")
-                  self.end_headers()
-              def do_GET(self):
-                  if self.path == "/healthz":
-                      self.send_response(200); self.end_headers(); self.wfile.write(b"ok"); return
-                  super().do_GET()
-          ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
-          AURORA_EOF_SERVE_PY
+          mkdir -p /tmp/aurora-smoke /tmp/aurora-out
           cat > /tmp/aurora-smoke/ui.py <<'AURORA_EOF_UI_PY'
           #!/usr/bin/env python3
           """Minimal uiautomator helper for Aurora Console UI on emulator.
@@ -382,6 +153,7 @@ jobs:
                  ui.py tap TARGET [timeout_s] [exact]
                  ui.py has TARGET [timeout_s] [exact]
                  ui.py checked TARGET EXPECTED(true|false) [timeout_s]
+                 ui.py statusdesc NAME [timeout_s]
           Matching checks @text and @content-desc; default exact, fallback substring.
           """
           import re, subprocess, sys, time, xml.etree.ElementTree as ET
@@ -470,6 +242,33 @@ jobs:
                       if time.time() >= end:
                           print("not found", repr(target)); return 1
                       time.sleep(0.7)
+              if cmd == "statusdesc":
+                  target = sys.argv[2]
+                  timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 0
+                  prefix = "环境状态 " + target + " "
+                  end = time.time() + timeout
+                  while True:
+                      xml = dump()
+                      anr = False
+                      for node in iter_nodes(xml):
+                          tx = node.attrib.get("text", "")
+                          if "isn't responding" in tx or "keeps stopping" in tx:
+                              anr = True; break
+                      if anr:
+                          w = find(xml, "Wait", True)
+                          pt = center(w) if w is not None else None
+                          if pt:
+                              adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                              time.sleep(0.8)
+                              continue
+                      for n in iter_nodes(xml):
+                          d = n.attrib.get("content-desc", "")
+                          if d.startswith(prefix):
+                              print(d)
+                              return 0
+                      if time.time() >= end:
+                          print("statusdesc not found for", repr(target)); return 1
+                      time.sleep(0.7)
               if cmd == "checked":
                   target = sys.argv[2]
                   want = sys.argv[3].strip().lower() != "false"
@@ -503,1542 +302,628 @@ jobs:
           if __name__ == "__main__":
               sys.exit(main())
           AURORA_EOF_UI_PY
-          cat > /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN_SH'
-          #!/usr/bin/env bash
-          # Aurora Android emulator smoke + fingerprint probe + env-switch observation.
-          # Runs inside the reactivecircus/android-emulator-runner script step.
-          set -uo pipefail
+          cat > /tmp/aurora-smoke/pending-watch.sh <<'AURORA_EOF_WATCH'
+          #!/system/bin/sh
+          # Poll pending_env.json until the first readable copy; print it once and exit.
+          # Atomic rename on the writer side means the first sighting is a complete JSON file.
+          p="$1"; n="${2:-3000}"; i=0
+          while [ "$i" -lt "$n" ]; do
+            if [ -f "$p" ]; then
+              echo "@@START@@"
+              cat "$p" 2>/dev/null
+              echo
+              echo "@@END@@"
+              exit 0
+            fi
+            i=$((i+1))
+            sleep 0.02
+          done
+          exit 0
+          AURORA_EOF_WATCH
+          cat > /tmp/aurora-smoke/browser-pid.sh <<'AURORA_EOF_BPID'
+          #!/system/bin/sh
+          # Print the main browser process pid: /proc/<pid>/cmdline first arg exactly equals package.
+          # Console runs in <pkg>:aurora_console and sandbox children carry suffixes, so exact match excludes them.
+          want="$1"
+          for f in /proc/[0-9]*/cmdline; do
+            [ -r "$f" ] || continue
+            pid="${f#/proc/}"; pid="${pid%/cmdline}"
+            first=$(tr '\0' '\n' < "$f" 2>/dev/null | head -n 1)
+            if [ "$first" = "$want" ]; then echo "$pid"; fi
+          done
+          AURORA_EOF_BPID
+          cat > /tmp/aurora-smoke/check_pending.py <<'AURORA_EOF_CP'
+          #!/usr/bin/env python3
+          """Validate pending_env.json capture(s) from pending-watch.sh log."""
+          import json, re, sys
 
+          out, action, env = sys.argv[1], sys.argv[2], sys.argv[3]
+          raw = open(out, encoding="utf-8", errors="replace").read()
+          blocks = re.findall(r"@@START@@\s*(.*?)\s*@@END@@", raw, re.S)
+          if not blocks:
+              raise SystemExit("no pending_env.json write captured")
+          seen = set()
+          for b in blocks:
+              d = json.loads(b)
+              assert d.get("version") == 1, d
+              assert d.get("action") in ("open", "focus", "close"), d
+              assert d.get("action") == action, d
+              assert d.get("envId") == env, d
+              assert re.match(r"^env_[0-9A-HJKMNP-TV-Z]{26}$", str(d.get("envId", ""))), d
+              assert re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", str(d.get("requestId", ""))), d
+              assert d.get("source") == "aurora_console", d
+              assert isinstance(d.get("requestedAt"), int) and d["requestedAt"] > 0, d
+              if "url" in d and d["url"]:
+                  assert isinstance(d["url"], str) and len(d["url"]) <= 4096, d
+              if action == "close":
+                  assert "url" not in d, d
+              seen.add(json.dumps(d, sort_keys=True))
+          # Each captured block in this per-action log must describe the expected request.
+          assert len(blocks) >= 1, blocks
+          print("pending ok blocks=%d unique=%d action=%s envId=%s" % (len(blocks), len(seen), action, env))
+          AURORA_EOF_CP
+          cat > /tmp/aurora-smoke/check_status.py <<'AURORA_EOF_CS'
+          #!/usr/bin/env python3
+          """Validate aurora/status/<envId>.json schema + real device pid/boot liveness via adb."""
+          import json, subprocess, sys, time
+
+          path, env = sys.argv[1], sys.argv[2]
+          dur = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+          want = sys.argv[4] if len(sys.argv) > 4 else ""
+          min_upd = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else 0
+
+          def sh(cmd):
+              r = subprocess.run(["adb", "shell", cmd], capture_output=True, text=True, timeout=30)
+              return r.stdout.strip().replace("\r", ""), r.returncode
+
+          def satisfied(d):
+              if not isinstance(d, dict):
+                  return False
+              if want:
+                  if d.get("running") is not (want == "running"):
+                      return False
+                  if d.get("state") != want:
+                      return False
+                  if d.get("windowCount") != (1 if want == "running" else 0):
+                      return False
+              if min_upd and not (isinstance(d.get("updatedAt"), int) and d["updatedAt"] > min_upd):
+                  return False
+              return True
+
+          end = time.time() + dur
+          d = None
+          last_err = ""
+          while True:
+              try:
+                  d = json.load(open(path, encoding="utf-8"))
+              except Exception as e:
+                  d = None
+                  last_err = str(e)
+              if satisfied(d):
+                  break
+              if time.time() >= end:
+                  break
+              time.sleep(1)
+
+          if not isinstance(d, dict):
+              raise SystemExit("status json missing/invalid: %s (%s)" % (path, last_err))
+
+          assert d.get("version") == 1, d
+          assert d.get("envId") == env, d
+          assert isinstance(d.get("pid"), int) and d["pid"] >= 0, d
+          assert isinstance(d.get("running"), bool), d
+          assert d.get("state") in ("running", "stopped"), d
+          assert isinstance(d.get("windowCount"), int), d
+          assert isinstance(d.get("updatedAt"), int) and d["updatedAt"] > 0, d
+          if "lastError" in d:
+              assert isinstance(d["lastError"], str) and len(d["lastError"]) <= 160, d
+
+          st = d.get("selfTest")
+          assert isinstance(st, dict), "selfTest missing: %r" % (d,)
+          # New kernel schema splits bootstrap (top-level) from selfTest{reported,result};
+          # older patches kept bootstrap inside selfTest. Accept either, but bootstrap evidence
+          # must exist and selfTest.reported must be an explicit boolean when running.
+          boot = d.get("bootstrap")
+          assert (isinstance(boot, dict) and bool(boot)) or (isinstance(boot, bool) and boot) or st.get("bootstrap") is True, \
+              "bootstrap missing: %r" % (d,)
+          if isinstance(boot, dict):
+              if "switchCount" in boot:
+                  assert isinstance(boot["switchCount"], int) and boot["switchCount"] >= 0, boot
+              if "proxyConfigured" in boot:
+                  assert isinstance(boot["proxyConfigured"], bool), boot
+              if "at" in boot:
+                  assert isinstance(boot["at"], int) and boot["at"] > 0, boot
+          if "reported" in st:
+              assert isinstance(st["reported"], bool), st
+          if "result" in st:
+              assert isinstance(st["result"], str), st
+          if want == "running":
+              assert isinstance(st.get("reported"), bool), "running status selfTest.reported must be boolean: %r" % (st,)
+
+          if want:
+              assert d.get("running") is (want == "running"), d
+              assert d.get("state") == want, d
+              assert d.get("windowCount") == (1 if want == "running" else 0), d
+          if min_upd:
+              assert d["updatedAt"] > min_upd, (d["updatedAt"], min_upd)
+
+          if want == "running":
+              pid = d["pid"]
+              assert pid > 0, d
+              boot_body, _ = sh("cat /proc/sys/kernel/random/boot_id")
+              boot_id = d.get("bootId")
+              assert isinstance(boot_id, str) and boot_id, "running status missing bootId: %r" % (d,)
+              assert boot_id == boot_body, ("bootId mismatch", boot_id, boot_body)
+              stat_body, _ = sh(
+                  "su 0 sh -c 'if [ -d /proc/%d ]; then cat /proc/%d/stat; else echo MISSING; fi'" % (pid, pid)
+              )
+              assert stat_body and stat_body != "MISSING", "pid not alive: %d" % pid
+              idx = stat_body.rfind(")")
+              assert idx >= 0, stat_body
+              fields = stat_body[idx + 1:].split()
+              assert fields and fields[0] not in ("Z", "X"), "pid zombie: %d state=%s" % (pid, fields[:1])
+
+          st_note = "reported=%s result=%s" % (st.get("reported", False), st.get("result", ""))
+          print("status ok env=%s state=%s running=%s pid=%s windowCount=%s bootstrap=%s selfTest{%s} updatedAt=%s" % (
+              env, d.get("state"), d.get("running"), d.get("pid"), d.get("windowCount"),
+              type(boot).__name__, st_note, d.get("updatedAt")))
+          AURORA_EOF_CS
+          cat > /tmp/aurora-smoke/check_registry.py <<'AURORA_EOF_CR'
+          #!/usr/bin/env python3
+          """Validate AuroraEnvs/registry.json plus expected membership specs.
+
+          Specs: empty | count=N | +ENV (present) | -ENV (absent) | ENV (present)
+          """
+          import json, re, sys
+
+          path = sys.argv[1]
+          specs = sys.argv[2:]
+          d = json.load(open(path, encoding="utf-8"))
+          assert d.get("version") == 1, d
+          assert d.get("onboarded") is True, d
+          envs = d.get("environments")
+          assert isinstance(envs, list), d
+          ids = []
+          for e in envs:
+              assert isinstance(e, dict), e
+              eid = e.get("envId")
+              assert re.match(r"^env_[0-9A-HJKMNP-TV-Z]{26}$", str(eid)), e
+              assert eid not in ids, ("duplicate envId", ids)
+              ids.append(eid)
+              assert isinstance(e.get("name"), str) and e["name"].strip(), e
+              assert e.get("persona") in ("phone", "tablet", "desktop"), e
+              assert isinstance(e.get("order"), int), e
+              assert isinstance(e.get("createdAt"), int), e
+          for spec in specs:
+              if spec == "empty":
+                  assert ids == [], ids
+              elif spec.startswith("count="):
+                  want_n = int(spec.split("=", 1)[1])
+                  assert len(ids) == want_n, (ids, want_n)
+              elif spec.startswith("-"):
+                  assert spec[1:] not in ids, (spec, ids)
+              elif spec.startswith("+"):
+                  assert spec[1:] in ids, (spec, ids)
+              else:
+                  assert spec in ids, (spec, ids)
+          print("registry ok envs=" + ",".join(ids))
+          AURORA_EOF_CR
+          cat > /tmp/aurora-smoke/make_status.py <<'AURORA_EOF_MS'
+          #!/usr/bin/env python3
+          """Write a synthetic aurora/status/<envId>.json fixture for console display tests."""
+          import argparse, json, time
+
+          ap = argparse.ArgumentParser()
+          ap.add_argument("out")
+          ap.add_argument("env")
+          ap.add_argument("--pid", type=int, default=0)
+          ap.add_argument("--running", type=int, choices=(0, 1), required=True)
+          ap.add_argument("--window-count", type=int, choices=(0, 1), required=True)
+          ap.add_argument("--boot-id", default="")
+          ap.add_argument("--reported", type=int, choices=(0, 1), default=0)
+          ap.add_argument("--result", default="")
+          ap.add_argument("--switch-count", type=int, default=22)
+          a = ap.parse_args()
+
+          run = bool(a.running)
+          now = int(time.time() * 1000)
+          doc = {
+              "version": 1,
+              "envId": a.env,
+              "pid": a.pid,
+              "running": run,
+              "state": "running" if run else "stopped",
+              "windowCount": a.window_count,
+              "updatedAt": now,
+              "bootstrap": {
+                  "switchCount": a.switch_count,
+                  "proxyConfigured": False,
+                  "at": now,
+              },
+              "selfTest": {"result": a.result},
+          }
+          if a.boot_id:
+              doc["bootId"] = a.boot_id
+          if a.reported:
+              doc["selfTest"]["reported"] = True
+              doc["selfTest"]["result"] = a.result or "pass"
+          json.dump(doc, open(a.out, "w", encoding="utf-8"), ensure_ascii=False)
+          AURORA_EOF_MS
+          chmod +x /tmp/aurora-smoke/*.sh
+          python3 -m py_compile /tmp/aurora-smoke/ui.py /tmp/aurora-smoke/check_pending.py /tmp/aurora-smoke/check_status.py /tmp/aurora-smoke/check_registry.py
+      - name: Write single-APK M2 smoke runner (part 1)
+        run: |
+          set -euo pipefail
+          cat > /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN1'
+          #!/usr/bin/env bash
+          # Single-APK M2 embedded console smoke: onboarding/open/focus/close/delete + pending_env + lockdown.
+          set -uo pipefail
           OUT="${OUT:-/tmp/aurora-out}"
           WORK="${WORK:-/tmp/aurora-smoke}"
           APK_DIR="${APK_DIR:-/tmp/aurora-apk}"
-          PORT="${PORT:-8765}"
-          ENV_A="${ENV_A:-env_01JQZPRBANDRD000000000000A}"
           ENV_B="${ENV_B:-env_01JQZPRBWNDWS000000000000B}"
-          NAME_A="Probe-Android-A"
-          NAME_B="Probe-Windows-B"
-          CHROME_PKG="com.polydact.browser"
+          PKG="com.polydact.browser"
           CHROME_ACT="org.chromium.chrome.browser.ChromeTabbedActivity"
-          CONSOLE_PKG="com.aurora.console"
-          CONSOLE_ACT="com.aurora.console.MainActivity"
+          CHROME_ALIAS="com.google.android.apps.chrome.Main"
+          CONSOLE_ACT="org.chromium.chrome.browser.aurora.AuroraConsoleActivity"
+          FILES="/data/data/$PKG/files"
+          PENDING="$FILES/aurora/pending_env.json"
           TIMELINE="$OUT/timeline.txt"
-          HTTP_PID=""
 
-          mkdir -p "$OUT/screenshots" "$OUT/ui" "$OUT/reports" "$WORK/www"
+          mkdir -p "$OUT/screenshots" "$OUT/ui" "$OUT/reports" "$OUT/pending"
           exec > >(tee -a "$OUT/smoke.log") 2>&1
-
-          # 断言锁存:任何关键断言失败都记到 ASSERT_FAIL,脚本末尾 exit 1 让 job 红掉。
           ASSERT_FAIL="$OUT/assertions-failed.txt"
           ASSERT_PASS="$OUT/assertions-passed.txt"
           : > "$ASSERT_FAIL"; : > "$ASSERT_PASS"
           assert_ok() { echo "PASS  $*" | tee -a "$ASSERT_PASS"; }
           assert_fail() { echo "FAIL  $*" | tee -a "$ASSERT_FAIL"; }
-
-          mark() { echo; echo "===== $(date -u +%FT%TZ) $* ====="; echo "$(date -u +%FT%TZ) $*" >> "$TIMELINE"; }
-          say() { echo "[smoke] $*"; }
-
-          cleanup() {
-            if [ -n "$HTTP_PID" ]; then kill "$HTTP_PID" >/dev/null 2>&1 || true; fi
-          }
-          trap cleanup EXIT
-
-          snap() { # snap NAME
-            adb exec-out screencap -p > "$OUT/screenshots/$1.png" 2>/dev/null || true
-          }
-          dumpui() { # dumpui NAME
-            python3 "$WORK/ui.py" dump "$OUT/ui/$1.xml" >/dev/null 2>&1 || true
-          }
-          lc() { # lc LABEL
-            adb logcat -d -v threadtime > "$OUT/logcat-$1.txt" 2>&1 || true
-            grep -Ei 'AuroraChrome|AuroraEnv|aurora|chromium|Console|SelfTest|env changed|envId|FATAL EXCEPTION|AndroidRuntime|cr_' \
-              "$OUT/logcat-$1.txt" > "$OUT/logcat-$1-filtered.txt" 2>/dev/null || true
-          }
-          getpid() { adb shell pidof "$1" 2>/dev/null | tr -d '\r'; }
-          chrome_state() { # chrome_state LABEL
-            local f="$OUT/chrome-state-$1.txt" p
-            {
-              echo "time=$(date -u +%FT%TZ)"
-              echo "chrome_pid=$(getpid "$CHROME_PKG")"
-              echo "console_pid=$(getpid "$CONSOLE_PKG")"
-              for p in $(getpid "$CHROME_PKG"); do
-                echo "--- cmdline pid=$p"
-                adb shell "tr '\0' ' ' < /proc/$p/cmdline" 2>/dev/null || true
-                echo
-                echo "--- cwd pid=$p"
-                adb shell "readlink /proc/$p/cwd" 2>/dev/null || true
-              done
-            } > "$f" 2>&1
-            sed -n '1,8p' "$f"
-          }
-          console_prefs() { # console_prefs LABEL
-            adb exec-out run-as "$CONSOLE_PKG" cat files/aurora-launch-error.txt > "$OUT/console-launch-error-$1.txt" 2>/dev/null || true
-            adb exec-out run-as "$CONSOLE_PKG" cat shared_prefs/aurora_console_launch.xml > "$OUT/console-launch-prefs-$1.xml" 2>/dev/null || true
-            adb exec-out run-as "$CONSOLE_PKG" cat shared_prefs/aurora_console_slots.xml > "$OUT/console-slot-prefs-$1.xml" 2>/dev/null || true
-          }
-          switches_dump() { # switches_dump ENV LABEL
-            local env="$1" label="$2"
-            adb exec-out run-as "$CONSOLE_PKG" cat "files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-$label.txt" 2>"$OUT/switches-$label.err" || true
-            if [ ! -s "$OUT/switches-$label.txt" ]; then
-              adb exec-out su 0 cat "/data/data/$CONSOLE_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-$label.txt" 2>>"$OUT/switches-$label.err" || true
+          assert_run() { # DESC CMD...
+            local desc="$1"; shift
+            local out
+            if out=$("$@" 2>&1); then
+              echo "$out"; assert_ok "$desc"
+            else
+              echo "$out"; assert_fail "$desc :: $out"
             fi
-            adb exec-out run-as "$CONSOLE_PKG" ls -l "files/AuroraEnvs/$env" > "$OUT/switches-$label.ls.txt" 2>&1 || true
-            # kernel (Chrome 0040) writes its own copy under $CHROME_PKG filesDir; adb is root here
-            adb exec-out su 0 cat "/data/data/$CHROME_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-kernel-$label.txt" 2>"$OUT/switches-kernel-$label.err" || true
-            adb shell "su 0 ls -l /data/data/$CHROME_PKG/files/AuroraEnvs/$env" 2>&1 | tr -d '\r' > "$OUT/switches-kernel-$label.ls.txt" || true
-            # run-as prints "cat: ... No such file" on the same stream when the file is absent; do not treat that as switches
-            if ! grep -q '^--' "$OUT/switches-$label.txt" 2>/dev/null; then : > "$OUT/switches-$label.txt"; fi
-            if ! grep -q '^--' "$OUT/switches-kernel-$label.txt" 2>/dev/null; then : > "$OUT/switches-kernel-$label.txt"; fi
-            echo "switches[$label] console_copy_bytes=$(wc -c < "$OUT/switches-$label.txt") sha=$(sha256sum "$OUT/switches-$label.txt" | cut -d' ' -f1) kernel_copy_bytes=$(wc -c < "$OUT/switches-kernel-$label.txt") kernel_sha=$(sha256sum "$OUT/switches-kernel-$label.txt" | cut -d' ' -f1)"
           }
-          wait_report() { # wait_report TAG TIMEOUT_SEC
-            local tag="$1" lim="${2:-90}" i
+          mark() { echo; echo "===== $(date -u +%FT%TZ) $* ====="; echo "$(date -u +%FT%TZ) $*" >> "$TIMELINE"; }
+          snap() { adb exec-out screencap -p > "$OUT/screenshots/$1.png" 2>/dev/null || true; }
+          dumpui() { python3 "$WORK/ui.py" dump "$OUT/ui/$1.xml" >/dev/null 2>&1 || true; }
+          lc() { adb logcat -d -v threadtime > "$OUT/logcat-$1.txt" 2>&1 || true; }
+          finish_reports() {
+            lc final
+            local n_pass n_fail
+            n_pass=$(grep -c . "$ASSERT_PASS" 2>/dev/null || true)
+            n_fail=$(grep -c . "$ASSERT_FAIL" 2>/dev/null || true)
+            echo "ASSERTIONS pass=$n_pass fail=$n_fail" | tee -a "$OUT/hardening-assertions.txt"
+            if [ "${n_fail:-0}" != "0" ]; then
+              echo "SMOKE RESULT: FAILED ($n_fail assertion(s) failed)" | tee -a "$OUT/hardening-assertions.txt"
+              cat "$ASSERT_FAIL" 2>/dev/null || true
+              exit 1
+            fi
+            echo "SMOKE RESULT: ALL ASSERTIONS PASSED (pass=$n_pass)" | tee -a "$OUT/hardening-assertions.txt"
+            echo "DONE at $(date -u +%FT%TZ)"
+          }
+          dev_exists() { adb shell "su 0 test -e '$FILES/$1'" >/dev/null 2>&1; }
+          dev_file() { adb shell "su 0 test -f '$FILES/$1'" >/dev/null 2>&1; }
+          dev_dir() { adb shell "su 0 test -d '$FILES/$1'" >/dev/null 2>&1; }
+          pull() { adb exec-out su 0 cat "$FILES/$1" > "$2" 2>"$2.err" || true; }
+          browser_pid() { adb shell "su 0 sh /data/local/tmp/aurora-browser-pid.sh '$PKG'" 2>/dev/null | tr -d '\r' | head -n1; }
+          wait_log() { # PATTERN LABEL LIMIT
+            local pat="$1" label="$2" lim="${3:-60}" i
             for ((i=0; i<lim; i++)); do
-              [ -s "$OUT/reports/$tag.json" ] && { echo "report[$tag] arrived after ${i}s"; return 0; }
+              adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' > "$OUT/logcat-$label.txt" || true
+              if grep -qE "$pat" "$OUT/logcat-$label.txt"; then echo "log matched [$pat] after ${i}s"; return 0; fi
               sleep 1
             done
-            echo "report[$tag] TIMEOUT after ${lim}s"
+            echo "log TIMEOUT [$pat] after ${lim}s"
             return 1
           }
-          dismiss_popups() {
-            local t
-            for t in "No thanks" "No, thanks" "Got it" "GOT IT" "Not now" "Continue" "Wait"; do
-              python3 "$WORK/ui.py" tap "$t" 0 >/dev/null 2>&1 || true
+          wait_pending_gone() { # LIMIT
+            local lim="${1:-20}" i
+            for ((i=0; i<lim; i++)); do
+              if ! dev_exists "aurora/pending_env.json"; then echo "pending_env deleted after ${i}s"; return 0; fi
+              sleep 1
             done
+            return 1
           }
+          watch_start() { # NAME ITERATIONS
+            local name="$1" n="${2:-3000}"
+            # Never delete a stale pending_env.json here: a leftover request is itself a regression.
+            if dev_exists "aurora/pending_env.json"; then echo "WARN stale pending_env.json present before $name"; fi
+            adb shell "su 0 sh /data/local/tmp/aurora-pending-watch.sh '$PENDING' '$n'" > "$OUT/pending/$name.log" 2>&1 &
+            WPID=$!
+            sleep 1
+          }
+          watch_wait() { wait "$WPID" 2>/dev/null || true; }
+          open_console() { adb shell am start -W -n "$PKG/$CONSOLE_ACT" >/dev/null 2>&1 || true; }
+          pending_assert() { # NAME ACTION ENV
+            watch_wait
+            if grep -q '@@START@@' "$OUT/pending/$1.log" 2>/dev/null; then
+              assert_run "pending_env.json $1 action=$2 env=$3 captured" python3 "$WORK/check_pending.py" "$OUT/pending/$1.log" "$2" "$3"
+            else
+              assert_fail "pending_env.json $1 action=$2 not captured"
+            fi
+            if wait_pending_gone 20; then assert_ok "pending_env.json $1 deleted after kernel consume"; else assert_fail "pending_env.json $1 not deleted after consume"; fi
+          }
+          status_assert() { # LABEL ENV WANT DUR [MIN_UPDATED_AT]
+            local label="$1" env="$2" want="$3" dur="${4:-25}" min="${5:-}" f i out ok=0
+            f="$OUT/status-$want-$label.json"
+            rm -f "$f"
+            for ((i=0; i<=dur; i++)); do
+              pull "aurora/status/$env.json" "$f"
+              if out=$(python3 "$WORK/check_status.py" "$f" "$env" 0 "$want" "$min" 2>&1); then ok=1; break; fi
+              sleep 1
+            done
+            echo "$out"
+            if [ "$ok" = "1" ]; then assert_ok "status $label env=$env want=$want"; else assert_fail "status $label env=$env want=$want :: $out"; fi
+          }
+          registry_assert() { # LABEL SPEC...
+            local label="$1"; shift
+            pull "AuroraEnvs/registry.json" "$OUT/registry-$label.json"
+            assert_run "registry $label $*" python3 "$WORK/check_registry.py" "$OUT/registry-$label.json" "$@"
+          }
+          is_valid_envid() { echo "$1" | grep -Eq '^env_[0-9A-HJKMNP-TV-Z]{26}$'; }
 
-          # ---------------------------------------------------------------------------
           mark "environment"
           {
             echo "workflow_sha=${GITHUB_SHA:-unknown}"
             echo "run_id=${GITHUB_RUN_ID:-unknown}"
-            echo "run_attempt=${GITHUB_RUN_ATTEMPT:-unknown}"
             echo "ref=${GITHUB_REF:-unknown}"
             echo "apk_tag=${APK_TAG:-unknown}"
-            echo "apk_arch=${APK_ARCH:-unknown}"
-            echo "env_a=$ENV_A env_b=$ENV_B"
+            echo "env_b=$ENV_B"
             echo "date=$(date -u +%FT%TZ)"
           } | tee "$OUT/run-info.txt"
-          which adb || true
-          adb version > "$OUT/adb-version.txt" 2>&1 || true
           adb start-server >/dev/null 2>&1 || true
           timeout 180 adb wait-for-device || true
           BOOTED=0
           for i in $(seq 1 150); do
-            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && { BOOTED=1; break; }
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then BOOTED=1; break; fi
             sleep 2
           done
-          echo "boot_completed=$BOOTED after poll" | tee -a "$OUT/timeline.txt"
-          [ "$BOOTED" = "1" ] || { echo "FATAL: emulator never booted"; exit 2; }
-
-          # wake + unlock + disable animations (runner also sets these)
+          echo "boot_completed=$BOOTED" | tee -a "$TIMELINE"
+          if [ "$BOOTED" != "1" ]; then echo "FATAL: emulator never booted"; exit 2; fi
           adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
           adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
-          adb shell input keyevent 82 >/dev/null 2>&1 || true
           adb shell settings put global stay_on_while_plugged_in 3 >/dev/null 2>&1 || true
           for k in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$k" 0 >/dev/null 2>&1 || true
           done
-          adb shell settings put global heads_up_notifications_enabled 0 >/dev/null 2>&1 || true
-          # 这个慢镜像里 Pixel Launcher 持续 ANR,约每 5s 弹一次 "Pixel Launcher isn't responding",
-          # 弹窗出现 0.26s 后落下的 Console 点击会被直接吞掉(2026-12-26 冒烟实测)。
-          # 用系统开关直接禁止弹出错误/ANR 对话框;ui.py 里的 tap Wait 仍作兜底。
           adb shell settings put global hide_error_dialogs 1 >/dev/null 2>&1 || true
-
-          mark "device info + root"
-          {
-            echo "--- getprop"; adb shell getprop | tr -d '\r'
-            echo "--- id before"; adb shell id
-            echo "--- adb root"; timeout 30 adb root 2>&1
-            sleep 3
-            timeout 60 adb wait-for-device || true
-            echo "--- id after"; adb shell id
-            echo "--- df"; adb shell df -h /data 2>/dev/null | tr -d '\r'
-            echo "--- uname"; adb shell uname -a | tr -d '\r'
-            echo "--- ro.kernel.qemu"; adb shell getprop ro.kernel.qemu | tr -d '\r'
-          } > "$OUT/device-info.txt" 2>&1
+          adb root >/dev/null 2>&1 || true
+          sleep 2
+          adb wait-for-device || true
+          adb push "$WORK/browser-pid.sh" /data/local/tmp/aurora-browser-pid.sh >/dev/null 2>&1
+          adb push "$WORK/pending-watch.sh" /data/local/tmp/aurora-pending-watch.sh >/dev/null 2>&1
           ROOT_OK=$(adb shell id 2>/dev/null | grep -c 'uid=0' || true)
-          echo "root_ok=$ROOT_OK" | tee -a "$OUT/device-info.txt"
+          REAL_BOOT=$(adb shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r\n')
+          if [ -n "$REAL_BOOT" ]; then assert_ok "device boot_id=$REAL_BOOT"; else assert_fail "could not read device boot_id"; fi
 
-          mark "install apks"
+          mark "install single APK"
           {
-            echo "--- chrome install"
-            adb install -r -g -d "$APK_DIR/aurora-chrome-x64.apk" 2>&1; echo "chrome_install_rc=$?"
-            echo "--- release console install (preserved asset; tag APK is Console 0.3.8)"
-            adb install -r -g -d "$APK_DIR/aurora-console-debug.apk" 2>&1; echo "console_release_install_rc=$?"
-            echo "--- release console version"
-            adb shell dumpsys package "$CONSOLE_PKG" 2>/dev/null | tr -d '\r' | grep -E 'versionCode|versionName' | head -4
-            CONSOLE_BUILT="$APK_DIR/aurora-console-built-0.4.0.apk"
-            if [ -s "$CONSOLE_BUILT" ]; then
-              echo "--- replace release Console with freshly built repo Console 0.4.0 (release asset is stale 0.3.8)"
-              adb uninstall "$CONSOLE_PKG" 2>&1; echo "console_uninstall_rc=$?"
-              adb install -r -g -d "$CONSOLE_BUILT" 2>&1; echo "console_built_install_rc=$?"
-              echo "console_installed_from=built_from_repo_head"
+            echo "--- single apk install"
+            adb install -r -g -d "$APK_DIR/aurora-chrome-x64.apk" 2>&1
+            echo "--- packages"
+            adb shell pm list packages 2>/dev/null | tr -d '\r' | grep -E 'polydact|aurora' || true
+            echo "--- package path"
+            adb shell pm path "$PKG" 2>/dev/null | tr -d '\r' || true
+            echo "--- external legacy console package must be absent"
+            if adb shell pm path com.aurora.console 2>/dev/null | tr -d '\r' | grep -q '^package:'; then
+              echo "legacy_console_installed=yes"
             else
-              echo "console_installed_from=release_asset (built apk missing)"
+              echo "legacy_console_installed=no"
             fi
           } | tee "$OUT/install.txt"
-          CHROME_INSTALLED=0; CONSOLE_INSTALLED=0
-          adb shell pm path "$CHROME_PKG" 2>/dev/null | grep -q '^package:' && CHROME_INSTALLED=1
-          adb shell pm path "$CONSOLE_PKG" 2>/dev/null | grep -q '^package:' && CONSOLE_INSTALLED=1
-          echo "chrome_installed=$CHROME_INSTALLED console_installed=$CONSOLE_INSTALLED" | tee -a "$TIMELINE"
+          if grep -q 'legacy_console_installed=no' "$OUT/install.txt"; then assert_ok "no legacy external console package installed"; else assert_fail "legacy com.aurora.console package present"; fi
+          if adb shell pm path "$PKG" 2>/dev/null | tr -d '\r' | grep -q '^package:'; then assert_ok "single APK $PKG installed"; else assert_fail "single APK $PKG not installed"; fi
+          if [ "$ROOT_OK" = "1" ]; then assert_ok "adb root available"; else assert_fail "adb root not available"; fi
+          APP_UID=$(adb shell "stat -c %u /data/data/$PKG" 2>/dev/null | tr -d '\r')
+          if echo "$APP_UID" | grep -Eq '^[0-9]+$'; then assert_ok "app uid=$APP_UID"; else assert_fail "could not read app uid"; fi
+
+          mark "external launch lockdown before any env launch"
+          EXTERNAL_FAKE_ENV=$(python3 -c 'import secrets; a="0123456789ABCDEFGHJKMNPQRSTVWXYZ"; print("env_"+ "".join(secrets.choice(a) for _ in range(26)))')
+          echo "$EXTERNAL_FAKE_ENV" > "$OUT/external-fake-env.txt"
+          if is_valid_envid "$EXTERNAL_FAKE_ENV"; then assert_ok "external fake envId is valid 26-char Crockford $EXTERNAL_FAKE_ENV"; else assert_fail "external fake envId invalid"; fi
           {
-            echo "--- chrome path"; adb shell pm path "$CHROME_PKG" | tr -d '\r'
-            echo "--- console path"; adb shell pm path "$CONSOLE_PKG" | tr -d '\r'
-            echo "--- chrome version"; adb shell dumpsys package "$CHROME_PKG" | tr -d '\r' | grep -E 'versionCode|versionName|firstInstallTime|lastUpdateTime|codePath|primaryCpuAbi' | head -20
-            echo "--- console version"; adb shell dumpsys package "$CONSOLE_PKG" | tr -d '\r' | grep -E 'versionCode|versionName|firstInstallTime|lastUpdateTime|codePath|primaryCpuAbi|debuggable' | head -20
-            echo "--- resolve chrome activity"; adb shell cmd package resolve-activity --brief -a android.intent.action.VIEW -d https://example.com -n "$CHROME_PKG/$CHROME_ACT" 2>&1 | tr -d '\r'
-            echo "--- resolve console activity"; adb shell cmd package resolve-activity --brief -n "$CONSOLE_PKG/$CONSOLE_ACT" 2>&1 | tr -d '\r'
-          } > "$OUT/packages.txt" 2>&1
-          cat "$OUT/packages.txt"
-
-          if [ "$CHROME_INSTALLED" != "1" ] || [ "$CONSOLE_INSTALLED" != "1" ]; then
-            echo "FATAL: apk install failed; skipping runtime probes"
-            lc install-fail
-            exit 3
-          fi
-
-          mark "prepare host probe server"
-          cp "$WORK/probe.html" "$WORK/www/probe.html"
-          python3 "$WORK/serve.py" "$OUT" "$WORK/www" "$PORT" >> "$OUT/http-server.log" 2>&1 &
-          HTTP_PID=$!
-          for i in $(seq 1 30); do
-            curl --noproxy '*' -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
-            sleep 0.5
+            echo "--- dumpsys package evidence (not used alone for exported assertion)"
+            adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' > "$OUT/package-dump.txt" || true
+            grep -E "AuroraConsoleActivity|$CHROME_ACT|$CHROME_ALIAS|versionName" "$OUT/package-dump.txt" | head -30 || true
+            echo "--- query-activities positive control: exported console visible to shell"
+            adb shell "cmd package query-activities --brief --components -n $PKG/$CONSOLE_ACT" 2>&1 | tr -d '\r' | tee "$OUT/query-console.txt" || true
+            echo "--- query-activities negative: non-exported browser hidden from shell"
+            adb shell "cmd package query-activities --brief --components -n $PKG/$CHROME_ACT" 2>&1 | tr -d '\r' | tee "$OUT/query-chrome.txt" || true
+            echo "--- external am start with commandLineArgs (must be denied)"
+            adb shell "am start -W -n $PKG/$CHROME_ACT --esa commandLineArgs '--user-agent=EvilAuroraTest/1.0,--user-data-dir=/sdcard/aurora-evil'" 2>&1 | tr -d '\r' | tee "$OUT/external-cmdline.txt" || true
+            echo "--- external am start with legacy extras (must be denied)"
+            adb shell "am start -W -n $PKG/$CHROME_ACT --es aurora.envId '$EXTERNAL_FAKE_ENV' --esa aurora.envSwitches '--fingerprint-platform=windows,--no-sandbox'" 2>&1 | tr -d '\r' | tee "$OUT/external-extras.txt" || true
+            echo "--- external am start with STOP_ENV action (must be denied)"
+            adb shell "am start -W -n $PKG/$CHROME_ACT -a org.aurora.action.STOP_ENV --es envId '$EXTERNAL_FAKE_ENV'" 2>&1 | tr -d '\r' | tee "$OUT/external-stopenv.txt" || true
+            echo "--- external alias with commandLineArgs (must be denied)"
+            adb shell "am start -W -n $PKG/$CHROME_ALIAS --esa commandLineArgs '--user-agent=EvilAuroraTest/1.0,--user-data-dir=/sdcard/aurora-evil'" 2>&1 | tr -d '\r' | tee "$OUT/external-alias-cmdline.txt" || true
+            echo "--- external alias with STOP_ENV action (must be denied)"
+            adb shell "am start -W -n $PKG/$CHROME_ALIAS -a org.aurora.action.STOP_ENV --es envId '$EXTERNAL_FAKE_ENV'" 2>&1 | tr -d '\r' | tee "$OUT/external-alias-stopenv.txt" || true
+          } > "$OUT/lockdown-pre.txt" 2>&1 || true
+          for f in external-cmdline external-extras external-stopenv external-alias-cmdline external-alias-stopenv; do
+            if grep -Eiq 'Permission Denial|not exported|SecurityException|Error:' "$OUT/$f.txt"; then assert_ok "external $f rejected by system"; else assert_fail "external $f not rejected"; fi
           done
-          adb reverse "tcp:$PORT" "tcp:$PORT" > "$OUT/adb-reverse.txt" 2>&1 || true
-          adb reverse --list >> "$OUT/adb-reverse.txt" 2>&1 || true
-          cat "$OUT/adb-reverse.txt"
-          PROBE_BASE="http://127.0.0.1:$PORT/probe.html"
+          if grep -q 'AuroraConsoleActivity' "$OUT/query-console.txt" 2>/dev/null; then assert_ok "query-activities positive control returned exported console"; else assert_fail "query-activities positive control failed"; fi
+          if grep -q 'ChromeTabbedActivity' "$OUT/query-chrome.txt" 2>/dev/null; then assert_fail "query-activities exposed non-exported ChromeTabbedActivity to shell"; else assert_ok "query-activities hides non-exported ChromeTabbedActivity from shell"; fi
+          sleep 2
+          if [ -z "$(browser_pid)" ]; then assert_ok "external launches did not start browser process"; else assert_fail "external launch started browser process pid=$(browser_pid)"; fi
+          if adb shell "su 0 test -e /sdcard/aurora-evil" >/dev/null 2>&1; then assert_fail "external commandLineArgs created /sdcard/aurora-evil"; else assert_ok "no /sdcard/aurora-evil created on device"; fi
+          lc lockdown
+          if ! grep -q 'EvilAuroraTest' "$OUT/logcat-lockdown.txt" 2>/dev/null; then assert_ok "no external commandLineArgs probe accepted in logcat"; else assert_fail "external commandLineArgs probe appeared in logcat"; fi
+          if ! grep -q 'rejected commandLineArgs from untrusted caller' "$OUT/logcat-lockdown.txt" 2>/dev/null; then assert_ok "removed 0056 untrusted-caller log not relied upon/observed"; else echo "note: legacy 0056 log observed"; fi
 
-          AURORA_EOF_RUN_SH
+          mark "onboarding create env1 -> pending open"
+          open_console
+          if python3 "$WORK/ui.py" has "欢迎使用 Polydact" 60 >/dev/null 2>&1; then assert_ok "embedded console onboarding visible"; else assert_fail "embedded console onboarding not visible"; fi
+          dumpui onboarding
+          snap onboarding
+          watch_start onboarding 3000
+          python3 "$WORK/ui.py" tap "创建第一个环境" 20 >/dev/null 2>&1 || true
+          wait_log "onboarding created envId=" onboarding-create 30 || true
+          ENV1=$(grep -oE 'onboarding created envId=env_[0-9A-HJKMNP-TV-Z]{26}' "$OUT/logcat-onboarding-create.txt" 2>/dev/null | tail -n1 | cut -d= -f2)
+          if is_valid_envid "$ENV1"; then assert_ok "env1 created with valid 26-char envId=$ENV1"; else assert_fail "env1 created envId invalid/missing: '$ENV1'"; finish_reports; fi
+          echo "$ENV1" > "$OUT/env1-id.txt"
+          wait_log "AuroraChrome: env=$ENV1 switches=22" onboarding-open 90 || true
+          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-onboarding-open.txt" 2>/dev/null; then assert_ok "kernel cold-opened env1 from pending_env"; else assert_fail "kernel cold open env1 log missing"; fi
+          pending_assert onboarding open "$ENV1"
+          if grep -q 'env_request sent action=open' "$OUT/logcat-onboarding-open.txt" 2>/dev/null; then assert_ok "console logged env_request sent action=open"; else assert_fail "console open request log missing"; fi
+          status_assert onboarding "$ENV1" running 30
+          registry_assert onboarding "+$ENV1" "count=1"
+          # First-open migration: legacy AuroraEnvs/<env>/aurora-env.switches (with # headers) -> AuroraProfiles/<env>/aurora-env.switches (only -- lines).
+          SW_LEG="$FILES/AuroraEnvs/$ENV1/aurora-env.switches"
+          SW_NEW="$FILES/AuroraProfiles/$ENV1/aurora-env.switches"
+          if dev_file "AuroraEnvs/$ENV1/aurora-env.switches" && dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 switches exist in legacy AuroraEnvs and migrated AuroraProfiles"; else assert_fail "env1 switches missing legacy or AuroraProfiles"; fi
+          legacy_hash=$(adb shell "su 0 grep -c '^#' '$SW_LEG'" 2>/dev/null | tr -d '\r')
+          legacy_sw=$(adb shell "su 0 grep -c '^--' '$SW_LEG'" 2>/dev/null | tr -d '\r')
+          new_sw=$(adb shell "su 0 grep -c '^--' '$SW_NEW'" 2>/dev/null | tr -d '\r')
+          new_hash=$(adb shell "su 0 grep -c '^#' '$SW_NEW'" 2>/dev/null | tr -d '\r')
+          if [ "${legacy_hash:-0}" -gt 0 ] && [ "${new_hash:-1}" = "0" ]; then assert_ok "migration dropped legacy comment headers (legacy #=$legacy_hash new #=$new_hash)"; else assert_fail "migration header comparison legacy#=$legacy_hash new#=$new_hash"; fi
+          if [ "$legacy_sw" = "22" ] && [ "$new_sw" = "22" ]; then assert_ok "migration preserved all 22 -- switches"; else assert_fail "switch count legacy=$legacy_sw new=$new_sw expected 22"; fi
+          legacy_lines=$(adb shell "su 0 grep '^--' '$SW_LEG'" 2>/dev/null | tr -d '\r' | sort)
+          new_lines=$(adb shell "su 0 grep '^--' '$SW_NEW'" 2>/dev/null | tr -d '\r' | sort)
+          if [ "$legacy_lines" = "$new_lines" ]; then assert_ok "legacy and migrated switch lines semantically identical"; else assert_fail "legacy and migrated switch lines differ"; fi
+          PID1=$(browser_pid); echo "$PID1" > "$OUT/pid1.txt"
+          if [ -n "$PID1" ]; then assert_ok "browser process alive pid=$PID1"; else assert_fail "browser pid missing"; fi
+          snap env1-running
 
-      - name: Append M1 multi-profile smoke assertions (harness part 2)
-        run: |
-          set -euo pipefail
-          cat >> /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN_SH'
-          # ---- M1: embedded multi-profile console (onboarding / create / switch / delete) ----
-          mark "m1 embedded console multi-profile"
-          M1_CONSOLE_ACT="org.chromium.chrome.browser.aurora.AuroraConsoleActivity"
-          M1_ENV1=""
-          M1_ENV2=""
-          M1_UI_FAIL=0
+          mark "focus env1 via console UI"
+          open_console
+          if python3 "$WORK/ui.py" has "Aurora 环境" 20 >/dev/null 2>&1; then assert_ok "env list visible"; else assert_fail "env list not visible"; fi
+          dumpui envlist
+          BEFORE_UPD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-onboarding.json" 2>/dev/null || echo 0)
+          watch_start focus 3000
+          python3 "$WORK/ui.py" tap "打开环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" has "Aurora 环境" 5 >/dev/null 2>&1 || true
+          wait_log "env_request sent action=focus" focus 30 || true
+          if grep -q 'env_request sent action=focus' "$OUT/logcat-focus.txt" 2>/dev/null; then assert_ok "console logged focus request"; else assert_fail "console focus request log missing"; fi
+          pending_assert focus focus "$ENV1"
+          status_assert after-focus "$ENV1" running 15 "$BEFORE_UPD"
+          NEW_UPD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-after-focus.json" 2>/dev/null || echo 0)
+          if [ "$NEW_UPD" -gt "$BEFORE_UPD" ] 2>/dev/null; then assert_ok "focus refreshed status updatedAt ($BEFORE_UPD -> $NEW_UPD)"; else assert_fail "focus updatedAt did not refresh ($BEFORE_UPD -> $NEW_UPD)"; fi
+          PID2=$(browser_pid)
+          if [ -n "$PID2" ] && [ "$PID2" = "$PID1" ]; then assert_ok "focus keeps browser pid=$PID2"; else assert_fail "focus changed browser pid ($PID1 -> $PID2)"; fi
+          snap env1-focus
 
-          m1_ui() { # m1_ui LABEL CMD [ARGS...]
-            local label="$1"; shift
-            local k
-            for k in 1 2 3; do
-              dumpui "m1-$label"
-              # ANR 对话框(Pixel Launcher / System UI isn't responding)会盖住 Console,
-              # 沿用 ui.py 里的 "tap Wait" 处理后再重新 dump 证据。
-              if grep -qE "isn't responding|keeps stopping" "$OUT/ui/m1-$label.xml" 2>/dev/null; then
-                python3 "$WORK/ui.py" tap "Wait" 0 >/dev/null 2>&1 || true
-                sleep 1
-                continue
-              fi
-              break
-            done
-            python3 "$WORK/ui.py" "$@" > "$OUT/ui/m1-$label.out" 2>&1
-            local rc=$?
-            local last
-            last=$(tail -n 1 "$OUT/ui/m1-$label.out" 2>/dev/null || true)
-            echo "ui[$label] rc=$rc $last"
-            if [ "$rc" != "0" ]; then M1_UI_FAIL=$((M1_UI_FAIL + 1)); fi
-            return 0
-          }
-          m1_scroll_to() { # m1_scroll_to TARGET
-            # env 列表是 ScrollView:第二张卡片(env2)的操作按钮落在首屏折叠线下,
-            # uiautomator 只暴露屏幕内节点,先向上滑到目标可见再点。
-            local target="$1" k
-            for k in 1 2 3 4; do
-              if python3 "$WORK/ui.py" has "$target" 1 >/dev/null 2>&1; then
-                echo "scroll_to[$target] visible after $((k - 1)) swipe(s)"
-                return 0
-              fi
-              adb shell input swipe 540 1800 540 900 300 >/dev/null 2>&1 || true
-              sleep 1
-            done
-            if python3 "$WORK/ui.py" has "$target" 3 >/dev/null 2>&1; then
-              echo "scroll_to[$target] visible after 4 swipes"
-            else
-              echo "scroll_to[$target] still not visible after 4 swipes"
-            fi
-            return 0
-          }
-          m1_pull() { # m1_pull RELPATH DEST
-            local rel="$1" dest="$2"
-            adb exec-out su 0 cat "/data/data/$CHROME_PKG/files/$rel" > "$dest" 2>"$dest.err" || true
-            if [ ! -s "$dest" ]; then
-              adb exec-out run-as "$CHROME_PKG" cat "files/$rel" > "$dest" 2>>"$dest.err" || true
-            fi
-            echo "pull[$rel] bytes=$(wc -c < "$dest" 2>/dev/null || echo 0)"
-          }
-          m1_wait_env() { # m1_wait_env ENV_ID TIMEOUT PREFIX
-            local env="$1" lim="${2:-60}" prefix="$3" i tmp="$OUT/m1-wait-env.tmp"
-            for ((i=0; i<lim; i++)); do
-              # 不用 logcat | tr | grep -q:pipefail 下 grep -q 找到即退出会让上游收到
-              # SIGPIPE(管道返回 141),把命中的日志误判成超时。先落文件再 grep 文件。
-              adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' > "$tmp" || true
-              if grep -qE "AuroraChrome: env=${env} switches=22 " "$tmp"; then
-                echo "m1 env=$env ready after ${i}s"
-                lc "$prefix"
-                return 0
-              fi
-              sleep 1
-            done
-            echo "m1 env=$env TIMEOUT after ${lim}s"
-            lc "$prefix"
-            return 1
-          }
-          m1_probe() { # m1_probe TAG URL
-            local tag="$1" url="$2"
-            rm -f "$OUT/reports/$tag.json" "$OUT/reports/$tag.headers.json"
-            timeout 45 adb shell "am start -W -a android.intent.action.VIEW -d '$url' -n $CHROME_PKG/$CHROME_ACT" \
-              > "$OUT/m1-probe-$tag.stdout" 2>&1 || true
-            wait_report "$tag" 90 || true
-          }
-
-          adb shell pm clear "$CONSOLE_PKG" >/dev/null 2>&1 || true
-          adb shell pm clear "$CHROME_PKG" >/dev/null 2>&1 || true
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          adb logcat -c >/dev/null 2>&1 || true
-          adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
-            -c android.intent.category.LAUNCHER "$CHROME_PKG" > "$OUT/m1-launcher-resolve.txt" 2>&1 || true
-          tr -d '\r' < "$OUT/m1-launcher-resolve.txt" | tail -n 3
-          if tail -n 1 "$OUT/m1-launcher-resolve.txt" | tr -d '\r' | grep -qx "$CHROME_PKG/$M1_CONSOLE_ACT"; then
-            assert_ok "M1 unique LAUNCHER resolves to embedded console activity"
-          else
-            assert_fail "M1 LAUNCHER resolution unexpected: $(tail -n 1 "$OUT/m1-launcher-resolve.txt" | tr -d '\r')"
-          fi
-
-          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-launch-console.txt" 2>&1 || true
-          m1_ui onboarding-title has "欢迎使用 Polydact" 20
-          m1_ui onboarding-name has "我的环境 1" 10
-          m1_ui onboarding-create has "创建第一个环境" 10
-          m1_ui onboarding-phone has "手机 · Pixel 8 Pro" 10
-          m1_ui onboarding-tablet has "平板 · Galaxy Tab A9" 10
-          m1_ui onboarding-desktop has "桌面仿真 · Windows 11" 10
-          m1_ui onboarding-default-checked checked "手机 · Pixel 8 Pro" true 10
-          m1_ui onboarding-desktop-unchecked checked "桌面仿真 · Windows 11" false 10
-          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-00-fresh.json"
-          snap m1-01-onboarding
-          if [ "$M1_UI_FAIL" = "0" ]; then
-            assert_ok "M1 first-launch onboarding UI visible with default phone persona checked"
-          else
-            assert_fail "M1 onboarding UI had $M1_UI_FAIL missing/incorrect UI probes (see $OUT/ui/m1-*.out)"
-          fi
-
-          M1_UI_FAIL=0
-          M1_ENV1=""
-          # 点 "创建第一个环境" 后核对 registry;若点击被瞬时弹窗吞掉(registry 仍空),再点一次。
-          for attempt in 1 2 3; do
-            m1_ui onboarding-tap-create tap "创建第一个环境" 10
-            sleep 3
-            for i in $(seq 1 12); do
-              m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-01.json" >/dev/null
-              M1_ENV1=$(python3 - "$OUT/m1-registry-01.json" <<'PY'
-          import json, sys
-          try:
-              d = json.load(open(sys.argv[1], encoding="utf-8"))
-              print((d.get("environments") or [{}])[0].get("envId", ""))
-          except Exception:
-              print("")
-          PY
+          mark "create env2 + synthetic status/selfTest/liveness checks"
+          python3 "$WORK/ui.py" tap "＋ 新建环境" 20 >/dev/null 2>&1 || true
+          if python3 "$WORK/ui.py" has "新建环境" 10 >/dev/null 2>&1; then assert_ok "new environment dialog opened"; else assert_fail "new environment dialog missing"; fi
+          dumpui newenv-dialog
+          python3 "$WORK/ui.py" tap "创建" 15 >/dev/null 2>&1 || true
+          sleep 1
+          registry_assert env2 "+$ENV1" "count=2"
+          pull "AuroraEnvs/registry.json" "$OUT/registry-env2.json"
+          ENV2=$(python3 - "$OUT/registry-env2.json" "$ENV1" <<'PY_AURORA'
+          import json,sys
+          d=json.load(open(sys.argv[1]))
+          ids=[e.get("envId") for e in d.get("environments",[]) if e.get("envId") != sys.argv[2]]
+          assert len(ids) == 1, ids
+          print(ids[0])
+          PY_AURORA
           )
-              [ -n "$M1_ENV1" ] && break
-              sleep 1
-            done
-            [ -n "$M1_ENV1" ] && break
-            echo "onboarding create tap attempt=$attempt did not register env, retrying"
-          done
-          echo "M1_ENV1=$M1_ENV1"
-          if [ -n "$M1_ENV1" ] && m1_wait_env "$M1_ENV1" 60 m1-01-create-env1; then
-            assert_ok "M1 onboarding created env1 and launched Chrome with 22 switches env=$M1_ENV1"
-          else
-            lc m1-01-create-env1
-            assert_fail "M1 env1 launch missing log 'env=${M1_ENV1} switches=22'"
-          fi
-          m1_pull "AuroraEnvs/$M1_ENV1/aurora-env.switches" "$OUT/m1-switches-env1.txt"
-          m1_pull "profiles/$M1_ENV1.json" "$OUT/m1-profile-env1.json"
-          adb shell "su 0 ls -1 /data/data/$CHROME_PKG/files/AuroraEnvs/$M1_ENV1" 2>&1 | tr -d '\r' > "$OUT/m1-env1-dir.txt" || true
-          m1_probe m1-phone "$PROBE_BASE?tag=m1-phone"
-          snap m1-02-env1-probe
-
-          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-reopen-console-1.txt" 2>&1 || true
-          m1_ui envlist-title has "Aurora 环境" 15
-          m1_ui envlist-env1-name has "我的环境 1" 10
-          m1_ui envlist-env1-persona has "手机 · Pixel 8 Pro" 10
-          m1_ui envlist-default has "默认人格：手机 · Pixel 8 Pro（新建时可更改）" 10
-          m1_ui envlist-new tap "＋ 新建环境" 10
-          m1_ui dialog-title has "新建环境" 10
-          m1_ui dialog-default-name has "我的环境 2" 10
-          m1_ui dialog-default-checked checked "手机 · Pixel 8 Pro" true 10
-          m1_ui dialog-desktop tap "桌面仿真 · Windows 11" 10
-          m1_ui dialog-desktop-checked checked "桌面仿真 · Windows 11" true 10
-          m1_ui dialog-phone-unchecked checked "手机 · Pixel 8 Pro" false 10
-          snap m1-03-new-dialog
-          M1_ENV2=""
-          for attempt in 1 2 3; do
-            m1_ui dialog-create tap "创建" 10
-            sleep 3
-            m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-02.json"
-            M1_ENV2=$(python3 - "$OUT/m1-registry-02.json" <<'PY'
-          import json, sys
-          try:
-              d = json.load(open(sys.argv[1], encoding="utf-8"))
-              envs = d.get("environments") or []
-              print(envs[1].get("envId", "") if len(envs) > 1 else "")
-          except Exception:
-              print("")
-          PY
-          )
-            [ -n "$M1_ENV2" ] && break
-            echo "new-env dialog create tap attempt=$attempt did not register env2, retrying"
-          done
-          echo "M1_ENV2=$M1_ENV2"
-          m1_pull "AuroraEnvs/$M1_ENV2/aurora-env.switches" "$OUT/m1-switches-env2.txt"
-          m1_pull "profiles/$M1_ENV2.json" "$OUT/m1-profile-env2.json"
-          if [ -n "$M1_ENV2" ] && [ -s "$OUT/m1-switches-env2.txt" ] && [ -s "$OUT/m1-profile-env2.json" ]; then
-            assert_ok "M1 new-env dialog created env2 with profile and switches env=$M1_ENV2"
-          else
-            assert_fail "M1 env2 files missing env2=[$M1_ENV2]"
-          fi
-
-          m1_ui envlist-after-new has "我的环境 2" 10
-          m1_ui envlist-after-new-desktop has "桌面仿真 · Windows 11" 10
-          m1_ui envlist-after-default has "默认人格：桌面仿真 · Windows 11（新建时可更改）" 10
-          # env2 卡片在折叠线下:先滑到 "启动环境 我的环境 2" 可见再点
-          m1_scroll_to "启动环境 我的环境 2"
-          OLD_PID=$(getpid "$CHROME_PKG")
-          echo "old_pid=[$OLD_PID]"
-          adb logcat -c >/dev/null 2>&1 || true
-          m1_ui launch-env2 tap "启动环境 我的环境 2" 10
-          m1_wait_env "$M1_ENV2" 60 m1-02-switch-env2 || true
-          NEW_PID=$(getpid "$CHROME_PKG")
-          echo "new_pid=[$NEW_PID]"
-          if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] \
-             && grep -qE "env changed in same process \(${M1_ENV1} -> ${M1_ENV2}\), finishing and killing process" "$OUT/logcat-m1-02-switch-env2.txt" 2>/dev/null \
-             && grep -qE "AuroraChrome: env=${M1_ENV2} switches=22 " "$OUT/logcat-m1-02-switch-env2.txt" 2>/dev/null; then
-            assert_ok "M1 hot switch env1->env2 killed old process and cold-started env2 pid=$NEW_PID"
-          else
-            assert_fail "M1 hot switch env1->env2 failed old=[$OLD_PID] new=[$NEW_PID]"
-          fi
-          adb shell "su 0 ls -1 /data/data/$CHROME_PKG/files/AuroraEnvs/$M1_ENV2" 2>&1 | tr -d '\r' > "$OUT/m1-env2-dir.txt" || true
-          m1_probe m1-desktop "$PROBE_BASE?tag=m1-desktop"
-          snap m1-04-env2-desktop
-
-          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-reopen-console-2.txt" 2>&1 || true
-          OLD_PID=$(getpid "$CHROME_PKG")
-          echo "old_pid_before_env1=[$OLD_PID]"
-          adb logcat -c >/dev/null 2>&1 || true
-          m1_ui switch-env1 tap "启动环境 我的环境 1" 15
-          m1_wait_env "$M1_ENV1" 60 m1-03-switch-env1 || true
-          NEW_PID=$(getpid "$CHROME_PKG")
-          echo "new_pid_env1=[$NEW_PID]"
-          if [ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] \
-             && grep -qE "env changed in same process \(${M1_ENV2} -> ${M1_ENV1}\), finishing and killing process" "$OUT/logcat-m1-03-switch-env1.txt" 2>/dev/null \
-             && grep -qE "AuroraChrome: env=${M1_ENV1} switches=22 " "$OUT/logcat-m1-03-switch-env1.txt" 2>/dev/null; then
-            assert_ok "M1 hot switch env2->env1 killed old process and cold-started env1 pid=$NEW_PID"
-          else
-            assert_fail "M1 hot switch env2->env1 failed old=[$OLD_PID] new=[$NEW_PID]"
-          fi
-          m1_probe m1-phone-back "$PROBE_BASE?tag=m1-phone-back"
-          snap m1-05-env1-back
-
-          # 删除非活跃 env2
-          timeout 30 adb shell "am start -W -n $CHROME_PKG/$M1_CONSOLE_ACT" > "$OUT/m1-reopen-console-3.txt" 2>&1 || true
-          m1_scroll_to "删除环境 我的环境 2"
-          m1_ui delete-env2 tap "删除环境 我的环境 2" 15
-          m1_ui delete-dialog-title has "删除环境" 10
-          m1_ui delete-dialog-msg has "确定删除「我的环境 2」吗？" 10
-          m1_ui delete-confirm tap "确认删除" 10
-          sleep 2
-          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-03-after-delete-env2.json"
-          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/AuroraEnvs" 2>&1 | tr -d '\r' > "$OUT/m1-envroot-after-delete-env2.txt" || true
-          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/profiles" 2>&1 | tr -d '\r' > "$OUT/m1-profiles-after-delete-env2.txt" || true
-          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/AuroraEnvs/$M1_ENV2" > "$OUT/m1-env2-dir-after-delete.txt" 2>&1 || true
-          m1_ui envlist-after-delete-env2 has "我的环境 1" 10
-          if python3 "$WORK/ui.py" tap "启动环境 我的环境 2" 0 > "$OUT/ui/m1-envlist-no-env2-absent.out" 2>&1; then
-            assert_fail "M1 env2 still present after delete"
-          else
-            assert_ok "M1 env2 card removed from list after confirmed delete"
-          fi
-
-          # 删除当前活跃 env1:停止进程 + settle + 清理文件,回到首启引导
-          m1_ui delete-env1 tap "删除环境 我的环境 1" 15
-          m1_ui delete-dialog-title2 has "删除环境" 10
-          m1_ui delete-confirm2 tap "确认删除" 10
-          sleep 5
-          m1_pull "AuroraEnvs/registry.json" "$OUT/m1-registry-04-after-delete-all.json"
-          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/AuroraEnvs" 2>&1 | tr -d '\r' > "$OUT/m1-envroot-final.txt" || true
-          adb shell "su 0 ls -la /data/data/$CHROME_PKG/files/profiles" 2>&1 | tr -d '\r' > "$OUT/m1-profiles-final.txt" || true
-          m1_ui final-onboarding-title has "欢迎使用 Polydact" 15
-          m1_ui final-onboarding-create has "创建第一个环境" 10
-          snap m1-06-after-delete-all
-          if [ "$M1_UI_FAIL" = "0" ]; then
-            assert_ok "M1 UI flow (env list/new dialog/delete dialogs/back to onboarding) passed"
-          else
-            assert_fail "M1 UI flow had $M1_UI_FAIL missing/incorrect UI probes (see $OUT/ui/m1-*.out)"
-          fi
-          lc m1-final
-
-          while IFS=$'\t' read -r st name detail; do
-            if [ "$st" = "PASS" ]; then assert_ok "$name :: $detail"; else assert_fail "$name :: $detail"; fi
-          done < <(python3 - "$OUT" "$M1_ENV1" "$M1_ENV2" <<'PY_M1_ASSERT'
-          import json, os, re, sys
-          out, env1, env2 = sys.argv[1:4]
-          def emit(ok, name, detail=""):
-              d = str(detail).replace("\t", " ").replace("\n", " ")[:260]
-              print(("PASS" if ok else "FAIL") + "\tM1 " + name + "\t" + d)
-          def load(path):
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      return json.load(f)
-              except Exception as e:
-                  return None
-          def readtext(path):
-              try:
-                  with open(path, encoding="utf-8", errors="replace") as f:
-                      return f.read()
-              except Exception:
-                  return ""
-          def hget(h, name):
-              for k, v in (h or {}).items():
-                  if k.lower() == name:
-                      return v
-              return None
-          id_re = re.compile(r"\Aenv_[0-9A-HJKMNP-TV-Z]{26}\Z")
-          emit(bool(id_re.match(env1 or "")) and bool(id_re.match(env2 or "")) and env1 != env2,
-               "envIds valid and distinct", (env1, env2))
-
-          fresh = load(os.path.join(out, "m1-registry-00-fresh.json"))
-          emit(isinstance(fresh, dict) and fresh.get("version") == 1 and fresh.get("environments") == []
-               and fresh.get("onboarded") is False and fresh.get("default_persona") == "android_phone"
-               and fresh.get("last_active_env") == "",
-               "fresh registry initial state", fresh if not isinstance(fresh, dict) else {k: fresh.get(k) for k in ("version","environments","onboarded","default_persona","last_active_env")})
-
-          reg1 = load(os.path.join(out, "m1-registry-01.json")) or {}
-          e1 = (reg1.get("environments") or [])
-          m1 = e1[0] if len(e1) == 1 else {}
-          emit(reg1.get("version") == 1 and reg1.get("onboarded") is True
-               and reg1.get("default_persona") == "android_phone" and reg1.get("last_active_env") == env1
-               and len(e1) == 1,
-               "registry after onboarding create", {k: reg1.get(k) for k in ("version","onboarded","default_persona","last_active_env")} )
-          emit(m1.get("envId") == env1 and m1.get("name") == "我的环境 1" and m1.get("template") == "phone"
-               and m1.get("persona") == "android_phone" and m1.get("color") == "#1A73E8" and m1.get("order") == 0
-               and m1.get("revision") == 1 and isinstance(m1.get("createdAt"), int) and m1.get("createdAt") > 0
-               and m1.get("updatedAt") == m1.get("createdAt"),
-               "registry env1 meta", m1)
-
-          reg2 = load(os.path.join(out, "m1-registry-02.json")) or {}
-          e2 = reg2.get("environments") or []
-          m2 = e2[1] if len(e2) == 2 else {}
-          emit(reg2.get("onboarded") is True and reg2.get("default_persona") == "desktop_emulated"
-               and reg2.get("last_active_env") == env1 and len(e2) == 2 and e2[0] == m1,
-               "registry after env2 create", {k: reg2.get(k) for k in ("onboarded","default_persona","last_active_env")})
-          emit(m2.get("envId") == env2 and m2.get("name") == "我的环境 2" and m2.get("template") == "desktop"
-               and m2.get("persona") == "desktop_emulated" and m2.get("color") == "#E8710A" and m2.get("order") == 1
-               and m2.get("revision") == 1 and isinstance(m2.get("createdAt"), int)
-               and m2.get("createdAt", 0) >= (m1.get("createdAt") or 0) and m2.get("updatedAt") == m2.get("createdAt"),
-               "registry env2 meta", m2)
-
-          sw1 = readtext(os.path.join(out, "m1-switches-env1.txt"))
-          sw2 = readtext(os.path.join(out, "m1-switches-env2.txt"))
-          l1 = [x.strip() for x in sw1.splitlines() if x.strip() and not x.strip().startswith("#")]
-          l2 = [x.strip() for x in sw2.splitlines() if x.strip() and not x.strip().startswith("#")]
-          expect1 = [
-              "--fingerprint-platform=android", "--fingerprint-platform-version=15.0.0",
-              "--fingerprint-form-factors=mobile", "--fingerprint-brand=chrome",
-              "--fingerprint-brand-version=162.0.8228.27", "--fingerprint-device-model=Pixel 8 Pro",
-              "--fingerprint-screen-width=448", "--fingerprint-screen-height=997",
-              "--fingerprint-device-scale-factor=3", "--fingerprint-hardware-concurrency=9",
-              "--fingerprint-device-memory=8", "--timezone=Asia/Singapore",
-              "--fingerprint-language=en-SG,en-US,zh-CN",
-              "--fingerprint-webrtc-policy=disable_non_proxied_udp", "--fingerprint-disable-quic",
-              "--fingerprint-media-video-count=2", "--fingerprint-media-audio-count=2",
-              "--fingerprint-media-audio-output-count=2", "--fingerprint-sensors",
-              "--fingerprinting-canvas-image-data-noise", "--fingerprinting-canvas-measuretext-noise"]
-          expect2 = [
-              "--fingerprint-platform=windows", "--fingerprint-platform-version=19.0.0",
-              "--fingerprint-form-factors=desktop", "--fingerprint-brand=chrome",
-              "--fingerprint-brand-version=162.0.8228.27", "--fingerprint-device-model=Desktop PC",
-              "--fingerprint-screen-width=1920", "--fingerprint-screen-height=1080",
-              "--fingerprint-device-scale-factor=1", "--fingerprint-hardware-concurrency=16",
-              "--fingerprint-device-memory=8", "--timezone=America/Los_Angeles",
-              "--fingerprint-language=en-US,en", "--fingerprint-webrtc-policy=disable_non_proxied_udp",
-              "--fingerprint-disable-quic", "--fingerprint-media-video-count=0",
-              "--fingerprint-media-audio-count=0", "--fingerprint-media-audio-output-count=0",
-              "--fingerprint-sensors", "--fingerprinting-canvas-image-data-noise",
-              "--fingerprinting-canvas-measuretext-noise"]
-          seed1 = l1[0][len("--fingerprint="):] if l1 and l1[0].startswith("--fingerprint=") else ""
-          seed2 = l2[0][len("--fingerprint="):] if l2 and l2[0].startswith("--fingerprint=") else ""
-          emit(len(l1) == 22 and len(l2) == 22 and bool(re.fullmatch(r"[0-9a-f]{64}", seed1))
-               and bool(re.fullmatch(r"[0-9a-f]{64}", seed2)) and seed1 != seed2,
-               "env switches counts 22/22 with distinct 64-hex seeds", (len(l1), len(l2), seed1[:8], seed2[:8]))
-          emit(l1[1:] == expect1 and l2[1:] == expect2, "env1 phone / env2 desktop switch lists exact",
-               {"env1_missing": [x for x in expect1 if x not in l1], "env1_extra": [x for x in l1[1:] if x not in expect1],
-                "env2_missing": [x for x in expect2 if x not in l2], "env2_extra": [x for x in l2[1:] if x not in expect2]})
-          # only the fingerprint seed may contain a single '@'? none expected; and no userinfo/proxy
-          emit("@" not in sw1 and "@" not in sw2 and "--fingerprint-proxy" not in sw1
-               and "--fingerprint-proxy" not in sw2 and not any(x.startswith("--instruction") for x in l1 + l2),
-               "env switches contain no userinfo, no proxy, no command-line args",
-               (sw1.count("@"), sw2.count("@")))
-
-          dir1 = readtext(os.path.join(out, "m1-env1-dir.txt")).split()
-          dir2 = readtext(os.path.join(out, "m1-env2-dir.txt")).split()
-          emit("aurora-env.switches" in dir1 and "profile" in dir1
-               and "aurora-env.switches" in dir2 and "profile" in dir2,
-               "kernel created profile dir alongside switches for env1/env2", (dir1, dir2))
-
-          p1 = load(os.path.join(out, "m1-profile-env1.json"))
-          p2 = load(os.path.join(out, "m1-profile-env2.json"))
-          def common_ok(p, env, name, pclass, os_name, os_ver, brand, model, cores, arch,
-                        sw, sh, dpr, orient, fonts, tz, langs, accept, loc, hc, media):
-              if not isinstance(p, dict):
-                  return False, "missing"
-              per = p.get("persona") or {}
-              dev = per.get("device") or {}
-              scr = per.get("screen") or {}
-              locn = per.get("locale") or {}
-              mediaj = p.get("media") or {}
-              noise = p.get("noise") or {}
-              net = p.get("network") or {}
-              checks = [
-                  (p.get("schema_version") == 1, "schema_version"),
-                  (p.get("env_id") == env, "env_id"),
-                  (p.get("name") == name, "name"),
-                  (p.get("env_slot") == 0, "env_slot"),
-                  (p.get("tags") == [], "tags"),
-                  (p.get("revision") == 1, "revision"),
-                  (p.get("seed_ref") == "vault://env/%s/seed" % env, "seed_ref"),
-                  (per.get("class") == pclass, "persona.class"),
-                  ((per.get("os") or {}).get("name") == os_name and (per.get("os") or {}).get("version") == os_ver, "os"),
-                  ((per.get("browser") or {}).get("channel") == "stable"
-                   and (per.get("browser") or {}).get("major") == 162
-                   and (per.get("browser") or {}).get("full_version") == "162.0.8228.27", "browser"),
-                  (dev.get("brand") == brand and dev.get("model") == model
-                   and dev.get("cpu_cores") == cores and dev.get("memory_gb") == 8.0
-                   and dev.get("arch") == arch, "device"),
-                  (scr.get("width") == sw and scr.get("height") == sh and scr.get("dpr") == dpr
-                   and scr.get("color_depth") == 24 and scr.get("orientation") == orient, "screen"),
-                  ((per.get("fonts") or {}).get("profile") == fonts
-                   and (per.get("fonts") or {}).get("allow_local_font_access") is False, "fonts"),
-                  (per.get("timezone") == tz and per.get("languages") == langs
-                   and per.get("accept_language") == accept, "locale_tz"),
-                  (locn.get("default") == loc and locn.get("calendar") == "gregory"
-                   and locn.get("numbering_system") == "latn" and locn.get("hour_cycle") == hc, "locale_obj"),
-                  ((noise.get("canvas2d") or {}) == {"enabled": True, "amplitude": 2}, "noise.canvas2d"),
-                  ((noise.get("webgl") or {}) == {"enabled": True, "amplitude": 1, "spoof_params": True}, "noise.webgl"),
-                  ((noise.get("webgpu") or {}) == {"enabled": True, "spoof_adapter": True}, "noise.webgpu"),
-                  ((noise.get("audio") or {}) == {"enabled": True, "amplitude_ppm": 1.5}, "noise.audio"),
-                  ((noise.get("sensors") or {}) == {"enabled": True, "jitter": 0.02}, "noise.sensors"),
-                  ((noise.get("text_metrics") or {}) == {"enabled": True, "width_scale_ppm": 150.0}, "noise.text_metrics"),
-                  (mediaj == media, "media"),
-                  (net.get("proxy") == {"type": "", "host": "", "port": 0} and net.get("quic") is False
-                   and net.get("webrtc_policy") == "disable_non_proxied_udp" and net.get("geo_align") is True, "network"),
-              ]
-              bad = [k for ok, k in checks if not ok]
-              return not bad, bad
-          ok1, bad1 = common_ok(p1, env1, "我的环境 1", "android_phone", "Android", "15", "Google", "Pixel 8 Pro", 9, "arm64",
-                                1344, 2992, 3.0, "portrait-primary", "android_15_aosp", "Asia/Singapore",
-                                ["en-SG","en-US","zh-CN"], "en-SG,en-US;q=0.9,zh-CN;q=0.8", "en-SG", "h23",
-                                {"camera": "virtual:file", "microphone": "virtual:silence", "device_count": 2})
-          emit(ok1, "env1 phone profile template exact", bad1)
-          ok2, bad2 = common_ok(p2, env2, "我的环境 2", "desktop_emulated", "Windows", "11", "Generic", "Desktop PC", 16, "x64",
-                                1920, 1080, 1.0, "landscape-primary", "windows_11_latin", "America/Los_Angeles",
-                                ["en-US","en"], "en-US,en;q=0.9", "en-US", "h12",
-                                {"camera": "none", "microphone": "none", "device_count": 0})
-          emit(ok2, "env2 desktop profile template exact", bad2)
-          if isinstance(p1, dict) and isinstance(p2, dict):
-              g1 = (p1.get("persona") or {}).get("gpu") or {}
-              g2 = (p2.get("persona") or {}).get("gpu") or {}
-              emit(g1.get("vendor") == "ARM" and g1.get("renderer") == "Mali-G715" and g1.get("tier") == "flagship",
-                   "env1 phone gpu fields", g1)
-              emit(g2.get("vendor") == "Google Inc. (NVIDIA)" and g2.get("tier") == "flagship"
-                   and "NVIDIA GeForce RTX 4060" in str(g2.get("renderer")), "env2 desktop gpu fields", g2)
-
-          reg4 = load(os.path.join(out, "m1-registry-04-after-delete-all.json")) or {}
-          emit(reg4.get("version") == 1 and reg4.get("onboarded") is True
-               and reg4.get("default_persona") == "desktop_emulated"
-               and reg4.get("last_active_env") == "" and reg4.get("environments") == [],
-               "registry after deleting both envs", {k: reg4.get(k) for k in ("version","onboarded","default_persona","last_active_env","environments")})
-          reg3 = load(os.path.join(out, "m1-registry-03-after-delete-env2.json")) or {}
-          e3 = reg3.get("environments") or []
-          emit(len(e3) == 1 and e3[0].get("envId") == env1 and reg3.get("last_active_env") == env1,
-               "registry after deleting env2 keeps env1 only", {k: reg3.get(k) for k in ("last_active_env","environments")})
-          root_final = readtext(os.path.join(out, "m1-envroot-final.txt"))
-          emit("registry.json" in root_final and env1 not in root_final and env2 not in root_final,
-               "AuroraEnvs final holds only registry.json", root_final[-240:])
-          prof_final = readtext(os.path.join(out, "m1-profiles-final.txt"))
-          emit(env1 not in prof_final and env2 not in prof_final and ".json" not in prof_final,
-               "profiles dir final has no env json", prof_final[-240:])
-
-          # ---- reports + headers ----
-          def hdrs(tag):
-              return load(os.path.join(out, "reports", tag + ".headers.json")) or {}
-          def ualow(d):
-              return (d or {}).get("uaDataLow") or {}
-          def uahigh(d):
-              return (d or {}).get("uaDataHigh") or {}
-          ph = load(os.path.join(out, "reports", "m1-phone.json"))
-          dh = load(os.path.join(out, "reports", "m1-desktop.json"))
-          bk = load(os.path.join(out, "reports", "m1-phone-back.json"))
-          for tag, d in (("m1-phone", ph), ("m1-desktop", dh), ("m1-phone-back", bk)):
-              emit(isinstance(d, dict) and d.get("tag") == tag, "report[%s] present" % tag,
-                   "missing" if not isinstance(d, dict) else d.get("tag"))
-          if isinstance(ph, dict):
-              emit(ph.get("tag") == "m1-phone" and ph.get("hardwareConcurrency") == 9 and ph.get("deviceMemory") == 8,
-                   "phone hw/memory", (ph.get("hardwareConcurrency"), ph.get("deviceMemory")))
-              scr = ph.get("screen") or {}; inn = ph.get("inner") or {}
-              emit(scr.get("width") == 448 and scr.get("height") == 997 and ph.get("devicePixelRatio") == 3,
-                   "phone screen 448x997 dpr3", (scr.get("width"), scr.get("height"), ph.get("devicePixelRatio")))
-              emit(inn.get("width") == 448 and inn.get("height") == 913, "phone viewport inner 448x913", inn)
-              emit(ph.get("orientation") == "portrait-primary", "phone orientation portrait-primary", ph.get("orientation"))
-              emit(ph.get("pointerCoarse") is True and ph.get("pointerFine") is False
-                   and ph.get("ontouchstartInWindow") is True and ph.get("maxTouchPoints") == 5,
-                   "phone touch/pointer", (ph.get("pointerCoarse"), ph.get("pointerFine"), ph.get("ontouchstartInWindow"), ph.get("maxTouchPoints")))
-              emit(ph.get("language") == "en-SG" and "en-SG" in (ph.get("languages") or [])
-                   and "zh-CN" in (ph.get("languages") or []) and ph.get("timezone") == "Asia/Singapore"
-                   and ph.get("locale") == "en-SG",
-                   "phone locale/timezone", (ph.get("language"), ph.get("languages"), ph.get("timezone"), ph.get("locale")))
-              emit(ph.get("platform") == "Linux armv81", "phone navigator.platform Linux armv81", ph.get("platform"))
-              md = ph.get("mediaDevices") or {}
-              cnt = md.get("counts") or {}
-              emit(md.get("supported") is True and ph.get("mediaDevicesError") is None
-                   and all(isinstance(cnt.get(k, 0), int) and 0 <= cnt.get(k, 0) <= 2
-                           for k in ("videoinput", "audioinput", "audiooutput"))
-                   and isinstance(md.get("count"), int) and md.get("count") <= 6,
-                   "phone media caps <=2 each total<=6", md)
-              lo = ualow(ph); hi = uahigh(ph)
-              emit(lo.get("mobile") is True and lo.get("platform") == "Android", "phone uaDataLow mobile/Android", lo)
-              emit(hi.get("platform") == "Android" and hi.get("platformVersion") == "15.0.0"
-                   and hi.get("model") == "Pixel 8 Pro" and not (hi.get("architecture") or "")
-                   and not (hi.get("bitness") or ""),
-                   "phone uaDataHigh Android 15.0.0 Pixel 8 Pro no arch/bitness", {k: hi.get(k) for k in ("platform","platformVersion","model","architecture","bitness","mobile")})
-              ua = ph.get("userAgent") or ""
-              emit("Android 10" in ua and "Mobile" in ua, "phone UA Android 10 Mobile", ua)
-              hh = hdrs("m1-phone")
-              scua = hget(hh, "sec-ch-ua") or ""
-              fvl = hget(hh, "sec-ch-ua-full-version-list") or ""
-              emit("Chromium" in scua and "Google Chrome" in scua and 'v="162"' in scua
-                   and hget(hh, "sec-ch-ua-mobile") == "?1",
-                   "phone sec-ch-ua brands/version/mobile", (scua, hget(hh, "sec-ch-ua-mobile")))
-              emit(hget(hh, "sec-ch-ua-platform") == '"Android"'
-                   and hget(hh, "sec-ch-ua-platform-version") == '"15.0.0"'
-                   and hget(hh, "sec-ch-ua-model") == '"Pixel 8 Pro"'
-                   and (hget(hh, "sec-ch-ua-arch") in (None, "", '""'))
-                   and (hget(hh, "sec-ch-ua-bitness") in (None, "", '""')),
-                   "phone sec-ch headers platform/version/model/no arch-bit", {k: hget(hh, k) for k in ("sec-ch-ua-platform","sec-ch-ua-platform-version","sec-ch-ua-model","sec-ch-ua-arch","sec-ch-ua-bitness")})
-              emit("162.0.8228.27" in fvl and "Chromium" in fvl and "Google Chrome" in fvl,
-                   "phone full-version-list 162.0.8228.27", fvl)
-              al = hget(hh, "accept-language") or ""
-              emit(al == "en-SG,en-US;q=0.9,zh-CN;q=0.8,en;q=0.7,zh;q=0.6", "phone Accept-Language", al)
-          if isinstance(dh, dict):
-              emit(dh.get("hardwareConcurrency") == 16 and dh.get("deviceMemory") == 8,
-                   "desktop hw16/mem8", (dh.get("hardwareConcurrency"), dh.get("deviceMemory")))
-              scr = dh.get("screen") or {}; inn = dh.get("inner") or {}
-              emit(scr.get("width") == 1920 and scr.get("height") == 1080 and dh.get("devicePixelRatio") == 1,
-                   "desktop screen 1920x1080 dpr1", (scr.get("width"), scr.get("height"), dh.get("devicePixelRatio")))
-              emit((inn.get("width"), inn.get("height"), inn.get("outerWidth"), inn.get("outerHeight")) == (1920, 1080, 1920, 1080),
-                   "desktop inner==outer 1920x1080", inn)
-              emit(dh.get("orientation") == "landscape-primary", "desktop orientation landscape-primary", dh.get("orientation"))
-              emit(dh.get("pointerFine") is True and dh.get("pointerCoarse") is False
-                   and dh.get("hoverHover") is True and dh.get("hoverNone") is False
-                   and dh.get("ontouchstartInWindow") is False and dh.get("maxTouchPoints") == 0,
-                   "desktop fine pointer/hover/no touch", (dh.get("pointerFine"), dh.get("pointerCoarse"), dh.get("hoverHover"), dh.get("hoverNone"), dh.get("ontouchstartInWindow"), dh.get("maxTouchPoints")))
-              emit(dh.get("language") == "en-US" and (dh.get("languages") or [])[:2] == ["en-US","en"]
-                   and dh.get("timezone") == "America/Los_Angeles" and dh.get("locale") == "en-US",
-                   "desktop locale/timezone", (dh.get("language"), dh.get("languages"), dh.get("timezone"), dh.get("locale")))
-              emit(dh.get("platform") == "Win32", "desktop navigator.platform Win32", dh.get("platform"))
-              md = dh.get("mediaDevices") or {}
-              cnt = md.get("counts") or {}
-              emit(md.get("supported") is True and dh.get("mediaDevicesError") is None
-                   and md.get("count") == 0 and not any(cnt.get(k, 0) for k in ("videoinput","audioinput","audiooutput")),
-                   "desktop media devices zero", md)
-              lo = ualow(dh); hi = uahigh(dh)
-              emit(lo.get("mobile") is False and lo.get("platform") == "Windows", "desktop uaDataLow mobile=false/Windows", lo)
-              emit(hi.get("platform") == "Windows" and hi.get("platformVersion") == "19.0.0"
-                   and hi.get("model") == "Desktop PC" and hi.get("architecture") == "x86"
-                   and hi.get("bitness") == "64" and hi.get("mobile") is False,
-                   "desktop uaDataHigh Windows 19.0.0 Desktop PC x86/64", {k: hi.get(k) for k in ("platform","platformVersion","model","architecture","bitness","mobile")})
-              ua = dh.get("userAgent") or ""
-              emit("Windows NT 10.0; Win64; x64" in ua and "Android" not in ua and "Mobile" not in ua,
-                   "desktop UA Windows NT 10.0 Win64 no Mobile", ua)
-              hh = hdrs("m1-desktop")
-              scua = hget(hh, "sec-ch-ua") or ""
-              fvl = hget(hh, "sec-ch-ua-full-version-list") or ""
-              emit("Chromium" in scua and "Google Chrome" in scua and 'v="162"' in scua
-                   and hget(hh, "sec-ch-ua-mobile") == "?0",
-                   "desktop sec-ch-ua brands/version/mobile", (scua, hget(hh, "sec-ch-ua-mobile")))
-              emit(hget(hh, "sec-ch-ua-platform") == '"Windows"'
-                   and hget(hh, "sec-ch-ua-platform-version") == '"19.0.0"'
-                   and hget(hh, "sec-ch-ua-model") == '"Desktop PC"'
-                   and hget(hh, "sec-ch-ua-arch") == '"x86"'
-                   and hget(hh, "sec-ch-ua-bitness") == '"64"',
-                   "desktop sec-ch headers platform/version/model/arch/bit", {k: hget(hh, k) for k in ("sec-ch-ua-platform","sec-ch-ua-platform-version","sec-ch-ua-model","sec-ch-ua-arch","sec-ch-ua-bitness")})
-              emit("162.0.8228.27" in fvl and "Chromium" in fvl and "Google Chrome" in fvl,
-                   "desktop full-version-list 162.0.8228.27", fvl)
-              al = hget(hh, "accept-language") or ""
-              emit(al == "en-US,en;q=0.9", "desktop Accept-Language", al)
-          if isinstance(bk, dict) and isinstance(ph, dict):
-              def core(d):
-                  scr = d.get("screen") or {}; lo = ualow(d); hi = uahigh(d)
-                  return (d.get("userAgent"), d.get("platform"), d.get("hardwareConcurrency"), d.get("deviceMemory"),
-                          d.get("language"), d.get("languages"), d.get("timezone"), d.get("locale"),
-                          d.get("devicePixelRatio"), scr.get("width"), scr.get("height"),
-                          lo.get("mobile"), lo.get("platform"), hi.get("platformVersion"), hi.get("model"))
-              emit(core(bk) == core(ph), "phone-back persona matches initial phone env",
-                   {"back": core(bk), "phone": core(ph)})
-              emit(bk.get("devicePixelRatio") == 3 and (bk.get("screen") or {}).get("width") == 448
-                   and bk.get("pointerCoarse") is True and bk.get("maxTouchPoints") == 5,
-                   "phone-back screen/touch restored after env2->env1 switch",
-                   (bk.get("devicePixelRatio"), bk.get("screen"), bk.get("pointerCoarse"), bk.get("maxTouchPoints")))
-          PY_M1_ASSERT
-          )
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          adb shell pm clear "$CONSOLE_PKG" >/dev/null 2>&1 || true
-          adb shell pm clear "$CHROME_PKG" >/dev/null 2>&1 || true
-          snap m1-99-cleared
-
-          AURORA_EOF_RUN_SH
-
-      - name: Append M2 kernel assertions (harness part 3)
-        run: |
-          set -euo pipefail
-          cat >> /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN_SH'
-          # ---- M2: kernel exported/extras lockdown (0063) ----
-          # 0063 后 ChromeTabbedActivity 与 com.google.android.apps.chrome.Main alias 均
-          # exported=false：外部(adb shell / 其他 App)不能带 aurora.envId / aurora.envSwitches
-          # / commandLineArgs 直启内核，也不能再发 STOP_ENV/ENV_SWITCH_KILLED 控制。旧 M1 段
-          # 仍按双包/extras 口径断言(待 M2 迁移)；这里只做独立于 Console UI 的 M2 内核断言。
-          mark "m2 kernel exported/extras lockdown"
-          M2_FAKE_ENV="env_0123456789ABCDEFGHJKMNPQR"
-          M2_FAKE_START="$OUT/m2-external-legacy-start.txt"
-          M2_EXTRA_DIR="$OUT/m2-external-legacy-dir.txt"
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          adb logcat -c >/dev/null 2>&1 || true
-          timeout 20 adb shell am start -W -a android.intent.action.VIEW -d 'about:blank' \
-            -n "$CHROME_PKG/$CHROME_ACT" \
-            --es aurora.envId "$M2_FAKE_ENV" \
-            --esa aurora.envSwitches '--fingerprint-platform=windows,aurora-env.switches' \
-            > "$M2_FAKE_START" 2>&1 || true
-          if grep -qiE 'Permission Denial|SecurityException|not exported|does not exist' "$M2_FAKE_START"; then
-            assert_ok "M2 external am start ChromeTabbedActivity with legacy extras rejected"
-          else
-            assert_fail "M2 external am start ChromeTabbedActivity was not rejected: $(head -c 200 "$M2_FAKE_START" | tr '\n' ' ')"
-          fi
-          adb shell "su 0 ls -d /data/data/$CHROME_PKG/files/AuroraProfiles/$M2_FAKE_ENV" > "$M2_EXTRA_DIR" 2>&1 || true
-          if grep -q "$M2_FAKE_ENV" "$M2_EXTRA_DIR"; then
-            assert_fail "M2 external legacy start created profile dir for $M2_FAKE_ENV"
-          else
-            assert_ok "M2 external legacy start created no profile dir under AuroraProfiles"
-          fi
-          adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' > "$OUT/m2-logcat-after-external.txt" || true
-          if grep -qE "AuroraChrome:.*${M2_FAKE_ENV}" "$OUT/m2-logcat-after-external.txt"; then
-            assert_fail "M2 external legacy start reached kernel apply path ($M2_FAKE_ENV)"
-          else
-            assert_ok "M2 external legacy extras never entered kernel apply path"
-          fi
-          adb shell dumpsys package "$CHROME_PKG" 2>/dev/null | tr -d '\r' > "$OUT/m2-dumpsys-package.txt" || true
-          if grep -q 'com.aurora.console' "$OUT/m2-dumpsys-package.txt"; then
-            assert_fail "M2 package still references com.aurora.console (AURORA_CONTROL?)"
-          else
-            assert_ok "M2 package declares no com.aurora.console permission/cross-package reference"
-          fi
-          if sed -n '/Activity Resolver Table:/,/Receiver Resolver Table:/p' "$OUT/m2-dumpsys-package.txt" \
-               | grep -qE 'ChromeTabbedActivity|com.google.android.apps.chrome.Main'; then
-            assert_fail "M2 exported resolver table still exposes ChromeTabbedActivity/Main alias"
-          else
-            assert_ok "M2 resolver table exposes neither ChromeTabbedActivity nor chrome.Main alias"
-          fi
-          lc m2-lockdown
-
-          AURORA_EOF_RUN_SH
-
-      - name: Append smoke harness tail (part 3) and check syntax
-        run: |
-          set -euo pipefail
-          cat >> /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN_SH'
-          mark "seed Console profile json via run-as"
-          adb shell am force-stop "$CONSOLE_PKG" >/dev/null 2>&1 || true
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          python3 - "$WORK" "$ENV_A" "$ENV_B" "$NAME_A" "$NAME_B" <<'PY'
-          import json, os, sys
-          work, env_a, env_b, name_a, name_b = sys.argv[1:6]
-          repo = os.environ.get("GITHUB_WORKSPACE", "/tmp/aurora-run")
-          specs = [
-              ("schema/profiles/android-pixel8.json", env_a, name_a, "a.json"),
-              ("schema/profiles/desktop-windows.json", env_b, name_b, "b.json"),
-          ]
-          for src, env_id, name, outname in specs:
-              with open(os.path.join(repo, src), encoding="utf-8") as f:
-                  d = json.load(f)
-              d["env_id"] = env_id
-              d["name"] = name
-              d["notes"] = "emulator smoke probe profile (synthetic envId)"
-              d["revision"] = 1
-              d["updated_at"] = "2026-12-24T00:00:00Z"
-              p = d["persona"]
-              # single language avoids commas inside an aurora.envSwitches element for adb --esa
-              p["languages"] = ["en-US"]
-              p["accept_language"] = "en-US"
-              p["locale"]["default"] = "en-US"
-              # direct loopback egress: no proxy, no DoH
-              d["network"] = {"proxy": {"type": "", "host": "", "port": 0}, "quic": False,
-                              "webrtc_policy": "default", "geo_align": True}
-              with open(os.path.join(work, "profiles", outname), "w", encoding="utf-8") as f:
-                  json.dump(d, f, ensure_ascii=False, indent=2)
-              print("built", outname, env_id, name, p["class"])
-          PY
-          adb shell "run-as $CONSOLE_PKG mkdir -p files/profiles" 2>&1 || true
-          adb shell "run-as $CONSOLE_PKG sh -c 'cat > files/profiles/$ENV_A.json'" < "$WORK/profiles/a.json" 2>&1 || true
-          adb shell "run-as $CONSOLE_PKG sh -c 'cat > files/profiles/$ENV_B.json'" < "$WORK/profiles/b.json" 2>&1 || true
-          adb shell "run-as $CONSOLE_PKG ls -l files/profiles" 2>&1 | tee "$OUT/seeded-profiles.txt"
-          adb shell run-as "$CONSOLE_PKG" head -c 220 "files/profiles/$ENV_B.json" 2>&1 | tee -a "$OUT/seeded-profiles.txt"
-
-          mark "launch Console + create-launch Windows profile (B)"
-          adb logcat -c >/dev/null 2>&1 || true
-          adb logcat -G 16M >/dev/null 2>&1 || true
-          adb shell "am start -W -n $CONSOLE_PKG/$CONSOLE_ACT" > "$OUT/console-start.txt" 2>&1 || true
-          cat "$OUT/console-start.txt"
-          sleep 4
-          python3 "$WORK/ui.py" has "$NAME_B" 90 2>&1 | tee -a "$OUT/timeline.txt" || true
-          dumpui 01-console-list
-          snap 01-console-list
-          python3 "$WORK/ui.py" tap "$NAME_B" 25 2>&1 | tee -a "$OUT/timeline.txt" || true
-          sleep 4
-          dumpui 02-console-detail-windows
-          snap 02-console-detail-windows
-          chrome_state 00-before-console-win
-          mark "tap launch Windows (Console self-test page)"
-          python3 "$WORK/ui.py" tap "启动环境" 25 2>&1 | tee -a "$OUT/timeline.txt" || true
-          sleep 2
-          for i in $(seq 1 50); do [ -n "$(getpid "$CHROME_PKG")" ] && break; sleep 1; done
-          sleep 14
-          dismiss_popups
-          sleep 1
-          snap 03-console-launched-windows
-          dumpui 03-console-launched-windows
-          chrome_state 01-console-win-launched
-          sleep 6
-          console_prefs 01-console-win-launched
-          lc 01-console-win-launched
-          switches_dump "$ENV_A" android
-          switches_dump "$ENV_B" windows
-          echo "--- filtered logcat (Console launch Windows)"; tail -80 "$OUT/logcat-01-console-win-launched-filtered.txt" || true
-          chrome_state 01b-console-win-after
-          grep -o "$ENV_B" "$OUT/console-launch-prefs-01-console-win-launched.xml" | head -3 || true
-
-          mark "Console switch: B -> A (bring Console to front, back to list, open A, tap launch)"
-          adb shell "am start -n $CONSOLE_PKG/$CONSOLE_ACT" >/dev/null 2>&1 || true
-          sleep 3
-          dumpui 04-console-before-switch-front
-          snap 04-console-before-switch-front
-          python3 "$WORK/ui.py" tap "返回" 8 2>&1 | tee -a "$OUT/timeline.txt" || true
-          sleep 2
-          dumpui 05-console-list-before-switch
-          snap 05-console-list-before-switch
-          python3 "$WORK/ui.py" tap "$NAME_A" 25 2>&1 | tee -a "$OUT/timeline.txt" || true
-          sleep 4
-          dumpui 06-console-detail-android
-          snap 06-console-detail-android
-          chrome_state 02-before-console-switch
-          adb logcat -c >/dev/null 2>&1 || true
-          printf '%s\n' "$(date -u +%FT%TZ) tapping launch A" >> "$TIMELINE"
-          python3 "$WORK/ui.py" tap "启动环境" 15 2>&1 | tee -a "$OUT/timeline.txt" || true
-          # sample pid transitions for ~12s after tap
-          : > "$OUT/switch-pid-timeline.txt"
-          for i in $(seq 0 79); do
-            echo "$(date -u +%FT%TZ.%3N) step=$i chrome_pid=[$(getpid "$CHROME_PKG")] console_pid=[$(getpid "$CONSOLE_PKG")] top=[$(adb shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E 'mResumedActivity|topResumedActivity' | sed 's/^ *//')]" >> "$OUT/switch-pid-timeline.txt"
-            sleep 0.2
-          done
-          dismiss_popups
-          sleep 1
-          snap 07-console-switched-to-android
-          dumpui 07-console-switched-to-android
-          sleep 6
-          chrome_state 03-after-console-switch
-          console_prefs 03-after-console-switch
-          lc 03-after-console-switch
-          switches_dump "$ENV_A" android-after
-          echo "--- switch pid timeline (dedup) ---"
-          awk '!seen[$4 $5 $6 $7]++' "$OUT/switch-pid-timeline.txt" | head -40 || true
-          echo "--- filtered logcat (Console switch) ---"
-          grep -Ei 'AuroraChrome|AuroraEnv|env changed|envId|ENV_SWITCH|STOP_ENV|ShellLauncher|Aurora' "$OUT/logcat-03-after-console-switch-filtered.txt" | tail -120 || true
-          echo "--- launch prefs after switch ---"
-          sed 's/></>\n</g' "$OUT/console-launch-prefs-03-after-console-switch.xml" 2>/dev/null | head -60 || true
-          echo "--- UI dump mentions env ids after switch ---"
-          grep -oE "$ENV_A|$ENV_B" "$OUT/ui/07-console-switched-to-android.xml" 2>/dev/null | sort | uniq -c || true
-          echo "--- reports/http access after Console launches ---"
-          tail -20 "$OUT/http-access.log" 2>/dev/null || true
-
-          mark "direct probes (Console force-stopped so kernel handshake is not auto-completed)"
-          adb shell am force-stop "$CONSOLE_PKG" >/dev/null 2>&1 || true
-          sleep 1
-          echo "after force-stop Console pid=[$(getpid "$CONSOLE_PKG")]"
-
-          launch_env() { # launch_env ENV SWITCH_FILE URL OUTFILE
-            local env="$1" sf="$2" url="$3" lf="$4" sw rc bad
-            if ! grep -q '^--' "$sf" 2>/dev/null; then
-              { echo "time=$(date -u +%FT%TZ)"; echo "env=$env"; echo "SKIPPED: switch file $sf has no '--' lines (Console did not write switches)"; echo "url=$url"; } > "$lf"
-              echo "--- launch SKIPPED env=$env: no valid switches in $sf"
-              return 1
-            fi
-            bad=$(grep -v '^[[:space:]]*#' "$sf" | tr -d '\r' | grep -c ',' || true)
-            sw=$(grep -v '^[[:space:]]*#' "$sf" | grep -v '^[[:space:]]*$' | tr -d '\r' | paste -sd, -)
-            {
-              echo "time=$(date -u +%FT%TZ)"
-              echo "env=$env"
-              echo "comma_lines_in_switch_file=$bad"
-              echo "switch_count=$(grep -v '^[[:space:]]*#' "$sf" | grep -c . || true)"
-              echo "switch_arg=$sw"
-              echo "url=$url"
-              echo "chrome_pid_before=[$(getpid "$CHROME_PKG")] console_pid_before=[$(getpid "$CONSOLE_PKG")]"
-            } > "$lf"
-            # single-quote the comma-joined array for the device shell so spaces inside values survive
-            local swq="${sw//\'/\'\\\'\'}"
-            timeout 45 adb shell "am start -W -a android.intent.action.VIEW -d '$url' -n $CHROME_PKG/$CHROME_ACT --es aurora.envId '$env' --esa aurora.envSwitches '$swq'" >> "$lf" 2>&1
-            rc=$?
-            echo "am_start_rc=$rc" >> "$lf"
-            echo "chrome_pid_after=[$(getpid "$CHROME_PKG")]" >> "$lf"
-            echo "--- launch summary: env=$env rc=$rc bad_commas=$bad pid_before/after in $lf"
+          echo "$ENV2" > "$OUT/env2-id.txt"
+          if is_valid_envid "$ENV2"; then assert_ok "env2 created with valid 26-char envId=$ENV2"; else assert_fail "env2 envId invalid: '$ENV2'"; finish_reports; fi
+          # Seed AuroraProfiles/<env2> as app-owned marker so console delete can remove it.
+          adb shell "su 0 sh -c 'mkdir -p \"$FILES/AuroraProfiles/$ENV2\"; echo marker > \"$FILES/AuroraProfiles/$ENV2/marker\"'; chown -R $APP_UID:$APP_UID '$FILES/AuroraProfiles/$ENV2'; chmod -R 700 '$FILES/AuroraProfiles/$ENV2'" >/dev/null 2>&1 || true
+          DEV_PID=$(cat "$OUT/pid1.txt")
+          push_fixture() { # HOST_FILE ENV_ID
+            adb push "$1" /data/local/tmp/aurora-fixture.json >/dev/null 2>&1
+            adb shell "su 0 sh -c 'mkdir -p \"$FILES/aurora/status\"; cat /data/local/tmp/aurora-fixture.json > \"$FILES/aurora/status/$2.json\"; chown $APP_UID:$APP_UID \"$FILES/aurora/status/$2.json\"; chmod 600 \"$FILES/aurora/status/$2.json\"'" >/dev/null 2>&1 || true
           }
+          python3 "$WORK/make_status.py" "$OUT/status-fixture-mismatch.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "00000000-0000-0000-0000-000000000000" --reported 0
+          push_fixture "$OUT/status-fixture-mismatch.json" "$ENV2"
+          open_console; sleep 2; dumpui fake-bootid
+          desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
+          if echo "$desc" | grep -q '未运行'; then assert_ok "bootId mismatch makes console treat env2 as not running"; else assert_fail "bootId mismatch not reflected: $desc"; fi
+          python3 "$WORK/make_status.py" "$OUT/status-fixture-noreported.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "$REAL_BOOT" --reported 0
+          push_fixture "$OUT/status-fixture-noreported.json" "$ENV2"
+          open_console; sleep 2; dumpui fake-noreported
+          desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
+          if echo "$desc" | grep -q "已启动 · pid $DEV_PID"; then assert_ok "live pid + matching bootId shown as running"; else assert_fail "live pid status not shown: $desc"; fi
+          if echo "$desc" | grep -q '自检已回报'; then assert_fail "selfTest without reported wrongly shown as reported: $desc"; else assert_ok "selfTest object without reported is not shown as reported"; fi
+          python3 "$WORK/make_status.py" "$OUT/status-fixture-reported.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "$REAL_BOOT" --reported 1 --result pass
+          push_fixture "$OUT/status-fixture-reported.json" "$ENV2"
+          open_console; sleep 2; dumpui fake-reported
+          desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
+          if echo "$desc" | grep -q '自检已回报'; then assert_ok "selfTest reported=true shown as reported"; else assert_fail "selfTest reported=true not shown: $desc"; fi
 
-          mark "direct probe Windows persona (fresh cold launch, env B)"
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
+          mark "close env1 via console UI"
+          open_console; sleep 1
+          watch_start close 3000
+          python3 "$WORK/ui.py" tap "关闭环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: pending close, finishing and killing process" close 45 || true
+          if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close.txt" 2>/dev/null; then assert_ok "kernel logged pending close handling"; else assert_fail "kernel pending close log missing"; fi
+          pending_assert close close "$ENV1"
+          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
+          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after close"; else assert_fail "browser still alive after close"; fi
+          status_assert after-close "$ENV1" stopped 20
+
+          mark "delete env2 (stopped) + cleanup checks"
+          # Restore env2 synthetic status to stopped with valid fields so console allows delete.
+          python3 "$WORK/make_status.py" "$OUT/status-fixture-stopped.json" "$ENV2" --pid "$DEV_PID" --running 0 --window-count 0 --boot-id "$REAL_BOOT" --reported 1 --result pass
+          push_fixture "$OUT/status-fixture-stopped.json" "$ENV2"
+          open_console; sleep 2
+          python3 "$WORK/ui.py" tap "删除环境 我的环境 2" 15 >/dev/null 2>&1 || true
+          if python3 "$WORK/ui.py" has "确定删除「我的环境 2」吗？" 10 >/dev/null 2>&1; then assert_ok "delete env2 confirmation shown"; else assert_fail "delete env2 confirmation missing"; fi
+          dumpui delete-env2-dialog
+          python3 "$WORK/ui.py" tap "确认删除" 15 >/dev/null 2>&1 || true
           sleep 2
-          adb logcat -c >/dev/null 2>&1 || true
-          launch_env "$ENV_B" "$OUT/switches-windows.txt" "$PROBE_BASE?tag=win-direct" "$OUT/launch-win-direct.txt"
-          wait_report "win-direct" 90 || { dismiss_popups; sleep 1; }
+          registry_assert after-delete-env2 "+$ENV1" "-$ENV2" "count=1"
+          if ! dev_dir "AuroraProfiles/$ENV2" && ! dev_dir "AuroraEnvs/$ENV2" && ! dev_exists "profiles/$ENV2.json" && ! dev_exists "aurora/status/$ENV2.json"; then assert_ok "console delete removed env2 AuroraProfiles/AuroraEnvs/profile/status"; else assert_fail "console delete left env2 data behind"; fi
+
+          mark "seed orphan data and cold-open env1 for orphan cleanup"
+          adb shell "su 0 sh -c 'mkdir -p \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"; echo orphan > \"$FILES/AuroraProfiles/$ENV_B/marker\"; echo orphan > \"$FILES/AuroraEnvs/$ENV_B/aurora-env.switches\"; chown -R $APP_UID:$APP_UID \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"; chmod -R 700 \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"'" >/dev/null 2>&1 || true
+          python3 "$WORK/make_status.py" "$OUT/status-fixture-orphan.json" "$ENV_B" --pid 0 --running 0 --window-count 0 --reported 0
+          push_fixture "$OUT/status-fixture-orphan.json" "$ENV_B"
+          open_console; sleep 1
+          watch_start open-cold 3000
+          python3 "$WORK/ui.py" tap "打开环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: env=$ENV1 switches=22" open-cold 90 || true
+          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-open-cold.txt" 2>/dev/null; then assert_ok "kernel cold-opened env1 after orphan seeding"; else assert_fail "kernel cold open env1 log missing"; fi
+          pending_assert open-cold open "$ENV1"
+          wait_log "swept orphan env data entries=" open-sweep 20 || true
+          SWEPT_LINE=$(grep -oE 'swept orphan env data entries=[0-9]+' "$OUT/logcat-open-sweep.txt" 2>/dev/null | tail -n1 || true)
+          echo "orphan sweep log: ${SWEPT_LINE:-missing}"
+          SWEPT_N=$(echo "$SWEPT_LINE" | cut -d= -f2)
+          if [ -n "$SWEPT_N" ] && [ "$SWEPT_N" -ge 3 ] 2>/dev/null; then assert_ok "kernel orphan sweep reported entries=$SWEPT_N (>=3)"; else assert_fail "kernel orphan sweep log missing or entries<3: '${SWEPT_LINE:-missing}'"; fi
+          if ! dev_dir "AuroraProfiles/$ENV_B" && ! dev_dir "AuroraEnvs/$ENV_B" && ! dev_exists "aurora/status/$ENV_B.json"; then assert_ok "orphan AuroraProfiles/AuroraEnvs/status cleaned"; else assert_fail "orphan cleanup incomplete"; fi
+          status_assert after-cold-open "$ENV1" running 20
+          PID3=$(browser_pid)
+          if [ -n "$PID3" ]; then assert_ok "cold open browser pid=$PID3"; else assert_fail "cold open browser pid missing"; fi
+
+          mark "delete running refusal + final close/delete env1"
+          open_console; sleep 1
+          python3 "$WORK/ui.py" tap "删除环境 我的环境 1" 15 >/dev/null 2>&1 || true
+          if python3 "$WORK/ui.py" has "请先在卡片上点「关闭」" 10 >/dev/null 2>&1; then assert_ok "delete on running env refused with close-first message"; else assert_fail "delete-running refusal message missing"; fi
+          dumpui delete-running-refused
+          python3 "$WORK/ui.py" tap "知道了" 10 >/dev/null 2>&1 || true
           sleep 1
-          snap 08-probe-win-direct
-          dumpui 08-probe-win-direct
-          chrome_state 04-win-direct
-          lc 04-win-direct
-          head -30 "$OUT/launch-win-direct.txt"
-
-          mark "direct switch: while Windows process alive, send Android INTENT (env A)"
-          adb logcat -c >/dev/null 2>&1 || true
-          chrome_state 05-before-direct-switch
-          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=switch-android-intent" "$OUT/launch-switch-android-intent.txt"
-          # 0055: 直发 Intent 换环境后内核经 BrowserRestartActivity trampoline 自动重启;
-          # 采样 15s 看 pid 从旧进程 -> 新进程的自动重启,并等自检页回报。
-          : > "$OUT/direct-switch-pid-timeline.txt"
-          for i in $(seq 0 74); do
-            echo "$(date -u +%FT%TZ.%3N) step=$i chrome_pid=[$(getpid "$CHROME_PKG")]" >> "$OUT/direct-switch-pid-timeline.txt"
-            sleep 0.2
-          done
-          wait_report "switch-android-intent" 60 || { dismiss_popups; sleep 1; }
+          if dev_dir "AuroraProfiles/$ENV1"; then assert_ok "running env data preserved after refused delete"; else assert_fail "running env data deleted despite refusal"; fi
+          open_console; sleep 1
+          watch_start close2 3000
+          python3 "$WORK/ui.py" tap "关闭环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: pending close, finishing and killing process" close2 45 || true
+          pending_assert close2 close "$ENV1"
+          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
+          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after second close"; else assert_fail "browser still alive after second close"; fi
+          status_assert before-final-delete "$ENV1" stopped 20
+          open_console; sleep 2
+          python3 "$WORK/ui.py" tap "删除环境 我的环境 1" 15 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" tap "确认删除" 15 >/dev/null 2>&1 || true
           sleep 2
-          snap 08b-direct-switch
-          dumpui 08b-direct-switch
-          lc 05-direct-switch
-          chrome_state 06-after-direct-switch
-          switches_dump "$ENV_A" android-direct
-          echo "--- direct switch pid timeline (dedup) ---"; awk '!seen[$3]++' "$OUT/direct-switch-pid-timeline.txt" | head -30
-          echo "--- direct switch filtered log ---"
-          grep -Ei 'AuroraChrome|AuroraEnv|env changed|envId|ENV_SWITCH|STOP_ENV|Aurora|self-relaunch|fingerprint-proxy' "$OUT/logcat-05-direct-switch-filtered.txt" | tail -120 || true
-          ls -l "$OUT/reports/switch-android-intent.json" 2>&1 || true
+          registry_assert final empty
+          if ! dev_exists "profiles/$ENV1.json" && ! dev_dir "AuroraProfiles/$ENV1" && ! dev_dir "AuroraEnvs/$ENV1" && ! dev_exists "aurora/status/$ENV1.json"; then assert_ok "final delete cleared all env1 data and AuroraProfiles"; else assert_fail "final delete left env1 data behind"; fi
+          if python3 "$WORK/ui.py" has "欢迎使用 Polydact" 15 >/dev/null 2>&1; then assert_ok "console returns to onboarding after all envs deleted"; else assert_fail "onboarding not shown after deleting all envs"; fi
+          snap onboarding-returned
 
-          mark "cold launch Android env A + probe"
-          sleep 1
-          # if old process survived, force-stop so cold state is deterministic
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          sleep 2
-          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=android-cold" "$OUT/launch-android-cold.txt"
-          wait_report "android-cold" 90 || true
-          sleep 1
-          snap 09-probe-android-cold
-          dumpui 09-probe-android-cold
-          chrome_state 07-android-cold
-          lc 07-android-cold
-          head -30 "$OUT/launch-android-cold.txt"
-
-          mark "untrusted caller probe: adb shell am start with commandLineArgs (0056)"
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          sleep 2
-          adb logcat -c >/dev/null 2>&1 || true
-          {
-            echo "time=$(date -u +%FT%TZ)"
-            echo "env=$ENV_A"
-            echo "url=$PROBE_BASE?tag=untrusted-cmdline"
-            echo "extra=--esa commandLineArgs '--user-agent=EvilAuroraTest/1.0' (adb shell uid,期望被内核拒绝)"
-          } > "$OUT/launch-untrusted-cmdline.txt"
-          sw_u=$(grep -v '^[[:space:]]*#' "$OUT/switches-android-after.txt" | grep -v '^[[:space:]]*$' | tr -d '\r' | paste -sd, -)
-          swq_u="${sw_u//\'/\'\\\'\'}"
-          timeout 45 adb shell "am start -W -a android.intent.action.VIEW -d '$PROBE_BASE?tag=untrusted-cmdline' -n $CHROME_PKG/$CHROME_ACT --es aurora.envId '$ENV_A' --esa aurora.envSwitches '$swq_u' --esa commandLineArgs '--user-agent=EvilAuroraTest/1.0'" >> "$OUT/launch-untrusted-cmdline.txt" 2>&1 || true
-          wait_report "untrusted-cmdline" 90 || { dismiss_popups; sleep 1; }
-          sleep 1
-          snap 09b-untrusted-cmdline
-          lc 09-untrusted-cmdline
-          head -30 "$OUT/launch-untrusted-cmdline.txt"
-          echo "--- rejected commandLineArgs evidence ---"
-          grep -E 'rejected commandLineArgs|commandLineArgs accepted' "$OUT/logcat-09-untrusted-cmdline.txt" | tail -10 || true
-
-          mark "0054 proxy userinfo probe: disk redaction vs runtime full value"
-          PROXY_ENV="env_01JQZPRBPRXY0000000000000P"
-          PROXY_HOST_SPEC="http://proxy.invalid:8080"
-          PROXY_PASS_RAW="p2Pr0be%40Pass"
-          if [[ "$PROXY_ENV" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
-            assert_ok "proxy-probe envId schema $PROXY_ENV"
-          else
-            assert_fail "proxy-probe envId bad format: $PROXY_ENV"
-          fi
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          sleep 2
-          adb logcat -c >/dev/null 2>&1 || true
-          {
-            echo "time=$(date -u +%FT%TZ)"
-            echo "env=$PROXY_ENV"
-            echo "url=about:blank"
-            echo "switch_count=23 (env A 22 + synthetic --fingerprint-proxy with userinfo)"
-            echo "proxy_line_redacted=--fingerprint-proxy=${PROXY_HOST_SPEC}  # synthetic user:pw@ withheld from artifact"
-          } > "$OUT/launch-proxy-probe.txt"
-          sw_p=$(grep -v '^[[:space:]]*#' "$OUT/switches-android-after.txt" | grep -v '^[[:space:]]*$' | tr -d '\r' | paste -sd, -)
-          sw_p="${sw_p},--fingerprint-proxy=http://p2probe_user:${PROXY_PASS_RAW}@proxy.invalid:8080"
-          swq_p="${sw_p//\'/\'\\\'\'}"
-          timeout 45 adb shell "am start -W -a android.intent.action.VIEW -d 'about:blank' -n $CHROME_PKG/$CHROME_ACT --es aurora.envId '$PROXY_ENV' --esa aurora.envSwitches '$swq_p'" > "$OUT/launch-proxy-probe.stdout" 2>&1
-          proxy_rc=$?
-          echo "am_start_rc=$proxy_rc" >> "$OUT/launch-proxy-probe.txt"
-          echo "chrome_pid_after=[$(getpid "$CHROME_PKG")]" >> "$OUT/launch-proxy-probe.txt"
-          sleep 8
-          chrome_state 10-proxy-probe
-          lc 10-proxy-probe
-          switches_dump "$PROXY_ENV" proxy-probe
-          head -20 "$OUT/launch-proxy-probe.txt"
-          echo "--- proxy probe kernel switches file ---"
-          cat "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null | head -30 || true
-
-          mark "0057 cookie 30s commit-window probe (write A -> direct switch B -> direct switch A)"
-          COOKIE_NAME="aurora_cookie_probe"
-          COOKIE_VALUE="p2ck0057_${GITHUB_RUN_ID:-local}_$(date -u +%s)"
-          mkdir -p "$OUT/cookie-db-a" "$OUT/cookie-db-b"
-          : > "$OUT/cookie-probe.txt"
-          {
-            echo "cookie_name=$COOKIE_NAME"
-            echo "cookie_value=$COOKIE_VALUE"
-          } >> "$OUT/cookie-probe.txt"
-          adb shell am force-stop "$CHROME_PKG" >/dev/null 2>&1 || true
-          sleep 2
-          adb logcat -c >/dev/null 2>&1 || true
-          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=cookie-write-a&setsetcookie=1&cookiename=$COOKIE_NAME&cookievalue=$COOKIE_VALUE" "$OUT/launch-cookie-write-a.txt"
-          wait_report "cookie-write-a" 90 || true
-          echo "cookie_write_report_received_at=$(date +%s)" >> "$OUT/cookie-probe.txt"
-          # 不等 30s 提交窗口:立即直发 Intent 切到 env B,验证 A 进程被杀前完成 cookie 刷盘。
-          adb logcat -c >/dev/null 2>&1 || true
-          echo "switch_b_started_at=$(date +%s)" >> "$OUT/cookie-probe.txt"
-          launch_env "$ENV_B" "$OUT/switches-windows.txt" "$PROBE_BASE?tag=cookie-switch-b" "$OUT/launch-cookie-switch-b.txt"
-          wait_report "cookie-switch-b" 90 || { dismiss_popups; sleep 1; }
-          echo "switch_b_report_received_at=$(date +%s)" >> "$OUT/cookie-probe.txt"
-          sleep 2
-          lc 11-cookie-switch-b
-          chrome_state 11-cookie-switch-b
-          cookie_db_dump() { # cookie_db_dump ENV OUTDIR
-            local env="$1" od="$2" p f
-            adb shell "su 0 find /data/data/$CHROME_PKG/files/AuroraEnvs/$env -name 'Cookies*' 2>/dev/null" 2>/dev/null | tr -d '\r' | sort > "$od-paths.txt" || true
-            : > "$od-files.txt"
-            while IFS= read -r p; do
-              [ -n "$p" ] || continue
-              f="$od/$(basename "$p")"
-              adb exec-out su 0 cat "$p" > "$f" 2>/dev/null || true
-              echo "$(basename "$p") bytes=$(wc -c < "$f") device_path=$p" >> "$od-files.txt"
-            done < "$od-paths.txt"
-            echo "--- cookie files env=$env"; cat "$od-files.txt" || true
-          }
-          cookie_db_dump "$ENV_A" "$OUT/cookie-db-a"
-          adb logcat -c >/dev/null 2>&1 || true
-          launch_env "$ENV_A" "$OUT/switches-android-after.txt" "$PROBE_BASE?tag=cookie-read-a" "$OUT/launch-cookie-read-a.txt"
-          wait_report "cookie-read-a" 90 || { dismiss_popups; sleep 1; }
-          sleep 2
-          lc 12-cookie-read-a
-          chrome_state 12-cookie-read-a
-          cookie_db_dump "$ENV_B" "$OUT/cookie-db-b"
-          echo "--- cookie probe timestamps"; cat "$OUT/cookie-probe.txt"
-
-          mark "P2 hardening assertions"
-          # ---- 0055 direct switch ----
-          ds_before=$(sed -n 's/^chrome_pid_before=\[\([^]]*\)\].*/\1/p' "$OUT/launch-switch-android-intent.txt" 2>/dev/null | head -1 | tr -d '\r')
-          ds_after=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-06-after-direct-switch.txt" 2>/dev/null | head -1 | tr -d '\r')
-          ds_timeline_pids=$(sed -n 's/.*chrome_pid=\[\([^]]*\)\].*/\1/p' "$OUT/direct-switch-pid-timeline.txt" 2>/dev/null | grep -v '^$' | awk '!seen[$0]++')
-          echo "[0055] direct-switch before=[$ds_before] after=[$ds_after] timeline_pids=[$(echo $ds_timeline_pids)]"
-          if [ -n "$ds_before" ] && [ -n "$ds_after" ] && [ "$ds_before" != "$ds_after" ]; then
-            assert_ok "0055 direct-switch pid changed $ds_before -> $ds_after"
-          else
-            assert_fail "0055 direct-switch pid did not change: before=[$ds_before] after=[$ds_after]"
-          fi
-          # am start -W 返回时旧进程已被杀,采样循环通常只来得及看到新 pid;旧 pid 的在场与
-          # 换环境处理由它自己打出的 env changed 日志行(带 PID)证明,新 pid 必须在采样时间线里。
-          ds_old_logged=0
-          if [ -n "$ds_before" ] && grep -qE "[[:space:]]${ds_before}[[:space:]]+${ds_before}[[:space:]]+W cr_AuroraChrome: env changed in same process \($ENV_B -> $ENV_A\)" "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
-            ds_old_logged=1
-          fi
-          if echo "$ds_timeline_pids" | grep -qx "$ds_after" && { echo "$ds_timeline_pids" | grep -qx "$ds_before" || [ "$ds_old_logged" = 1 ]; }; then
-            assert_ok "0055 direct-switch auto relaunch observed (old pid $ds_before logged env-changed=$ds_old_logged, new pid $ds_after in timeline)"
-          else
-            assert_fail "0055 direct-switch timeline missing old/new pid: before=[$ds_before] old_logged=$ds_old_logged after=[$ds_after] timeline=[$(echo $ds_timeline_pids)]"
-          fi
-          if grep -qF "env changed in same process ($ENV_B -> $ENV_A)" "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
-            assert_ok "0055 direct-switch env changed log ($ENV_B -> $ENV_A)"
-          else
-            assert_fail "0055 direct-switch missing env changed log ($ENV_B -> $ENV_A)"
-          fi
-          if grep -qF "self-relaunch dispatched via restart process env=$ENV_A" "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
-            assert_ok "0055 direct-switch dispatches relaunch via BrowserRestartActivity"
-          else
-            assert_fail "0055 direct-switch missing 'self-relaunch dispatched via restart process env=$ENV_A'"
-          fi
-          if grep -qF "self-relaunch dispatch failed" "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
-            assert_fail "0055 direct-switch self-relaunch dispatch failed logged"
-          else
-            assert_ok "0055 direct-switch no self-relaunch dispatch failure"
-          fi
-          if [ -n "$ds_after" ] && grep -qE "[[:space:]]${ds_after}[[:space:]]+${ds_after}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=22 " "$OUT/logcat-05-direct-switch.txt" 2>/dev/null; then
-            assert_ok "0055 direct-switch new process pid=$ds_after loaded env=$ENV_A switches=22"
-          else
-            assert_fail "0055 direct-switch new process (pid=[$ds_after]) did not log 'env=$ENV_A switches=22'"
-          fi
-
-          # ---- Console B -> A ----
-          cs_before=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-02-before-console-switch.txt" 2>/dev/null | head -1 | tr -d '\r')
-          cs_after=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-03-after-console-switch.txt" 2>/dev/null | head -1 | tr -d '\r')
-          echo "[console-switch] before=[$cs_before] after=[$cs_after]"
-          if [ -n "$cs_before" ] && [ -n "$cs_after" ] && [ "$cs_before" != "$cs_after" ]; then
-            assert_ok "Console B->A pid changed $cs_before -> $cs_after"
-          else
-            assert_fail "Console B->A pid did not change: before=[$cs_before] after=[$cs_after]"
-          fi
-          if grep -qF "env changed in same process ($ENV_B -> $ENV_A)" "$OUT/logcat-03-after-console-switch.txt" 2>/dev/null; then
-            assert_ok "Console B->A env changed log present"
-          else
-            assert_fail "Console B->A missing env changed log"
-          fi
-          if [ -n "$cs_after" ] && grep -qE "[[:space:]]${cs_after}[[:space:]]+${cs_after}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=22 " "$OUT/logcat-03-after-console-switch.txt" 2>/dev/null; then
-            assert_ok "Console B->A new process pid=$cs_after loaded env=$ENV_A switches=22"
-          else
-            assert_fail "Console B->A new process (pid=[$cs_after]) did not log 'env=$ENV_A switches=22'"
-          fi
-          con_a_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-android-after.txt" 2>/dev/null | grep -c . || true)
-          if [ "$con_a_count" = "22" ] && grep -qxF -- '--fingerprint-device-memory=8' "$OUT/switches-android-after.txt" 2>/dev/null; then
-            assert_ok "Console switches file env A has 22 switches (incl. --fingerprint-device-memory=8)"
-          else
-            assert_fail "Console switches file env A count=$con_a_count (expected 22 with --fingerprint-device-memory=8)"
-          fi
-
-          # ---- 0054 disk redaction (kernel + Console copies) ----
-          kd_a_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-kernel-android-direct.txt" 2>/dev/null | grep -c . || true)
-          if [ "$kd_a_count" = "22" ] && grep -q '^--fingerprint-platform=android' "$OUT/switches-kernel-android-direct.txt" 2>/dev/null && grep -qxF -- '--fingerprint-device-memory=8' "$OUT/switches-kernel-android-direct.txt" 2>/dev/null; then
-            assert_ok "0054 kernel switches env A on disk has 22 switches, platform=android, device-memory=8"
-          else
-            assert_fail "0054 kernel switches env A on disk missing/invalid: count=$kd_a_count"
-          fi
-          kw_b_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-kernel-windows.txt" 2>/dev/null | grep -c . || true)
-          if [ "$kw_b_count" = "21" ] && grep -q '^--fingerprint-platform=windows' "$OUT/switches-kernel-windows.txt" 2>/dev/null && grep -qxF -- '--fingerprint-device-memory=8' "$OUT/switches-kernel-windows.txt" 2>/dev/null; then
-            assert_ok "0054 kernel switches env B on disk has 21 switches, platform=windows, device-memory=8"
-          else
-            assert_fail "0054 kernel switches env B on disk missing/invalid: count=$kw_b_count"
-          fi
-          if grep -lE -- '--fingerprint-proxy=.*@' "$OUT"/switches-*.txt 2>/dev/null | grep -q .; then
-            assert_fail "0054 on-disk switches contain proxy userinfo: $(grep -lE -- '--fingerprint-proxy=.*@' "$OUT"/switches-*.txt | tr '\n' ' ')"
-          else
-            assert_ok "0054 on-disk switches contain no --fingerprint-proxy userinfo"
-          fi
-          if grep -lE 'p2probe_user|p2Pr0be|%40Pass' "$OUT"/switches-*.txt 2>/dev/null | grep -q .; then
-            assert_fail "0054 probe credentials found on disk: $(grep -lE 'p2probe_user|p2Pr0be|%40Pass' "$OUT"/switches-*.txt | tr '\n' ' ')"
-          else
-            assert_ok "0054 probe credentials absent from all switches files"
-          fi
-
-          # ---- 0054 runtime keeps full proxy userinfo ----
-          kp_count=$(grep -v '^[[:space:]]*#' "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null | grep -c . || true)
-          if [ "$kp_count" = "23" ] && grep -qxF -- "--fingerprint-proxy=$PROXY_HOST_SPEC" "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null; then
-            assert_ok "0054 proxy-probe kernel switches file has 23 switches with stripped --fingerprint-proxy=$PROXY_HOST_SPEC"
-          else
-            assert_fail "0054 proxy-probe kernel switches file invalid: count=$kp_count"
-          fi
-          if grep -q '@' "$OUT/switches-kernel-proxy-probe.txt" 2>/dev/null; then
-            assert_fail "0054 proxy-probe kernel switches file still contains '@': $(grep -n '@' "$OUT/switches-kernel-proxy-probe.txt" | head -2 | tr '\n' ' ')"
-          else
-            assert_ok "0054 proxy-probe kernel switches file has no '@'"
-          fi
-          if grep -qF "env=$PROXY_ENV proxy=$PROXY_HOST_SPEC auth=yes" "$OUT/logcat-10-proxy-probe.txt" 2>/dev/null; then
-            assert_ok "0054 runtime Java side saw full proxy userinfo (auth=yes, sanitized log)"
-          else
-            assert_fail "0054 runtime Java log 'env=$PROXY_ENV proxy=$PROXY_HOST_SPEC auth=yes' missing"
-          fi
-          if grep -qF "fingerprint-proxy source=cmdline proxy=$PROXY_HOST_SPEC auth=userinfo" "$OUT/logcat-10-proxy-probe.txt" 2>/dev/null; then
-            assert_ok "0054 content layer read full --fingerprint-proxy from cmdline (auth=userinfo)"
-          else
-            assert_fail "0054 content layer log 'fingerprint-proxy source=cmdline proxy=$PROXY_HOST_SPEC auth=userinfo' missing"
-          fi
-          if grep -lE 'p2probe_user|p2Pr0be|%40Pass' "$OUT"/logcat-*.txt 2>/dev/null | grep -q .; then
-            assert_fail "0054 probe credentials leaked into logcat: $(grep -lE 'p2probe_user|p2Pr0be|%40Pass' "$OUT"/logcat-*.txt | tr '\n' ' ')"
-          else
-            assert_ok "0054 probe credentials absent from all logcat files"
-          fi
-          if grep -q '^am_start_rc=0$' "$OUT/launch-proxy-probe.txt" 2>/dev/null; then
-            assert_ok "0054 proxy-probe direct Intent accepted (am_start_rc=0)"
-          else
-            assert_fail "0054 proxy-probe am start rc=$(sed -n 's/^am_start_rc=//p' "$OUT/launch-proxy-probe.txt" | tr -d '\r')"
-          fi
-
-          # ---- 0056 untrusted commandLineArgs ----
-          if grep -q 'rejected commandLineArgs from untrusted caller' "$OUT/logcat-09-untrusted-cmdline.txt" 2>/dev/null; then
-            assert_ok "0056 untrusted commandLineArgs rejected: $(grep -m1 'rejected commandLineArgs' "$OUT/logcat-09-untrusted-cmdline.txt" | sed 's/^.*cr_AuroraChrome: //')"
-          else
-            assert_fail "0056 missing 'rejected commandLineArgs from untrusted caller'"
-          fi
-          if grep -q 'commandLineArgs accepted' "$OUT/logcat-09-untrusted-cmdline.txt" 2>/dev/null; then
-            assert_fail "0056 untrusted probe unexpectedly logged commandLineArgs accepted"
-          else
-            assert_ok "0056 untrusted probe has no commandLineArgs accepted log"
-          fi
-
-          # ---- 0057 cookie flush before env-switch kill (30s commit window) ----
-          cookie_written_at=$(sed -n 's/^cookie_write_report_received_at=//p' "$OUT/cookie-probe.txt" 2>/dev/null | head -1 | tr -d '\r')
-          cookie_switch_at=$(sed -n 's/^switch_b_started_at=//p' "$OUT/cookie-probe.txt" 2>/dev/null | head -1 | tr -d '\r')
-          if [ -n "$cookie_written_at" ] && [ -n "$cookie_switch_at" ] && [ $((cookie_switch_at - cookie_written_at)) -ge 0 ] && [ $((cookie_switch_at - cookie_written_at)) -lt 30 ]; then
-            assert_ok "0057 cookie write -> env switch happened within 30s window: gap=$((cookie_switch_at - cookie_written_at))s"
-          else
-            assert_fail "0057 cookie write -> env switch gap invalid: written=[$cookie_written_at] switched=[$cookie_switch_at]"
-          fi
-          if grep -qE '\[Aurora\] pre-kill cookie flush profiles=[0-9]+ completed=1 timed_out=0 elapsed_ms=[0-9]+' "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
-            assert_ok "0057 env A->B switch logged blocking cookie flush: $(grep -m1 '\[Aurora\] pre-kill cookie flush' "$OUT/logcat-11-cookie-switch-b.txt" | sed 's/^.*\[Aurora\]/[Aurora]/')"
-          else
-            assert_fail "0057 env A->B switch missing 'completed=1 timed_out=0' cookie flush log"
-          fi
-          if grep -qE '\[Aurora\] pre-kill cookie flush profiles=[0-9]+ completed=1 timed_out=0 elapsed_ms=[0-9]+' "$OUT/logcat-12-cookie-read-a.txt" 2>/dev/null; then
-            assert_ok "0057 env B->A switch logged blocking cookie flush: $(grep -m1 '\[Aurora\] pre-kill cookie flush' "$OUT/logcat-12-cookie-read-a.txt" | sed 's/^.*\[Aurora\]/[Aurora]/')"
-          else
-            assert_fail "0057 env B->A switch missing 'completed=1 timed_out=0' cookie flush log"
-          fi
-          if grep -qE 'pre-kill cookie flush done reason=env-switch elapsed_ms=[0-9]+' "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
-            assert_ok "0057 Java side completed pre-kill cookie flush before kill"
-          else
-            assert_fail "0057 missing Java 'pre-kill cookie flush done reason=env-switch'"
-          fi
-          cookie_b_pid=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-11-cookie-switch-b.txt" 2>/dev/null | head -1 | tr -d '\r')
-          if [ -n "$cookie_b_pid" ] && grep -qE "[[:space:]]${cookie_b_pid}[[:space:]]+${cookie_b_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_B} switches=21 " "$OUT/logcat-11-cookie-switch-b.txt" 2>/dev/null; then
-            assert_ok "0057 A->B direct switch auto relaunched env B pid=$cookie_b_pid switches=21"
-          else
-            assert_fail "0057 A->B direct switch new process pid=[$cookie_b_pid] missing 'env=${ENV_B} switches=21'"
-          fi
-          cookie_a2_pid=$(sed -n 's/^chrome_pid=//p' "$OUT/chrome-state-12-cookie-read-a.txt" 2>/dev/null | head -1 | tr -d '\r')
-          if [ -n "$cookie_a2_pid" ] && grep -qE "[[:space:]]${cookie_a2_pid}[[:space:]]+${cookie_a2_pid}[[:space:]]+I cr_AuroraChrome: env=${ENV_A} switches=22 " "$OUT/logcat-12-cookie-read-a.txt" 2>/dev/null; then
-            assert_ok "0057 B->A direct switch auto relaunched env A pid=$cookie_a2_pid switches=22"
-          else
-            assert_fail "0057 B->A direct switch new process pid=[$cookie_a2_pid] missing 'env=${ENV_A} switches=22'"
-          fi
-
-          # ---- logcat crash gate ----
-          crash_hits=$(grep -lE 'FATAL EXCEPTION|Fatal signal [0-9]+ \(SIGSEGV\)|SIGSEGV' "$OUT"/logcat-*.txt 2>/dev/null | wc -l | tr -d ' ')
-          if [ "$crash_hits" = "0" ]; then
-            assert_ok "logcat has 0 FATAL EXCEPTION / SIGSEGV files"
-          else
-            assert_fail "logcat FATAL/SIGSEGV found in $crash_hits file(s): $(grep -lE 'FATAL EXCEPTION|Fatal signal [0-9]+ \(SIGSEGV\)|SIGSEGV' "$OUT"/logcat-*.txt | tr '\n' ' ')"
-          fi
-
-          # ---- report JSON assertions (reports must exist and carry expected persona) ----
-          while IFS=$'\t' read -r st name detail; do
-            if [ "$st" = "PASS" ]; then assert_ok "$name :: $detail"; else assert_fail "$name :: $detail"; fi
-          done < <(python3 - "$OUT" "$ENV_A" "$ENV_B" "$PROXY_ENV" <<'PY_AURORA_ASSERT'
-          import json, os, sqlite3, sys
-          out, env_a, env_b = sys.argv[1:4]
-          def emit(ok, name, detail=""):
-              d = str(detail).replace("\t", " ").replace("\n", " ")[:240]
-              print(("PASS" if ok else "FAIL") + "\t" + name + "\t" + d)
-          def load(tag):
-              p = os.path.join(out, "reports", tag + ".json")
-              if not os.path.exists(p) or os.path.getsize(p) == 0:
-                  return None
-              try:
-                  return json.load(open(p, encoding="utf-8"))
-              except Exception as e:
-                  return None
-          # reports presence
-          for tag in ("win-direct", "switch-android-intent", "android-cold", "untrusted-cmdline"):
-              d = load(tag)
-              emit(d is not None, "report[%s] present" % tag, "missing" if d is None else ("tag=%s" % d.get("tag")))
-          d = load("win-direct")
-          if d:
-              ua = d.get("userAgent") or ""
-              emit("Windows NT 10.0; Win64; x64" in ua and "Android" not in ua and "Mobile" not in ua, "win-direct UA Windows desktop", ua)
-              emit(d.get("platform") == "Win32", "win-direct platform Win32", d.get("platform"))
-              emit(d.get("maxTouchPoints") == 0, "win-direct maxTouchPoints 0", d.get("maxTouchPoints"))
-              emit(d.get("ontouchstartInWindow") is False, "win-direct ontouchstart false", d.get("ontouchstartInWindow"))
-              emit(d.get("pointerFine") is True and d.get("pointerCoarse") is False, "win-direct pointer fine", (d.get("pointerFine"), d.get("pointerCoarse")))
-              emit(d.get("hoverHover") is True and d.get("hoverNone") is False, "win-direct hover hover", (d.get("hoverHover"), d.get("hoverNone")))
-              scr = d.get("screen") or {}
-              emit(scr.get("width") == 1920 and scr.get("height") == 1080, "win-direct screen 1920x1080", (scr.get("width"), scr.get("height")))
-              inn = d.get("inner") or {}
-              emit((inn.get("width"), inn.get("height"), inn.get("outerWidth"), inn.get("outerHeight")) == (1920, 1080, 1920, 1080), "win-direct outer==inner 1920x1080", inn)
-              emit(d.get("orientation") == "landscape-primary", "win-direct orientation landscape-primary", d.get("orientation"))
-              ft = d.get("fontsTrue")
-              emit(isinstance(ft, list) and len(ft) == 0, "win-direct fontsTrue 0", ft)
-          d = load("switch-android-intent")
-          if d:
-              ua = d.get("userAgent") or ""
-              emit("Android 10" in ua and "Mobile" in ua, "switch-android-intent UA Android 10 Mobile", ua)
-              emit("tag=switch-android-intent" in (d.get("href") or ""), "switch-android-intent href matches tag", d.get("href"))
-              emit(d.get("maxTouchPoints") == 5, "switch-android-intent maxTouchPoints 5", d.get("maxTouchPoints"))
-          d = load("android-cold")
-          if d:
-              ua = d.get("userAgent") or ""
-              emit("Android 10" in ua and "Mobile" in ua, "android-cold UA Android 10 Mobile", ua)
-              emit(d.get("maxTouchPoints") == 5, "android-cold maxTouchPoints 5", d.get("maxTouchPoints"))
-              emit(d.get("pointerCoarse") is True and d.get("pointerFine") is False, "android-cold coarse touch pointer", (d.get("pointerCoarse"), d.get("pointerFine")))
-              ft = d.get("fontsTrue")
-              emit(isinstance(ft, list) and len(ft) == 0, "android-cold fontsTrue 0", ft)
-          d = load("untrusted-cmdline")
-          if d:
-              ua = d.get("userAgent") or ""
-              emit("EvilAuroraTest" not in ua, "untrusted-cmdline UA has no EvilAuroraTest", ua)
-              emit("Android 10" in ua and "Mobile" in ua, "untrusted-cmdline still loads env A persona", ua)
-          # ---- 0057 cookie 30s commit window ----
-          cp = {}
-          try:
-              for line in open(os.path.join(out, "cookie-probe.txt"), encoding="utf-8"):
-                  if "=" in line:
-                      k, v = line.strip().split("=", 1)
-                      cp[k] = v
-          except Exception:
-              pass
-          cname = cp.get("cookie_name", "aurora_cookie_probe")
-          cval = cp.get("cookie_value", "")
-          token = cname + "=" + cval
-          dw = load("cookie-write-a")
-          if dw:
-              dc = dw.get("documentCookieBeforeReport") or ""
-              emit(token in dc, "0057 cookie-write-a set cookie visible in document.cookie", dc[:160])
-          else:
-              emit(False, "0057 cookie-write-a report present", "missing")
-          dcb = load("cookie-switch-b")
-          if dcb:
-              dc = dcb.get("documentCookieBeforeReport") or ""
-              emit(cname not in dc, "0057 env B cannot read env A probe cookie", dc[:160])
-              ua = dcb.get("userAgent") or ""
-              emit("Windows NT 10.0; Win64; x64" in ua and "Android" not in ua, "0057 cookie-switch-b loads env B Windows persona", ua)
-          else:
-              emit(False, "0057 cookie-switch-b report present", "missing")
-          dr = load("cookie-read-a")
-          if dr:
-              dc = dr.get("documentCookieBeforeReport") or ""
-              emit(token in dc, "0057 env A probe cookie survived A->B->A within 30s window (read from disk)", dc[:160])
-              ua = dr.get("userAgent") or ""
-              emit("Android 10" in ua and "Mobile" in ua, "0057 cookie-read-a loads env A Android persona", ua)
-          else:
-              emit(False, "0057 cookie-read-a report present", "missing")
-          def cookie_rows(letter):
-              d = os.path.join(out, "cookie-db-" + letter)
-              rows = []
-              opened = []
-              if not os.path.isdir(d):
-                  return opened, rows
-              for fn in sorted(os.listdir(d)):
-                  if fn != "Cookies":
-                      continue
-                  pth = os.path.join(d, fn)
-                  opened.append(fn)
-                  try:
-                      con = sqlite3.connect(pth)
-                      try:
-                          rows += con.execute(
-                              "SELECT host_key, name, value, length(encrypted_value), is_persistent, has_expires "
-                              "FROM cookies WHERE name=?", (cname,)).fetchall()
-                      finally:
-                          con.close()
-                  except Exception as e:
-                      rows.append(("ERROR", str(e)))
-              return opened, rows
-          opened_a, rows_a = cookie_rows("a")
-          ok_a = any(isinstance(r, tuple) and len(r) == 6 and r[0] == "127.0.0.1" and r[1] == cname
-                     and (r[2] == cval or (isinstance(r[3], int) and r[3] > 0))
-                     and r[4] == 1 and r[5] == 1 for r in rows_a)
-          emit(ok_a, "0057 env A on-disk Cookies DB has persistent probe row after kill", "dbs=%s rows=%s" % (opened_a, rows_a))
-          opened_b, rows_b = cookie_rows("b")
-          ok_b = not any(isinstance(r, tuple) and len(r) == 6 and r[1] == cname for r in rows_b)
-          emit(ok_b, "0057 env B on-disk Cookies DB has no env A probe row", "dbs=%s rows=%s" % (opened_b, rows_b))
-          PY_AURORA_ASSERT
-          )
-
-          {
-            echo "=== assertions passed ==="; cat "$ASSERT_PASS" 2>/dev/null || true
-            echo "=== assertions failed ==="; cat "$ASSERT_FAIL" 2>/dev/null || true
-          } | tee "$OUT/hardening-assertions.txt"
-
-          mark "final state"
-          adb shell dumpsys activity activities > "$OUT/dumpsys-activities-final.txt" 2>&1 || true
-          adb shell dumpsys activity processes > "$OUT/dumpsys-processes-final.txt" 2>&1 || true
-          adb shell dumpsys package "$CHROME_PKG" > "$OUT/dumpsys-package-chrome.txt" 2>&1 || true
-          adb shell dumpsys package "$CONSOLE_PKG" > "$OUT/dumpsys-package-console.txt" 2>&1 || true
-          snap 10-final
-          chrome_state 08-final
-          lc final
-          echo "--- report files"; ls -l "$OUT/reports" || true
-          echo "--- http access log"; cat "$OUT/http-access.log" 2>/dev/null || true
-
-          mark "probe summary"
-          {
-          python3 - "$OUT" <<'PY'
-          import json, os, sys
-          out = sys.argv[1]
-          def summarize(tag):
-              path = os.path.join(out, "reports", tag + ".json")
-              if not os.path.exists(path):
-                  print(f"\n[{tag}] MISSING REPORT")
-                  return
-              d = json.load(open(path, encoding="utf-8"))
-              print(f"\n[{tag}] collectedAt={d.get('collectedAt')} href={d.get('href')}")
-              for k in ("userAgent","platform","appVersion","vendor","maxTouchPoints","ontouchstartInWindow","touchEventInWindow",
-                        "devicePixelRatio","screen","inner","hardwareConcurrency","deviceMemory","language","languages","timezone",
-                        "locale","pointerCoarse","pointerFine","anyPointerCoarse","hoverHover","hoverNone","orientation",
-                        "pdfViewerEnabled","pluginCount","mimeTypeCount","uaDataPresent"):
-                  print(f"  {k}: {json.dumps(d.get(k), ensure_ascii=False)}")
-              print("  uaDataLow:", json.dumps(d.get("uaDataLow"), ensure_ascii=False))
-              print("  uaDataHigh:", json.dumps(d.get("uaDataHigh"), ensure_ascii=False))
-              hp = os.path.join(out, "reports", tag + ".headers.json")
-              if os.path.exists(hp):
-                  print("  secChHeaders:", json.dumps(json.load(open(hp, encoding="utf-8")), ensure_ascii=False))
-              print("  webgl:", json.dumps(d.get("webgl"), ensure_ascii=False))
-              ft = d.get("fontsTrue") or []
-              print("  fontsTrue(%d): %s" % (len(ft), ", ".join(ft)))
-              ft2 = d.get("fontsTrue2") or []
-              print("  fontsTrue2(%d): %s" % (len(ft2), ", ".join(ft2)))
-              print("  fontWidths:", json.dumps(d.get("fontWidths"), ensure_ascii=False))
-              print("  fontMissingBaselineWidth:", d.get("fontsMissingBaselineWidth"))
-              print("  mediaDevices:", json.dumps(d.get("mediaDevices"), ensure_ascii=False))
-              print("  screenXY:", d.get("screenX"), d.get("screenY"), d.get("screenLeft"), d.get("screenTop"))
-              print("  documentClient:", d.get("clientWidth"), d.get("clientHeight"))
-              print("  visualViewport:", json.dumps(d.get("visualViewport"), ensure_ascii=False))
-              for k in ("uaDataLowError","uaDataHighError","webglError","fontsError","fonts2Error","mediaDevicesError"):
-                  if d.get(k): print(f"  {k}: {d[k]}")
-          for tag in ("win-direct", "switch-android-intent", "android-cold", "untrusted-cmdline"):
-              summarize(tag)
-          PY
-          } 2>&1 | tee "$OUT/summary.txt"
-
-          mark "Console 0.4.0 launch prefs (selftest reports)"
-          for f in "$OUT"/console-launch-prefs-*.xml; do
-            [ -s "$f" ] || continue
-            echo "--- $(basename "$f")"
-            sed 's/></>\n</g' "$f" | grep -oE 'name="rec_[^"]+"|<string[^>]*>.*</string>' | head -20 | cut -c1-2400
-          done | tee "$OUT/console-records.txt"
-
-          n_pass=$(grep -c . "$ASSERT_PASS" 2>/dev/null || true)
-          n_fail=$(grep -c . "$ASSERT_FAIL" 2>/dev/null || true)
-          echo "ASSERTIONS pass=$n_pass fail=$n_fail" | tee -a "$OUT/hardening-assertions.txt"
-          if [ "${n_fail:-0}" != "0" ]; then
-            echo "SMOKE RESULT: FAILED ($n_fail assertion(s) failed)" | tee -a "$OUT/hardening-assertions.txt"
-            cat "$ASSERT_FAIL" 2>/dev/null || true
-            exit 1
-          fi
-          echo "SMOKE RESULT: ALL ASSERTIONS PASSED (pass=$n_pass)" | tee -a "$OUT/hardening-assertions.txt"
-          echo "DONE at $(date -u +%FT%TZ)"
-          AURORA_EOF_RUN_SH
+          mark "final reports"
+          finish_reports
+          AURORA_EOF_RUN1
           chmod +x /tmp/aurora-smoke/run-smoke.sh
-          python3 -m py_compile /tmp/aurora-smoke/serve.py /tmp/aurora-smoke/ui.py
           bash -n /tmp/aurora-smoke/run-smoke.sh
-          echo "harness ready"
-
-      - name: Run API 34 emulator smoke tests
+      - name: Run API 34 single-APK console smoke
         id: emulator
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: 34
@@ -2053,226 +938,41 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
           script: bash /tmp/aurora-smoke/run-smoke.sh
-
       - name: Publish smoke summary to job summary
         if: always()
+        env:
+          WF_SHA: ${{ github.sha }}
+          WF_RUN_ID: ${{ github.run_id }}
+          WF_RUN_ATTEMPT: ${{ github.run_attempt }}
+          EMU_OUTCOME: ${{ steps.emulator.outcome }}
         run: |
           {
-            echo "### Android emulator smoke (API 34, google_apis, x86_64)"
-            echo "- workflow sha: \`${GITHUB_SHA:-unknown}\`, run: \`${GITHUB_RUN_ID:-unknown}\` attempt \`${GITHUB_RUN_ATTEMPT:-unknown}\`"
-            echo "- emulator step outcome: \`${{ steps.emulator.outcome }}\`"
+            echo "### Android single-APK embedded console smoke (API 34, google_apis, x86_64)"
+            echo "- workflow sha: ${WF_SHA:-unknown}, run: ${WF_RUN_ID:-unknown} attempt: ${WF_RUN_ATTEMPT:-unknown}"
+            echo "- emulator step outcome: ${EMU_OUTCOME:-unknown}"
             echo ""
             echo "#### Downloads"
             echo '```'
             cat /tmp/aurora-out/downloads.txt 2>/dev/null || echo "(downloads.txt missing)"
             echo '```'
-            echo "#### Probe summary"
+            echo "#### Assertions"
             echo '```'
-            cat /tmp/aurora-out/summary.txt 2>/dev/null || echo "(summary.txt missing - runtime probes did not reach summary)"
+            cat /tmp/aurora-out/hardening-assertions.txt 2>/dev/null || echo "(assertions summary missing)"
+            cat /tmp/aurora-out/assertions-failed.txt 2>/dev/null || true
             echo '```'
-            echo "#### Timeline"
+            echo "#### Timeline (tail)"
             echo '```'
-            cat /tmp/aurora-out/timeline.txt 2>/dev/null || echo "(timeline.txt missing)"
+            tail -60 /tmp/aurora-out/timeline.txt 2>/dev/null || echo "(timeline.txt missing)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "----- summary.txt -----"
-          cat /tmp/aurora-out/summary.txt 2>/dev/null || true
-          echo "----- timeline tail -----"
-          tail -30 /tmp/aurora-out/timeline.txt 2>/dev/null || true
-
+          echo "----- assertions -----"
+          cat /tmp/aurora-out/hardening-assertions.txt 2>/dev/null || true
+          cat /tmp/aurora-out/assertions-failed.txt 2>/dev/null || true
       - name: Upload emulator evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-emulator-smoke-run${{ github.run_id }}-attempt${{ github.run_attempt }}
-          path: /tmp/aurora-out
-          if-no-files-found: warn
-          retention-days: 14
-
-  export-package-smoke:
-    name: Console export/import package v1 smoke (API 34)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.export_smoke_only == true }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      ENV_A: ${{ inputs.env_a || 'env_01JQZPRBANDRD000000000000A' }}
-      ENV_B: ${{ inputs.env_b || 'env_01JQZPRBWNDWS000000000000B' }}
-      SMOKE_KS_PASS: "aurora-smoke-release-only"
-    steps:
-      - name: Checkout repository (read-only test inputs)
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Validate inputs and smoke script
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/aurora-out /tmp/aurora-apk
-          echo "env_a=$ENV_A env_b=$ENV_B"
-          [[ "$ENV_A" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_a"; exit 1; }
-          [[ "$ENV_B" =~ ^env_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo "bad env_b"; exit 1; }
-          test "$ENV_A" != "$ENV_B" || { echo "env_a and env_b must differ"; exit 1; }
-          python3 -m py_compile tools/console-smoke/export_package_smoke.py
-          {
-            echo "workflow_file=.github/workflows/test-android.yml"
-            echo "workflow_sha=${GITHUB_SHA:-unknown}"
-            echo "run_id=${GITHUB_RUN_ID:-unknown}"
-            echo "run_attempt=${GITHUB_RUN_ATTEMPT:-unknown}"
-            echo "event=${GITHUB_EVENT_NAME:-unknown}"
-            echo "ref=${GITHUB_REF:-unknown}"
-            echo "mode=export-package-smoke"
-            echo "env_a=$ENV_A"
-            echo "env_b=$ENV_B"
-            echo "emulator=API34 google_apis x86_64 pixel_5"
-          } | tee /tmp/aurora-out/run-meta.txt
-
-      - name: Enable KVM
-        run: |
-          set -euo pipefail
-          if [ ! -c /dev/kvm ]; then
-            echo "/dev/kvm is missing; nested virtualization is unavailable on this runner"
-            exit 1
-          fi
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo chmod 0666 /dev/kvm
-          test -r /dev/kvm && test -w /dev/kvm
-
-      - name: Set up JDK 17 for Console build
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Build Console debug + release from branch source and run unit tests
-        timeout-minutes: 22
-        run: |
-          set -euo pipefail
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          SDKMGR="$(command -v sdkmanager || true)"
-          [ -n "$SDKMGR" ] || SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          [ -x "$SDKMGR" ] || { echo "sdkmanager not found"; exit 1; }
-          (yes || true) | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-          "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" > /tmp/aurora-out/sdkmanager.log 2>&1 || {
-            echo "sdkmanager failed"; tail -60 /tmp/aurora-out/sdkmanager.log; exit 1; }
-          BT="$ANDROID_HOME/build-tools/35.0.0"
-          test -x "$BT/aapt2" || { echo "aapt2 missing under $BT"; ls "$ANDROID_HOME/build-tools" || true; exit 1; }
-          cd console
-          chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest \
-            > /tmp/aurora-out/console-build.log 2>&1 || {
-            echo "Console gradle build/test failed"; tail -160 /tmp/aurora-out/console-build.log; exit 1; }
-          ls -l app/build/outputs/apk/debug app/build/outputs/apk/release
-          cp app/build/outputs/apk/debug/app-debug.apk /tmp/aurora-apk/aurora-console-debug-smoke.apk
-          RELEASE_UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | sort | head -1)"
-          cp "$RELEASE_UNSIGNED" /tmp/aurora-apk/aurora-console-release-unsigned.apk
-          # 一次性 keystore 只为在模拟器上安装 release 烟雾包(不是发布签名,固定一次性口令不涉密)
-          keytool -genkeypair -keystore /tmp/aurora-apk/smoke-release.keystore \
-            -storepass "$SMOKE_KS_PASS" -keypass "$SMOKE_KS_PASS" -alias smoke \
-            -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Aurora Smoke,O=Smoke,C=US" \
-            > /tmp/aurora-out/keytool.log 2>&1
-          "$BT/apksigner" sign --ks /tmp/aurora-apk/smoke-release.keystore \
-            --ks-pass "pass:$SMOKE_KS_PASS" --key-pass "pass:$SMOKE_KS_PASS" --ks-key-alias smoke \
-            --out /tmp/aurora-apk/aurora-console-release-smoke.apk \
-            /tmp/aurora-apk/aurora-console-release-unsigned.apk
-          "$BT/apksigner" verify --verbose /tmp/aurora-apk/aurora-console-release-smoke.apk \
-            > /tmp/aurora-out/apksigner-verify-release.txt 2>&1
-          tail -5 /tmp/aurora-out/apksigner-verify-release.txt
-          python3 - <<'PYT' | tee /tmp/aurora-out/unit-tests.txt
-          import glob, xml.etree.ElementTree as ET
-          total = fail = err = skip = 0
-          suites = []
-          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
-              root = ET.parse(path).getroot()
-              t = int(root.attrib.get("tests", 0))
-              f = int(root.attrib.get("failures", 0))
-              e = int(root.attrib.get("errors", 0))
-              s = int(root.attrib.get("skipped", 0))
-              total += t; fail += f; err += e; skip += s
-              suites.append((root.attrib.get("name", "?"), t, f, e))
-          for name, t, f, e in suites:
-              print(f"suite {name}: tests={t} failures={f} errors={e}")
-          print(f"TOTAL tests={total} failures={fail} errors={err} skipped={skip}")
-          need = {"com.aurora.console.export.ExportPackageTest",
-                  "com.aurora.console.export.ExportPayloadTest",
-                  "com.aurora.console.export.ImportRulesTest"}
-          missing = sorted(need - {n for n, _, _, _ in suites})
-          if missing or fail or err or total == 0:
-              print("UNIT TEST GATE FAILED missing=", missing)
-              raise SystemExit(1)
-          print("unit test gate ok: export package v1 suites present, 0 failures")
-          PYT
-          sha256sum /tmp/aurora-apk/aurora-console-debug-smoke.apk /tmp/aurora-apk/aurora-console-release-smoke.apk \
-            | tee /tmp/aurora-out/smoke-apks-sha256.txt
-          ls -lh /tmp/aurora-apk/*.apk
-
-      - name: Run Console export/import smoke on API 34 emulator
-        id: emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        timeout-minutes: 20
-        env:
-          OUT: /tmp/aurora-out
-          APK_DIR: /tmp/aurora-apk
-          DEBUG_APK: /tmp/aurora-apk/aurora-console-debug-smoke.apk
-          RELEASE_APK: /tmp/aurora-apk/aurora-console-release-smoke.apk
-          CONSOLE_PKG: com.aurora.console
-          CONSOLE_ACT: com.aurora.console.MainActivity
-          REPO: ${{ github.workspace }}
-          AAPT2: /usr/local/lib/android/sdk/build-tools/35.0.0/aapt2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_5
-          cores: 4
-          ram-size: 4096
-          disable-animations: true
-          force-avd-creation: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
-          script: python3 "$REPO/tools/console-smoke/export_package_smoke.py"
-
-      - name: Publish export package smoke summary
-        if: always()
-        run: |
-          {
-            echo "### Console export/import encrypted package v1 smoke (API 34, google_apis, x86_64)"
-            echo "- workflow sha: \`${GITHUB_SHA:-unknown}\`, run: \`${GITHUB_RUN_ID:-unknown}\` attempt \`${GITHUB_RUN_ATTEMPT:-unknown}\`"
-            echo "- emulator step outcome: \`${{ steps.emulator.outcome }}\`"
-            echo ""
-            echo "#### Run meta"
-            echo '```'
-            cat /tmp/aurora-out/run-meta.txt 2>/dev/null || echo "(run-meta.txt missing)"
-            echo '```'
-            echo "#### Unit tests (Gradle :app:testDebugUnitTest)"
-            echo '```'
-            cat /tmp/aurora-out/unit-tests.txt 2>/dev/null || echo "(unit-tests.txt missing)"
-            echo '```'
-            echo "#### Export package smoke result"
-            echo '```'
-            cat /tmp/aurora-out/export-smoke/result.txt 2>/dev/null || echo "(result.txt missing - smoke did not finish)"
-            echo '```'
-            echo "#### Assertions"
-            echo '```'
-            cat /tmp/aurora-out/export-smoke/assertions.txt 2>/dev/null || echo "(assertions.txt missing)"
-            echo '```'
-            echo "#### Timeline (tail)"
-            echo '```'
-            tail -80 /tmp/aurora-out/export-smoke/timeline.txt 2>/dev/null || echo "(timeline.txt missing)"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "----- export-smoke result -----"
-          cat /tmp/aurora-out/export-smoke/result.txt 2>/dev/null || true
-          echo "----- export-smoke assertions -----"
-          cat /tmp/aurora-out/export-smoke/assertions.txt 2>/dev/null || true
-
-      - name: Upload export package smoke evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: console-export-package-smoke-run${{ github.run_id }}-attempt${{ github.run_attempt }}
+          name: android-single-apk-smoke-run${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: /tmp/aurora-out
           if-no-files-found: warn
           retention-days: 14
