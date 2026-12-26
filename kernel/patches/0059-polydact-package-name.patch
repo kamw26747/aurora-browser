@@ -1,0 +1,33 @@
+From 06033437f12864adab6d7379409b815c5e1e6d0b Mon Sep 17 00:00:00 2001
+From: C <agent@example.com>
+Date: Sat, 26 Dec 2026 01:06:27 +0000
+Subject: [PATCH] 0059: polydact package label (R3)
+
+Aurora(0059): add Android product identity for single-APK route (R3).
+
+The package/applicationId is switched to com.polydact.browser via the GN
+declare_arg chrome_public_manifest_package in kernel/args/aurora_*.gn
+(manifest template already parameterizes {{ manifest_package }}). This
+patch completes the visible identity by changing the launcher app_name
+resource from Chromium to Polydact. Java package names, runtime data
+identifiers and resources_package remain untouched.
+---
+ .../android/java/res_chromium_base/values/channel_constants.xml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/res_chromium_base/values/channel_constants.xml b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+index cc1f2a3..b18dec4 100644
+--- a/chrome/android/java/res_chromium_base/values/channel_constants.xml
++++ b/chrome/android/java/res_chromium_base/values/channel_constants.xml
+@@ -7,7 +7,7 @@ found in the LICENSE file.
+ 
+ <resources xmlns:android="http://schemas.android.com/apk/res/android">
+     <!-- The application name displayed to the user. -->
+-    <string name="app_name" translatable="false">Chromium</string>
++    <string name="app_name" translatable="false">Polydact</string>
+     <string name="bookmark_widget_title" translatable="false">Chromium bookmarks</string>
+     <string name="search_widget_title" translatable="false">Chromium search</string>
+     <string name="quick_action_search_widget_title" translatable="false">Chromium quick action search</string>
+-- 
+2.39.5
+

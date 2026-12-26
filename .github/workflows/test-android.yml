@@ -346,6 +346,10 @@ jobs:
                   line = "%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), fmt % args)
                   with open(os.path.join(OUT, "http-access.log"), "a", encoding="utf-8") as f:
                       f.write(line)
+              def end_headers(self):
+                  # 0059 probe: request high-entropy UA-CH headers on follow-up same-origin requests.
+                  self.send_header("Accept-CH", "Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Arch, Sec-CH-UA-Bitness")
+                  super().end_headers()
               def do_POST(self):
                   u = urlparse(self.path)
                   if u.path != "/report":
@@ -356,6 +360,10 @@ jobs:
                   safe = re.sub(r"[^A-Za-z0-9_.-]", "_", tag)[:80]
                   with open(os.path.join(OUT, "reports", safe + ".json"), "wb") as f:
                       f.write(body)
+                  sec_ch = {k: v for k, v in self.headers.items()
+                            if k.lower().startswith("sec-ch-ua") or k.lower() in ("user-agent", "accept-language")}
+                  with open(os.path.join(OUT, "reports", safe + ".headers.json"), "w", encoding="utf-8") as f:
+                      json.dump(sec_ch, f, ensure_ascii=False, indent=2)
                   with open(os.path.join(OUT, "reports", "index.log"), "a", encoding="utf-8") as f:
                       f.write("%s %s %d\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), safe, len(body)))
                   self.send_response(204)
@@ -480,7 +488,7 @@ jobs:
           ENV_B="${ENV_B:-env_01JQZPRBWNDWS000000000000B}"
           NAME_A="Probe-Android-A"
           NAME_B="Probe-Windows-B"
-          CHROME_PKG="org.chromium.chrome"
+          CHROME_PKG="com.polydact.browser"
           CHROME_ACT="org.chromium.chrome.browser.ChromeTabbedActivity"
           CONSOLE_PKG="com.aurora.console"
           CONSOLE_ACT="com.aurora.console.MainActivity"
@@ -545,7 +553,7 @@ jobs:
               adb exec-out su 0 cat "/data/data/$CONSOLE_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-$label.txt" 2>>"$OUT/switches-$label.err" || true
             fi
             adb exec-out run-as "$CONSOLE_PKG" ls -l "files/AuroraEnvs/$env" > "$OUT/switches-$label.ls.txt" 2>&1 || true
-            # kernel (Chrome 0040) writes its own copy under org.chromium.chrome filesDir; adb is root here
+            # kernel (Chrome 0040) writes its own copy under $CHROME_PKG filesDir; adb is root here
             adb exec-out su 0 cat "/data/data/$CHROME_PKG/files/AuroraEnvs/$env/aurora-env.switches" > "$OUT/switches-kernel-$label.txt" 2>"$OUT/switches-kernel-$label.err" || true
             adb shell "su 0 ls -l /data/data/$CHROME_PKG/files/AuroraEnvs/$env" 2>&1 | tr -d '\r' > "$OUT/switches-kernel-$label.ls.txt" || true
             # run-as prints "cat: ... No such file" on the same stream when the file is absent; do not treat that as switches
@@ -1305,6 +1313,9 @@ jobs:
                   print(f"  {k}: {json.dumps(d.get(k), ensure_ascii=False)}")
               print("  uaDataLow:", json.dumps(d.get("uaDataLow"), ensure_ascii=False))
               print("  uaDataHigh:", json.dumps(d.get("uaDataHigh"), ensure_ascii=False))
+              hp = os.path.join(out, "reports", tag + ".headers.json")
+              if os.path.exists(hp):
+                  print("  secChHeaders:", json.dumps(json.load(open(hp, encoding="utf-8")), ensure_ascii=False))
               print("  webgl:", json.dumps(d.get("webgl"), ensure_ascii=False))
               ft = d.get("fontsTrue") or []
               print("  fontsTrue(%d): %s" % (len(ft), ", ".join(ft)))

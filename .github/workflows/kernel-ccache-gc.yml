@@ -11,6 +11,19 @@ on:
         required: true
         default: 'main'
         type: string
+      arch:
+        description: '架构:arm64 -> ccache-<rev>;x64 -> ccache-<rev>-x64'
+        required: true
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - x64
+      merge_shards:
+        description: '把主车道 + s1..sK 合并成主车道新 base 的去重迁移(K=2~16);0=关闭,只做普通 compact'
+        required: true
+        default: '0'
+        type: string
       keep_days:
         description: '保留最近多少天的其他修订 Release(ccache-*/aurora-*)'
         required: true
@@ -23,8 +36,9 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   CHROMIUM_REV: ${{ inputs.chromium_rev }}
-  CCACHE_RELEASE: ccache-${{ inputs.chromium_rev }}
+  CCACHE_RELEASE: ${{ inputs.arch == 'arm64' && format('ccache-{0}', inputs.chromium_rev) || format('ccache-{0}-{1}', inputs.chromium_rev, inputs.arch) }}
   APK_RELEASE: aurora-${{ inputs.chromium_rev }}
+  MERGE_SHARDS: ${{ inputs.merge_shards }}
 
 jobs:
   compact:
@@ -36,7 +50,14 @@ jobs:
       - name: Install zstd
         run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd
 
+      # 一次性去重迁移:把主车道 + s1..sK 的重复内容合并成主车道的新 base,
+      # state.json 写入 consolidated_lanes;之后 restore 只拉主车道,分片车道按需增量。
+      - name: Consolidate shard lanes into main
+        if: inputs.merge_shards != '0'
+        run: bash scripts/consolidate_ccache_lanes.sh
+
       - name: Compact base + deltas
+        if: inputs.merge_shards == '0'
         run: |
           set -euo pipefail
           REL="$CCACHE_RELEASE"
@@ -85,6 +106,10 @@ jobs:
           for rel in json.load(open(sys.argv[1])):
               tag = rel["tagName"]
               if tag in current:
+                  continue
+              # 当前修订的分片车道(ccache-<rev>[-arch]-sN)不删:其 gen 被主车道
+              # consolidated_lanes 引用,删掉后重建会让 gen 归零而被误判为已覆盖。
+              if tag.startswith(os.environ["CCACHE_RELEASE"] + "-s"):
                   continue
               if not (tag.startswith("ccache-") or tag.startswith("aurora-")):
                   continue

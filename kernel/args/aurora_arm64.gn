@@ -6,6 +6,9 @@
 target_os = "android"
 target_cpu = "arm64"
 
+# ---- Android 身份(R3 单 APK 路线):包名与 label(0059 label 由补丁切换) ----
+chrome_public_manifest_package = "com.polydact.browser"
+
 # ---- 体积与时间:非 official,避免 ThinLTO/PGO/orderfile ----
 is_debug = false
 is_component_build = false
