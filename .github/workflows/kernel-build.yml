@@ -67,7 +67,7 @@ on:
           - 'false'
           - 'true'
       shards:
-        description: '并行分片数(1=串行 stage 接力;2~16=对象级分片并行;-K=热缓存轮跳过分片阶段,直接由 build 段合并主车道+s1..sK 车道编译)'
+        description: '并行分片数(1=串行 stage 接力;2~16=对象级分片并行;-K=热缓存轮跳过分片阶段,直接由 build 段合并主车道+s1..sK 车道编译;主车道已 consolidated 后,被覆盖的分片车道 restore 会自动跳过)'
         required: true
         default: '1'
         type: string
@@ -476,6 +476,8 @@ jobs:
 
       # 还原 ccache(主车道 + shards>1 时 s1..sK 全部分片车道)与拉取 Chromium 并行。
       # shards 为负值(-K)时由 gate 跳过 shard 阶段,这里仍按绝对值 K 还原全部车道。
+      # 主车道 state 带 consolidated_lanes 时,restore_ccache_lanes.sh 会自动跳过已被
+      # 主车道 base 覆盖的分片车道,只增量拉取 gen 更高的分片 delta(日志里 skipped_lanes)。
       - name: Restore ccache & fetch Chromium (parallel)
         if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
         env:
@@ -613,8 +615,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 分片模式(shards != 1,含负值 -K):把各分片车道的 manifest 一并视为
-          # "已覆盖条目",避免把车道里已经存在的缓存条目当新条目重复打包进主车道
+          # 分片模式(shards != 1,含负值 -K):把各分片车道的 manifest 传给主车道。
+          # 旧 state(无 consolidated_lanes):作为"已覆盖条目"求并集,避免重复打包;
+          # 已 consolidated 的主车道:改为"吸收模式"——把分片新增条目打进主车道 delta,
+          # 并在全部覆盖后推进 consolidated_lanes,下次 restore 直接跳过分片车道。
           EXTRA_MANIFESTS=()
           if [ "${{ inputs.shards }}" != "1" ] && [ -n "${{ inputs.shards }}" ]; then
             shopt -s nullglob

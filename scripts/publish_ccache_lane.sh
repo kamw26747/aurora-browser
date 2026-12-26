@@ -16,6 +16,10 @@
 #      已有条目重复打包进 delta,也避免用旧 state.json 覆盖别人的 delta 记录。
 #   2) 把本车道当前 manifest 与 extra-manifest(主车道合并 s1..sK;分片车道合并 main)
 #      求并集作为"已覆盖条目",只打包真正新增的 ccache 条目。
+#      例外(主车道已合并分片后,state 带 consolidated_lanes):主车道把 extra-manifest
+#      当作"待吸收的分片增量"而不是旧覆盖——只对比主车道自己的 manifest,把分片新增
+#      条目一并打进主车道 delta;若该分片 manifest 的条目已全部被主车道新 manifest
+#      覆盖,则把 consolidated_lanes[分片] 推进到该分片的 gen,下次 restore 直接跳过它。
 #   3) added=0 时不写 manifest、不上传任何资产(不制造孤儿 manifest,不空改 state)。
 #   4) 上传前再核对一次远端 state 的 gen 仍等于本次 pack 的基线;若期间被别的 run
 #      推进,丢弃本次产物、基于新基线重打(最多 3 次),避免 --clobber 互相覆盖丢 delta。
@@ -78,9 +82,25 @@ fi
 PREV_GEN="$REMOTE_GEN"
 GEN=$((PREV_GEN + 1))
 
+# 主车道 state 是否已合并分片(带 consolidated_lanes):是则 extra-manifest 走吸收模式
+is_absorb() {
+  python3 -c 'import json,sys
+try:
+    st = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if st.get("consolidated_lanes") else 1)' "$DL/state.json"
+}
+
 for attempt in 1 2 3; do
+  ABSORB=0
+  if [ "$LANE" = "main" ] && is_absorb; then
+    ABSORB=1
+    echo "lane $LANE: absorb mode(主车道 state 已 consolidated_lanes,分片 manifest 作为待吸收增量)"
+  fi
   # ---- 选本车道的旧 manifest:优先用与 PREV_GEN 匹配的远端 manifest ----
   MANIFEST_IN=()
+  ABSORB_MF=()
   LOCAL_MF="$RUNNER_TEMP/manifests/$LANE.json"
   if [ "$PREV_GEN" -gt 0 ]; then
     if [ ! -f "$LOCAL_MF" ] || [ "$(manifest_gen "$LOCAL_MF")" != "$PREV_GEN" ]; then
@@ -96,7 +116,12 @@ for attempt in 1 2 3; do
     [ -f "$LOCAL_MF" ] && MANIFEST_IN+=("$LOCAL_MF")
   fi
   for mf in "$@"; do
-    [ -f "$mf" ] && MANIFEST_IN+=("$mf")
+    [ -f "$mf" ] || continue
+    if [ "$ABSORB" -eq 1 ]; then
+      ABSORB_MF+=("$mf")
+    else
+      MANIFEST_IN+=("$mf")
+    fi
   done
 
   OLD_MANIFEST=""
@@ -118,6 +143,36 @@ for attempt in 1 2 3; do
   if [ "$ADDED" -eq 0 ]; then
     echo "lane $LANE: 没有新增 ccache 条目(added=0),跳过上传"
     exit 0
+  fi
+
+  # 吸收模式:若分片 manifest 的条目已全部被主车道新 manifest 覆盖,推进 consolidated_lanes
+  if [ "$ABSORB" -eq 1 ] && [ "${#ABSORB_MF[@]}" -gt 0 ]; then
+    ABSORBED="$(python3 - "$OUT/state.json" "$OUT/manifest-$(printf '%04d' "$GEN").json" "${ABSORB_MF[@]}" <<'PYABSORB'
+import json, os, sys
+state_path, manifest_path, *mfs = sys.argv[1:]
+state = json.load(open(state_path))
+cum = set(json.load(open(manifest_path)).get("entries", {}))
+cl = state.setdefault("consolidated_lanes", {})
+changed = []
+for mf in mfs:
+    try:
+        m = json.load(open(mf))
+    except Exception:
+        continue
+    lane = os.path.basename(mf)[:-5]
+    gen = int(m.get("gen", 0))
+    entries = set(m.get("entries", {}))
+    if gen > int(cl.get(lane, 0)) and entries <= cum:
+        cl[lane] = gen
+        changed.append(f"{lane}={gen}")
+if changed:
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2, sort_keys=True)
+        f.write("\n")
+print(",".join(changed))
+PYABSORB
+)"
+    echo "lane $LANE: absorbed shard manifests: ${ABSORBED:-none}"
   fi
 
   # ---- 上传前核对:远端 state 的 gen 必须仍等于本次 pack 的基线 PREV_GEN ----
