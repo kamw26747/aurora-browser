@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
  * 布局(全部在应用私有目录,任何环境数据都不写 SharedPreferences):
  *   <filesDir>/AuroraProfiles/<envId>/                        每个环境独立的 Chromium Profile 目录
  *   <filesDir>/AuroraProfiles/<envId>/aurora-env.switches     内核落盘的指纹开关清单(已剥代理凭据)
- *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches         M1 旧清单路径(只读兼容,首开迁移到新路径)
+ *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches         M1 旧清单路径(只读迁移源;新路径存在后不再读取)
  *   <filesDir>/AuroraEnvs/<envId>/snapshot.json               标签快照(管理台只读;路径保持不变)
  *   <filesDir>/AuroraEnvs/registry.json                       环境注册表(管理台维护,唯一真值)
  *   <filesDir>/aurora/pending_env.json                        管理台→内核一次性请求(内核读后即删)
@@ -101,23 +101,22 @@ public final class AuroraEnvFiles {
     /**
      * 读取某环境落盘的开关清单(每行一条,忽略空行与 # 注释)。
      *
-     * 新路径 AuroraProfiles/<envId>/aurora-env.switches 与 M1 旧路径
-     * AuroraEnvs/<envId>/aurora-env.switches 都可能是真值:取 mtime 更新的一份,
-     * 由调用方在冷启时原子写回新路径完成首开迁移(旧文件保留,供回滚/老管理台读取)。
+     * Aurora(0065): 只认新路径 AuroraProfiles/<envId>/aurora-env.switches;新路径不存在时才
+     * 只读旧路径 AuroraEnvs/<envId>/aurora-env.switches 作为迁移源,并把原文原子写一份到
+     * 新路径(只迁移一次,旧文件保留给回滚/老管理台读取)。新路径一旦存在就不再比较 mtime、
+     * 不再读旧路径,避免新旧路径按 mtime 来回覆盖形成循环。迁移写失败时本次仍返回旧路径内容
+     * (旧路径保持只读,下次再试迁移)。
      */
     public static String[] readSwitches(File filesDir, String envId) {
         if (!isStrictEnvId(envId)) return null;
         File next = switchesFile(filesDir, envId);
-        File legacy = legacySwitchesFile(filesDir, envId);
-        File source = null;
-        if (next.isFile() && legacy.isFile()) {
-            source = next.lastModified() >= legacy.lastModified() ? next : legacy;
-        } else if (next.isFile()) {
-            source = next;
-        } else if (legacy.isFile()) {
+        boolean fromLegacy = !next.isFile();
+        File source = next;
+        if (fromLegacy) {
+            File legacy = legacySwitchesFile(filesDir, envId);
+            if (!legacy.isFile()) return null;
             source = legacy;
         }
-        if (source == null) return null;
         String text = readText(source, MAX_SWITCHES_BYTES);
         if (text == null) return null;
         List<String> lines = new ArrayList<>();
@@ -126,7 +125,15 @@ public final class AuroraEnvFiles {
             if (line.isEmpty() || line.charAt(0) == '#') continue;
             lines.add(line);
         }
-        return lines.isEmpty() ? null : lines.toArray(new String[0]);
+        if (lines.isEmpty()) return null;
+        if (fromLegacy) {
+            if (atomicWrite(next, text)) {
+                Log.i(TAG, "migrated legacy switches env=" + envId + " -> " + next);
+            } else {
+                Log.w(TAG, "legacy switches migration failed env=" + envId);
+            }
+        }
+        return lines.toArray(new String[0]);
     }
 
     /**

@@ -1,0 +1,80 @@
+From 91bea9f09caaab601ff0ad30bf8adf098583bf7e Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 14:41:22 +0000
+Subject: [PATCH] Aurora(0066): sync kernel comments with single-APK control
+ plane docs
+
+Update AsyncInitializationActivity comments to match 0063~0065 behavior:
+pending_env.json is the only control entry, legacy AuroraEnvs switches
+are read-only migration sources, close replaces STOP_ENV, AndroidMultiprofile
+is enabled before FeatureList init, and status schema uses bootstrap +
+selfTest{reported}. Repo README/kernel README wording is synced in the
+same change set.
+---
+ .../init/AsyncInitializationActivity.java     | 25 +++++++++++--------
+ 1 file changed, 14 insertions(+), 11 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index f697ae1..1b74db5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -110,10 +110,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // --user-data-dir 指到 <envId>/profile,让 0003/0004b 按 Profile 目录树读清单,
+     // 同时每个环境拥有独立持久化的 Profile。
+     //
+-    // Aurora(0061): M2 内核控制面落地后,首选控制入口是 <filesDir>/aurora/pending_env.json
+-    // (管理台原子写、内核读后即删),旧 extras 仅作过渡兼容;清单/Profile 目录统一到
+-    // <filesDir>/AuroraProfiles/<envId>/(旧清单路径按 mtime 兼容读取并首开迁移),
+-    // 运行状态写 <filesDir>/aurora/status/<envId>.json。
++    // Aurora(0061→0065): M2 内核控制面落地后,唯一控制入口是 <filesDir>/aurora/pending_env.json
++    // (管理台原子写、内核读后即删);清单/Profile 目录统一到 <filesDir>/AuroraProfiles/<envId>/
++    // (旧 AuroraEnvs 清单只读迁移一次写新路径,之后只认新路径),
++    // 运行状态写 <filesDir>/aurora/status/<envId>.json(0065 起含 bootId 与
++    // bootstrap/selfTest 拆字段,详见 AuroraEnvStatusStore)。
+     //
+     // 时机说明:Chrome 的 Application(SplitCompatApplication 的 attachBaseContext)会
+     // 早于 Activity 加载原生库并把 CommandLine 切到 native(FeatureList 初始化);
+@@ -406,8 +407,8 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         TraceEvent.begin("AsyncInitializationActivity.onCreate()");
+         // Aurora(0044): Console 的"停止环境"在进程已被系统回收时到达会冷启动本 Activity,
+         // 这里立即收尾退出,不初始化浏览器 UI。正常运行时由 onNewIntent 路径处理。
+-        // Aurora(0061): 统一控制入口 pending_env.json 在 onCreate 最前消费一次(读后即删);
+-        // 冷启的 close 请求与旧 STOP_ENV 动作一样立即收尾退出,不初始化浏览器 UI。
++        // Aurora(0061→0063): 统一控制入口 pending_env.json 在 onCreate 最前消费一次(读后即删);
++        // 冷启的 close 请求(0063 起取代旧 STOP_ENV 广播)立即收尾退出,不初始化浏览器 UI。
+         AuroraPendingEnv.Request auroraPending = auroraPendingRequest(this);
+         if (abortAuroraStopOnColdStart(getIntent(), auroraPending)) {
+             TraceEvent.end("AsyncInitializationActivity.onCreate()");
+@@ -567,8 +568,8 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         String envId;
+         String[] switches;
+         if (pendingEnvId != null) {
+-            // Aurora(0061): pending_env.json 优先于旧 extras;清单从磁盘取(AuroraProfiles
+-            // 新路径,旧 AuroraEnvs 路径按 mtime 兼容读取),不在 Intent 里重复携带。
++            // Aurora(0061→0063): pending_env.json 是唯一控制入口(旧 extras 已删);清单从磁盘取
++            // (AuroraProfiles 新路径,旧 AuroraEnvs 路径仅在迁移时只读一次),不在 Intent 里重复携带。
+             envId = pendingEnvId;
+             switches = AuroraEnvFiles.readSwitches(context.getFilesDir(), envId);
+             if (switches == null) {
+@@ -796,13 +797,15 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 return true;
+             }
+             if (sAuroraEnvApplied && pending.envId.equals(sAuroraEnvId)) {
+-                // 同环境 open/focus:已在当前窗口,刷新状态即可(窗口聚焦在 0062 接入多窗口)。
++                // 同环境 open/focus:已在当前窗口,按 0065 口径整体重建 running 状态即可
++                // (跨环境窗口聚焦见 0062/0064 多窗口路径)。
+                 AuroraEnvStatusStore.refreshRunning(activity, pending.envId);
+                 return true;
+             }
+             if (sAuroraEnvApplied) {
+-                // Aurora(0062): 目标 Profile 已在本进程加载且多实例布局就绪时,直接经编排器
+-                // 聚焦其窗口(没有则新建带 Profile token 的窗口),不杀进程、不重启。
++                // Aurora(0062→0064): AndroidMultiprofile 已在 FeatureList 初始化前打开;
++                // 目标 Profile 已在本进程加载且多实例布局就绪时,直接经编排器聚焦其窗口
++                // (没有则新建带 Profile token 的窗口),不杀进程、不重启;未加载则走下面冷启。
+                 if (tryFocusAuroraProfileWindow(activity, pending.envId)) {
+                     AuroraEnvStatusStore.refreshRunning(activity, pending.envId);
+                     return true;
+-- 
+2.39.5
+

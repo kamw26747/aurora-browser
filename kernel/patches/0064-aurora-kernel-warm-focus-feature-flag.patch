@@ -1,0 +1,177 @@
+From b873ae70e8af544f5f844a256f47c71f456dfcc1 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 14:40:15 +0000
+Subject: [PATCH] Aurora(0064): enable AndroidMultiprofile before FeatureList
+ init
+
+Move the --enable-features=AndroidMultiprofile merge to
+SplitChromeApplication.performBrowserProcessPreloading() (before
+loadNativeLibraryAndInitFeatureList), gated to Aurora env launches by
+filesDir markers so plain Chrome starts are unchanged. Activity.onCreate
+was too late: FeatureList had already been initialized, so
+ChromeFeatureList.sAndroidMultiprofile.isEnabled() was false at runtime
+and the warm focus path in tryFocusAuroraProfileWindow was dead code.
+
+Also guard MultiInstanceOrchestratorFactory.getInstance() in
+tryFocusAuroraProfileWindow with a RuntimeException catch so warm focus
+falls back to dispatchAuroraRelaunch cold start instead of crashing.
+---
+ .../browser/SplitChromeApplication.java       | 46 +++++++++++++++++
+ .../init/AsyncInitializationActivity.java     | 50 ++++++++-----------
+ 2 files changed, 68 insertions(+), 28 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java
+index d4e1bc7..3402f04 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/SplitChromeApplication.java
+@@ -38,6 +38,7 @@ import org.chromium.chrome.modules.on_demand.OnDemandModule;
+ import org.chromium.components.variations.VariationsSwitches;
+ import org.chromium.components.variations.firstrun.VariationsSeedFetcher;
+ 
++import java.io.File;
+ import java.util.Set;
+ import java.util.concurrent.CountDownLatch;
+ 
+@@ -315,6 +316,16 @@ public class SplitChromeApplication extends SplitCompatApplication {
+                     }
+                 });
+ 
++        // Aurora(0064): AndroidMultiprofile 必须在 FeatureList 初始化之前进入 CommandLine。
++        // 0062 曾把 --enable-features 追加放在 Activity.onCreate,但浏览器进程的 FeatureList 早在
++        // 这里(SplitCompatApplication.attachBaseContext -> performBrowserProcessPreloading)就
++        // 初始化完了,导致 ChromeFeatureList.sAndroidMultiprofile.isEnabled() 运行时恒为 false,
++        // 暖进程窗口聚焦/新建整条路径变成死代码。这里只对 Aurora 环境启动(存在 pending_env.json
++        // 或已有 AuroraProfiles/<envId> 目录)提前合并该特性,普通 Chrome 启动行为不变。
++        // 注意:SplitChromeApplication 属 base 模块,isolated splits 下不能直接引用 chrome split
++        // 里的 AuroraEnvFiles,因此用 filesDir 路径存在性做门控,不新增跨模块依赖。
++        enableAuroraAndroidMultiprofileIfNeeded(context);
++
+         loadNativeLibraryAndInitFeatureList();
+ 
+         // Warm up the class loader after initializing the feature list, because the constructor of
+@@ -413,4 +424,39 @@ public class SplitChromeApplication extends SplitCompatApplication {
+             }
+         }
+     }
++    /** Aurora(0064): 是否 Aurora 环境启动(仅用 filesDir 路径判断,不引用 chrome split 类)。 */
++    private static boolean isAuroraEnvLaunch(Context context) {
++        try {
++            File filesDir = context.getFilesDir();
++            if (filesDir == null) return false;
++            if (new File(new File(filesDir, "aurora"), "pending_env.json").isFile()) return true;
++            File profiles = new File(filesDir, "AuroraProfiles");
++            File[] children = profiles.listFiles();
++            if (children == null) return false;
++            for (File child : children) {
++                if (child.isDirectory()) return true;
++            }
++        } catch (RuntimeException e) {
++            return false;
++        }
++        return false;
++    }
++
++    /** Aurora(0064): FeatureList 初始化前把 AndroidMultiprofile 合并进 --enable-features(去重)。 */
++    private static void enableAuroraAndroidMultiprofileIfNeeded(Context context) {
++        if (!isAuroraEnvLaunch(context)) return;
++        CommandLine commandLine = CommandLine.getInstance();
++        String current = commandLine.getSwitchValue("enable-features");
++        if (current == null) current = "";
++        for (String token : current.split(",")) {
++            String name = token.trim();
++            int lt = name.indexOf('<');
++            if (lt >= 0) name = name.substring(0, lt);
++            if ("AndroidMultiprofile".equals(name)) return;
++        }
++        commandLine.appendSwitchWithValue(
++                "enable-features",
++                current.isEmpty() ? "AndroidMultiprofile" : current + ",AndroidMultiprofile");
++    }
++
+ }
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index e7753cb..2c5b7eb 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -133,8 +133,6 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private static final String AURORA_USER_DATA_DIR_SWITCH = "user-data-dir";
+     // Aurora(0062): 单 APK 单进程多 regular Profile wiring。
+     private static final String AURORA_PROFILE_DIRECTORY_SWITCH = "profile-directory";
+-    private static final String AURORA_ENABLE_FEATURES_SWITCH = "enable-features";
+-    private static final String AURORA_FEATURE_ANDROID_MULTIPROFILE = "AndroidMultiprofile";
+     // Aurora(0054): 代理凭据(userinfo)不落盘,完整值只留在进程命令行。
+     private static final String AURORA_PROXY_SWITCH_PREFIX = "--fingerprint-proxy=";
+     private static final String AURORA_PROXY_SWITCH_NAME = "fingerprint-proxy";
+@@ -546,9 +544,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // 所有 Aurora Chrome 启动都跳过首次运行引导;Chrome 自身的 CommandLine 开关由
+         // FirstRunFlowSequencer.checkIfFirstRunIsNecessary() 读取。
+         appendAuroraChromeSwitch(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE);
+-        // Aurora(0062): 单进程多 Profile 由 AndroidMultiprofile 门控(默认关),Aurora 启动
+-        // 显式打开并与已有 --enable-features 值合并(不覆盖)。
+-        appendAuroraFeature(AURORA_FEATURE_ANDROID_MULTIPROFILE);
++        // Aurora(0064): --enable-features=AndroidMultiprofile 已前移到
++        // SplitChromeApplication.performBrowserProcessPreloading()(FeatureList 初始化之前);
++        // Activity.onCreate 阶段再追加已经晚于 FeatureList 初始化,不再在这里重复追加。
+         // Aurora(0041): Chrome 层遥测/后台外联默认关闭(所有 Aurora Chrome 启动,
+         // 与 Shell 形态 0023 的目标一致;在浏览器主进程启动前追加,ChromeMain 与各
+         // 服务初始化时读取):
+@@ -681,26 +679,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         }
+     }
+ 
+-    /** Aurora(0062): 向 --enable-features 合并追加一个特性名(已存在则不变)。 */
+-    private static void appendAuroraFeature(String featureName) {
+-        CommandLine commandLine = CommandLine.getInstance();
+-        String current = commandLine.getSwitchValue(AURORA_ENABLE_FEATURES_SWITCH);
+-        if (current == null) current = "";
+-        for (String token : current.split(",")) {
+-            String name = token.trim();
+-            int lt = name.indexOf('<');
+-            if (lt >= 0) name = name.substring(0, lt);
+-            if (featureName.equals(name)) return;
+-        }
+-        commandLine.appendSwitchWithValue(
+-                AURORA_ENABLE_FEATURES_SWITCH,
+-                current.isEmpty() ? featureName : current + "," + featureName);
+-    }
+-
+     /**
+-     * Aurora(0062): 暖进程里聚焦/新建已加载环境 Profile 的窗口。只在 AndroidMultiprofile
+-     * 已启用、多实例 API31 布局就绪且目标 Profile 已加载时执行;否则返回 false 交回冷启路径
+-     * (--profile-directory=<envId> 只能在进程启动时生效)。
++     * Aurora(0062→0064): 暖进程里聚焦/新建已加载环境 Profile 的窗口。只在 AndroidMultiprofile
++     * 已启用(0064 起在 SplitChromeApplication 的 FeatureList 初始化前提前写入,运行时为 true)、
++     * 多实例 API31 布局就绪且目标 Profile 已加载时执行;否则返回 false 交回冷启路径
++     * (--profile-directory=<envId> 只能在进程启动时生效)。编排器未初始化/调用异常时同样返回
++     * false,由调用方走 dispatchAuroraRelaunch 冷启,不让热路径崩溃。
+      */
+     private static boolean tryFocusAuroraProfileWindow(
+             AsyncInitializationActivity activity, String envId) {
+@@ -717,10 +701,20 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             }
+         }
+         if (target == null) return false;
+-        boolean opened =
+-                MultiInstanceOrchestratorFactory.getInstance()
+-                        .focusExistingWindowOrCreateNewForProfile(
+-                                activity, target, NewWindowAppSource.UNKNOWN);
++        boolean opened;
++        try {
++            opened =
++                    MultiInstanceOrchestratorFactory.getInstance()
++                            .focusExistingWindowOrCreateNewForProfile(
++                                    activity, target, NewWindowAppSource.UNKNOWN);
++        } catch (RuntimeException e) {
++            Log.w(
++                    AURORA_TAG,
++                    "multi-profile focus failed env=%s: %s",
++                    envId,
++                    String.valueOf(e));
++            return false;
++        }
+         if (opened) {
+             Log.i(AURORA_TAG, "multi-profile window focused/created env=%s", envId);
+         }
+-- 
+2.39.5
+

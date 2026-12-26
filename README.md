@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**main 主线已切 `chrome_public_apk`(Aurora Chrome,M2a 单槽),48 条补丁(`0001`~`0046`,含 0040~0046 Chrome 环境引导/遥测关闭/PDF 对齐/命令行兼容/换环境握手/标签隔离/冷启动停止修复)在锁定基线 `b31e66e` 上顺序重放通过;Console 0.4.0 通过标记识别 Aurora Chrome 并按环境启动(每个环境独立 Profile/清单,指纹 9 段、通知/摄像头/麦克风权限、getUserMedia、多标签、下载上传已在 ReDroid 实测;creepjs `like headless` 19%)。Shell 41 补丁产物(`aurora-core-*`)保留作回退。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
+> 当前状态:**`main` 主线已切 `chrome_public_apk`(Aurora Chrome,M2a 单槽);M2 单 APK 路线在 `m/single-apk` 分支推进(内嵌管理台 + 单进程多 Profile),补丁队列已到 68 条(`0001`~`0066`,含 0040~0066 环境引导/换环境握手/标签隔离/多 Profile 控制面与暖聚焦/单 APK 收口/状态健壮性),全部在锁定基线 `b31e66e` 上顺序重放通过。M2 内核侧 0064~0066 与管理台侧 PR #15 已处理暖聚焦 feature 时机、`selfTest` 假阳性、状态 `bootId`/`windowCount`/迁移循环与删除环境 Profile 目录残留;尚未做真机重建与模拟器冒烟。Shell 41 补丁产物(`aurora-core-*`)保留作回退。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
 
 ## 文档
 
@@ -111,7 +111,7 @@ Actions → **kernel-relay** → Run workflow:
 1. ~~推到公开 GitHub 跑 Phase 0~~ ✅ 已推送;接力实测值持续回填 docs/03 的 E1~E7。
 2. 写 `0003`(把 15 个开关从全局透传改成按 env 注入渲染进程),随后移植 `002`(UA/UA-CH)与 `018`(时区),在真机上验"渲染进程/Worker/请求头三处一致"。
 3. 批量移植 Canvas / 几何 / WebGL / Audio / 字体 / 硬件,再取 Cromite 补 WebRTC 与 DoH。
-4. ~~M2 切 `chrome_public_apk`~~ ✅ P4 已合主线;下一步 M2b 双槽并行(0034/0035 迁移到 Chrome)与 R6 Console 产品化(导入导出/代理池/模板)。
+4. ~~M2 切 `chrome_public_apk`~~ ✅ P4 已合主线;M2 单 APK(内嵌管理台 + 单进程多 Profile)补丁 0060~0066 已落在 `m/single-apk` 分支并完成静态校验,待重建 x64 内核与模拟器冒烟验收(暖聚焦仅在目标 Profile 已加载时命中,否则仍冷启);后续再推进 R6 Console 产品化(导入导出/代理池/模板)。
 
 ## 许可证
 

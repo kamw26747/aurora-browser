@@ -1,0 +1,67 @@
+From 47eaa97797fb7a208bc36ed025ad423a2d1e439b Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 14:40:21 +0000
+Subject: [PATCH] Aurora(0065): sweep and clean deleted env Profile dirs on
+ every cold start
+
+Extract sweepAuroraOrphansOnce() and also run it on the cold-start
+pending close path so a deleted env's AuroraProfiles/<envId> directory
+(and stale status file) is removed on the next launch even when that
+launch only handles a close request. Paired with the AuroraEnvStatusStore
+and AuroraEnvFiles status/migration fixes in kernel/aurora/java.
+---
+ .../init/AsyncInitializationActivity.java     | 23 ++++++++++++++-----
+ 1 file changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 2c5b7eb..f697ae1 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -591,13 +591,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "invalid envId, ignoring env launch: %s", envId);
+             return false;
+         }
+-        // Aurora(0061): 冷启时兜底清理已删除环境的遗留数据(AuroraProfiles 目录 / 旧目录 /
++        // Aurora(0061→0065): 冷启时兜底清理已删除环境的遗留数据(AuroraProfiles 目录 / 旧目录 /
+         // 状态文件),以 registry.json 为真值;每个进程只扫一次。
+-        if (!sAuroraOrphanSweepDone) {
+-            sAuroraOrphanSweepDone = true;
+-            int swept = AuroraEnvFiles.sweepOrphans(context.getFilesDir());
+-            if (swept > 0) Log.i(AURORA_TAG, "swept orphan env data entries=%d", swept);
+-        }
++        sweepAuroraOrphansOnce(context);
+         // Aurora(0061): 每环境独立 Profile 目录统一到 <filesDir>/AuroraProfiles/<envId>。
+         File profileDir = AuroraEnvFiles.profileDir(context.getFilesDir(), envId);
+         if (!AuroraEnvFiles.makeOwnerOnlyDir(profileDir)) {
+@@ -660,6 +656,18 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return true;
+     }
+ 
++    /**
++     * Aurora(0065): 每个进程只扫一次已删除环境的遗留数据(含 AuroraProfiles/<envId> 目录)。
++     * 冷启应用环境与冷启处理 pending close 两条路径都会调用,保证管理台删除环境后下一次
++     * 启动一定会清掉其 Profile 目录,而不是只在成功应用新环境时才清。
++     */
++    private static void sweepAuroraOrphansOnce(Context context) {
++        if (sAuroraOrphanSweepDone) return;
++        sAuroraOrphanSweepDone = true;
++        int swept = AuroraEnvFiles.sweepOrphans(context.getFilesDir());
++        if (swept > 0) Log.i(AURORA_TAG, "swept orphan env data entries=%d", swept);
++    }
++
+     /** Aurora(0061): 读取并缓存本进程唯一一次 pending_env.json 请求(读后即删)。 */
+     private static @Nullable AuroraPendingEnv.Request auroraPendingRequest(Context context) {
+         if (!sAuroraPendingConsumed) {
+@@ -736,6 +744,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         boolean pendingClose = pending != null && pending.isClose();
+         if (!pendingClose) return false;
+         AuroraEnvStatusStore.writeStopped(this, pending.envId);
++        // Aurora(0065): 先落 stopped 再扫孤儿;若该 env 已从 registry 删除,顺带清掉它的
++        // AuroraProfiles/<envId> 与残留状态文件。
++        sweepAuroraOrphansOnce(this);
+         Log.i(AURORA_TAG, "pending close requested on cold start, finishing");
+         abortAuroraLaunchOnCreate();
+         return true;
+-- 
+2.39.5
+
