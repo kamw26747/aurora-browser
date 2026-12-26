@@ -1,0 +1,352 @@
+From 6627b091aaaa1fc4a458acd0758eb4e378eed571 Mon Sep 17 00:00:00 2001
+From: aurora <aurora@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:11:21 +0000
+Subject: [PATCH] Aurora(0061): kernel pending_env control plane and
+ AuroraProfiles layout
+
+---
+ chrome/android/chrome_java_sources.gni        |   7 +
+ .../init/AsyncInitializationActivity.java     | 188 ++++++++++++++++--
+ 2 files changed, 174 insertions(+), 21 deletions(-)
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index a27bb8d..8b813fe 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1310,11 +1310,18 @@ chrome_java_sources = [
+ ]
+ 
+ chrome_java_sources += [
++  "java/src/org/chromium/chrome/browser/aurora/AuroraConsistencyValidator.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraConsoleActivity.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvBridge.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvEditor.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvFiles.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnvPaths.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnvSeed.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvStatus.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvStatusStore.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnvSwitches.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraMasterSeedVault.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraPendingEnv.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraProfileStore.java",
+ ]
+ 
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 61f381b..1d711c5 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -47,6 +47,9 @@ import org.chromium.chrome.browser.ChromeBaseAppCompatActivity;
+ import org.chromium.chrome.browser.IntentHandler;
+ import org.chromium.chrome.browser.LaunchIntentDispatcher;
+ import org.chromium.chrome.browser.WarmupManager;
++import org.chromium.chrome.browser.aurora.AuroraEnvFiles;
++import org.chromium.chrome.browser.aurora.AuroraEnvStatusStore;
++import org.chromium.chrome.browser.aurora.AuroraPendingEnv;
+ import org.chromium.chrome.browser.base.ColdStartTracker;
+ import org.chromium.chrome.browser.firstrun.FirstRunFlowSequencer;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+@@ -103,6 +106,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // --user-data-dir 指到 <envId>/profile,让 0003/0004b 按 Profile 目录树读清单,
+     // 同时每个环境拥有独立持久化的 Profile。
+     //
++    // Aurora(0061): M2 内核控制面落地后,首选控制入口是 <filesDir>/aurora/pending_env.json
++    // (管理台原子写、内核读后即删),旧 extras 仅作过渡兼容;清单/Profile 目录统一到
++    // <filesDir>/AuroraProfiles/<envId>/(旧清单路径按 mtime 兼容读取并首开迁移),
++    // 运行状态写 <filesDir>/aurora/status/<envId>.json。
++    //
+     // 时机说明:Chrome 的 Application(SplitCompatApplication 的 attachBaseContext)会
+     // 早于 Activity 加载原生库并把 CommandLine 切到 native(FeatureList 初始化);
+     // 但完整浏览器进程(ChromeMain -> InitializeUserDataDir/首次运行判定)要到
+@@ -120,9 +128,6 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             "org.aurora.action.ENV_SWITCH_KILLED";
+     public static final String AURORA_ACTION_STOP_ENV = "org.aurora.action.STOP_ENV";
+     private static final String AURORA_TAG = "AuroraChrome";
+-    private static final String AURORA_ENVS_DIR = "AuroraEnvs";
+-    private static final String AURORA_SWITCHES_FILE = "aurora-env.switches";
+-    private static final String AURORA_PROFILE_DIR = "profile";
+     private static final String AURORA_USER_DATA_DIR_SWITCH = "user-data-dir";
+     // Aurora(0054): 代理凭据(userinfo)不落盘,完整值只留在进程命令行。
+     private static final String AURORA_PROXY_SWITCH_PREFIX = "--fingerprint-proxy=";
+@@ -137,6 +142,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private static volatile @Nullable String sAuroraEnvId;
+     private static volatile boolean sAuroraEnvApplied;
+     private static volatile boolean sAuroraLegacyCmdLineApplied;
++    // Aurora(0061): pending_env.json 单进程只消费一次;冷启与 onNewIntent 共用同一份结果。
++    private static volatile @Nullable AuroraPendingEnv.Request sAuroraPendingRequest;
++    private static volatile boolean sAuroraPendingConsumed;
++    private static volatile boolean sAuroraOrphanSweepDone;
+ 
+     protected final Handler mHandler;
+ 
+@@ -401,7 +410,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         TraceEvent.begin("AsyncInitializationActivity.onCreate()");
+         // Aurora(0044): Console 的"停止环境"在进程已被系统回收时到达会冷启动本 Activity,
+         // 这里立即收尾退出,不初始化浏览器 UI。正常运行时由 onNewIntent 路径处理。
+-        if (abortAuroraStopOnColdStart(getIntent())) {
++        // Aurora(0061): 统一控制入口 pending_env.json 在 onCreate 最前消费一次(读后即删);
++        // 冷启的 close 请求与旧 STOP_ENV 动作一样立即收尾退出,不初始化浏览器 UI。
++        AuroraPendingEnv.Request auroraPending = auroraPendingRequest(this);
++        if (abortAuroraStopOnColdStart(getIntent(), auroraPending)) {
+             TraceEvent.end("AsyncInitializationActivity.onCreate()");
+             return;
+         }
+@@ -411,13 +423,19 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // Aurora(0047): 冷启动若携带了环境 Intent 却应用失败(envId/开关非法、清单写入
+         // 失败等),不能继续初始化成无环境 Profile 的 Chrome;按 abortLaunch 同款收尾,
+         // 并保留失败日志供 Console/模拟器冒烟取证。
+-        if (!applyAuroraEnvFromIntent(this, getIntent())
+-                && getIntent() != null
+-                && getIntent().hasExtra(AURORA_ENV_ID_KEY)) {
+-            Log.e(
+-                    AURORA_TAG,
+-                    "failed to apply env launch intent: envId=%s",
+-                    getIntent().getStringExtra(AURORA_ENV_ID_KEY));
++        boolean auroraEnvRequested =
++                (auroraPending != null && auroraPending.isOpenOrFocus())
++                        || (getIntent() != null
++                                && getIntent().hasExtra(AURORA_ENV_ID_KEY));
++        if (!applyAuroraEnvFromIntent(this, getIntent()) && auroraEnvRequested) {
++            String failedEnvId =
++                    auroraPending != null
++                            ? auroraPending.envId
++                            : getIntent().getStringExtra(AURORA_ENV_ID_KEY);
++            Log.e(AURORA_TAG, "failed to apply env launch: envId=%s", failedEnvId);
++            if (failedEnvId != null) {
++                AuroraEnvStatusStore.writeFailure(this, failedEnvId, "env launch rejected");
++            }
+             abortAuroraLaunchOnCreate();
+             TraceEvent.end("AsyncInitializationActivity.onCreate()");
+             return;
+@@ -545,9 +563,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 }
+             }
+         }
++        AuroraPendingEnv.Request pending = auroraPendingRequest(context);
++        String pendingEnvId =
++                pending != null && pending.isOpenOrFocus() ? pending.envId : null;
+         if (sAuroraEnvApplied) {
+             String currentEnvId = sAuroraEnvId;
+-            String requestedEnvId = intent.getStringExtra(AURORA_ENV_ID_KEY);
++            String requestedEnvId =
++                    pendingEnvId != null ? pendingEnvId : intent.getStringExtra(AURORA_ENV_ID_KEY);
+             return currentEnvId != null && currentEnvId.equals(requestedEnvId);
+         }
+         // 所有 Aurora Chrome 启动都跳过首次运行引导;Chrome 自身的 CommandLine 开关由
+@@ -570,8 +592,21 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         appendAuroraChromeSwitch("disable-variations-seed-fetch");
+         appendAuroraChromeSwitch("disable-domain-reliability");
+         appendAuroraChromeSwitch("disable-sync");
+-        String envId = intent.getStringExtra(AURORA_ENV_ID_KEY);
+-        String[] switches = intent.getStringArrayExtra(AURORA_ENV_SWITCHES_KEY);
++        String envId;
++        String[] switches;
++        if (pendingEnvId != null) {
++            // Aurora(0061): pending_env.json 优先于旧 extras;清单从磁盘取(AuroraProfiles
++            // 新路径,旧 AuroraEnvs 路径按 mtime 兼容读取),不在 Intent 里重复携带。
++            envId = pendingEnvId;
++            switches = AuroraEnvFiles.readSwitches(context.getFilesDir(), envId);
++            if (switches == null) {
++                Log.e(AURORA_TAG, "pending env has no switches on disk: envId=%s", envId);
++                return false;
++            }
++        } else {
++            envId = intent.getStringExtra(AURORA_ENV_ID_KEY);
++            switches = intent.getStringArrayExtra(AURORA_ENV_SWITCHES_KEY);
++        }
+         if (envId == null || envId.isEmpty() || switches == null || switches.length == 0) {
+             return false;
+         }
+@@ -579,18 +614,27 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "invalid envId, ignoring env launch: %s", envId);
+             return false;
+         }
+-        File envDir = new File(new File(context.getFilesDir(), AURORA_ENVS_DIR), envId);
+-        File profileDir = new File(envDir, AURORA_PROFILE_DIR);
+-        if (!profileDir.isDirectory() && !profileDir.mkdirs()) {
++        // Aurora(0061): 冷启时兜底清理已删除环境的遗留数据(AuroraProfiles 目录 / 旧目录 /
++        // 状态文件),以 registry.json 为真值;每个进程只扫一次。
++        if (!sAuroraOrphanSweepDone) {
++            sAuroraOrphanSweepDone = true;
++            int swept = AuroraEnvFiles.sweepOrphans(context.getFilesDir());
++            if (swept > 0) Log.i(AURORA_TAG, "swept orphan env data entries=%d", swept);
++        }
++        // Aurora(0061): 每环境独立 Profile 目录统一到 <filesDir>/AuroraProfiles/<envId>。
++        File profileDir = AuroraEnvFiles.profileDir(context.getFilesDir(), envId);
++        if (!AuroraEnvFiles.makeOwnerOnlyDir(profileDir)) {
+             Log.e(AURORA_TAG, "failed to create profile dir: %s", profileDir);
+             return false;
+         }
+         // Aurora(0054): --fingerprint-proxy 的完整值(scheme://user:pass@host:port)只
+         // 追加进本进程 CommandLine(内存参数),由 content 层 ApplyAuroraNetworkSwitches
+         // 优先读取;落盘清单由 writeAuroraEnvSwitches 剥掉 userinfo,磁盘上不出现凭据。
++        boolean auroraProxyConfigured = false;
+         for (String raw : switches) {
+             String line = raw == null ? "" : raw.trim();
+             if (!line.startsWith(AURORA_PROXY_SWITCH_PREFIX)) continue;
++            auroraProxyConfigured = true;
+             String full = line.substring(AURORA_PROXY_SWITCH_PREFIX.length());
+             String sanitized = stripAuroraProxyUserInfo(full);
+             CommandLine.getInstance().appendSwitchWithValue(AURORA_PROXY_SWITCH_NAME, full);
+@@ -602,7 +646,8 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                     hasAuroraProxyUserInfo(full) ? "yes" : "no");
+             break;
+         }
+-        File switchesFile = new File(envDir, AURORA_SWITCHES_FILE);
++        // Aurora(0061): 清单写到 AuroraProfiles/<envId>/(首开迁移);校验失败的状态由失败路径记。
++        File switchesFile = AuroraEnvFiles.switchesFile(context.getFilesDir(), envId);
+         if (!writeAuroraEnvSwitches(switchesFile, switches)) {
+             Log.e(AURORA_TAG, "failed to write env switches: %s", switchesFile);
+             return false;
+@@ -616,6 +661,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         clearAuroraSharedTabCache(context);
+         sAuroraEnvId = envId;
+         sAuroraEnvApplied = true;
++        // Aurora(0061): 写运行状态供管理台只读展示(原子替换;失败不影响启动)。
++        AuroraEnvStatusStore.writeRunning(
++                context, envId, switches.length, auroraProxyConfigured);
+         Log.i(
+                 AURORA_TAG,
+                 "env=%s switches=%d profile=%s",
+@@ -625,6 +673,19 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return true;
+     }
+ 
++    /** Aurora(0061): 读取并缓存本进程唯一一次 pending_env.json 请求(读后即删)。 */
++    private static @Nullable AuroraPendingEnv.Request auroraPendingRequest(Context context) {
++        if (!sAuroraPendingConsumed) {
++            synchronized (AsyncInitializationActivity.class) {
++                if (!sAuroraPendingConsumed) {
++                    sAuroraPendingRequest = AuroraPendingEnv.consume(context.getFilesDir());
++                    sAuroraPendingConsumed = true;
++                }
++            }
++        }
++        return sAuroraPendingRequest;
++    }
++
+     private static void appendAuroraChromeSwitch(String switchName) {
+         if (!CommandLine.getInstance().hasSwitch(switchName)) {
+             CommandLine.getInstance().appendSwitch(switchName);
+@@ -637,9 +698,20 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+      * UI。不能在此 killProcess,也不能跳过 super 直接返回:前者会让系统判定启动失败反复
+      * 重拉(实测约 80ms 一次死循环),后者抛 SuperNotCalledException。
+      */
+-    private boolean abortAuroraStopOnColdStart(@Nullable Intent intent) {
+-        if (intent == null || !AURORA_ACTION_STOP_ENV.equals(intent.getAction())) return false;
+-        Log.i(AURORA_TAG, "stop requested on cold start, finishing");
++    private boolean abortAuroraStopOnColdStart(
++            @Nullable Intent intent, @Nullable AuroraPendingEnv.Request pending) {
++        // 进程已应用过环境(Activity 重建)时不走冷启收尾,交给 onNewIntent 热路径。
++        if (sAuroraEnvApplied) return false;
++        boolean legacyStop = intent != null && AURORA_ACTION_STOP_ENV.equals(intent.getAction());
++        boolean pendingClose = pending != null && pending.isClose();
++        if (!legacyStop && !pendingClose) return false;
++        if (pendingClose) {
++            AuroraEnvStatusStore.writeStopped(this, pending.envId);
++        }
++        Log.i(
++                AURORA_TAG,
++                "stop requested on cold start (%s), finishing",
++                pendingClose ? "pending close" : "STOP_ENV");
+         abortAuroraLaunchOnCreate();
+         return true;
+     }
+@@ -666,6 +738,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // Aurora(0044): Console 停止环境(只结束当前进程/任务)。
+         if (AURORA_ACTION_STOP_ENV.equals(newIntent.getAction())) {
+             Log.i(AURORA_TAG, "stop requested, finishing and killing process");
++            if (sAuroraEnvId != null) AuroraEnvStatusStore.writeStopped(activity, sAuroraEnvId);
+             // Aurora(0057): 杀进程前先异步等 cookie store 刷盘完成(最多 1200ms),再收尾。
+             runAuroraPreKillCookieFlushThen(
+                     "stop",
+@@ -675,6 +748,78 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                     });
+             return true;
+         }
++        // Aurora(0061): 热路径同样以 pending_env.json 为唯一控制入口(读后即删)。
++        AuroraPendingEnv.Request pending = AuroraPendingEnv.consume(activity.getFilesDir());
++        if (pending != null) {
++            if (pending.isClose()) {
++                if (sAuroraEnvApplied
++                        && sAuroraEnvId != null
++                        && !sAuroraEnvId.equals(pending.envId)) {
++                    Log.w(
++                            AURORA_TAG,
++                            "pending close for other env ignored env=%s current=%s",
++                            pending.envId,
++                            sAuroraEnvId);
++                    return true;
++                }
++                if (sAuroraEnvId != null) AuroraEnvStatusStore.writeStopped(activity, sAuroraEnvId);
++                Log.i(AURORA_TAG, "pending close, finishing and killing process");
++                runAuroraPreKillCookieFlushThen(
++                        "pending-close",
++                        () -> {
++                            activity.finishAndRemoveTask();
++                            android.os.Process.killProcess(android.os.Process.myPid());
++                        });
++                return true;
++            }
++            if (sAuroraEnvApplied && pending.envId.equals(sAuroraEnvId)) {
++                // 同环境 open/focus:已在当前窗口,刷新状态即可(窗口聚焦在 0062 接入多窗口)。
++                AuroraEnvStatusStore.refreshRunning(activity, pending.envId);
++                return true;
++            }
++            if (sAuroraEnvApplied) {
++                // 暖进程请求另一个环境:取该环境落盘清单,复用 0055 的自启通道冷启新进程。
++                String[] switches =
++                        AuroraEnvFiles.readSwitches(activity.getFilesDir(), pending.envId);
++                if (switches == null) {
++                    Log.e(
++                            AURORA_TAG,
++                            "pending env has no switches, ignored env=%s",
++                            pending.envId);
++                    return true;
++                }
++                Intent trigger = new Intent(Intent.ACTION_VIEW);
++                trigger.setData(
++                        android.net.Uri.parse(pending.url.isEmpty() ? "about:blank" : pending.url));
++                trigger.putExtra(AURORA_ENV_ID_KEY, pending.envId);
++                trigger.putExtra(AURORA_ENV_SWITCHES_KEY, switches);
++                final String currentEnvId = sAuroraEnvId;
++                final String newEnvId = pending.envId;
++                Log.w(
++                        AURORA_TAG,
++                        "pending switch in same process (%s -> %s), finishing and killing process",
++                        currentEnvId,
++                        newEnvId);
++                runAuroraPreKillCookieFlushThen(
++                        "pending-switch",
++                        () -> {
++                            if (currentEnvId != null) {
++                                AuroraEnvStatusStore.writeStopped(activity, currentEnvId);
++                            }
++                            boolean relaunchDispatched =
++                                    dispatchAuroraRelaunch(activity, trigger, newEnvId);
++                            if (!relaunchDispatched) {
++                                Intent notify = new Intent(AURORA_ACTION_ENV_SWITCH_KILLED);
++                                notify.setPackage(AURORA_CONSOLE_PACKAGE);
++                                notify.putExtra(AURORA_ENV_ID_KEY, newEnvId);
++                                activity.sendBroadcast(notify);
++                            }
++                            activity.finishAndRemoveTask();
++                            android.os.Process.killProcess(android.os.Process.myPid());
++                        });
++                return true;
++            }
++        }
+         if (!sAuroraEnvApplied) return false;
+         String currentEnvId = sAuroraEnvId;
+         String newEnvId = newIntent.getStringExtra(AURORA_ENV_ID_KEY);
+@@ -702,6 +847,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         runAuroraPreKillCookieFlushThen(
+                 "env-switch",
+                 () -> {
++                    AuroraEnvStatusStore.writeStopped(activity, currentEnvId);
+                     // Aurora(0055): 结束旧进程前,先把触发换环境的 Intent(新 envId/envSwitches/
+                     // URL + selfRelaunch 标记,剥掉 commandLineArgs)交给同包独立进程的
+                     // BrowserRestartActivity 拉起;它在本 Activity 的窗口可见后从自己的进程
+-- 
+2.39.5
+

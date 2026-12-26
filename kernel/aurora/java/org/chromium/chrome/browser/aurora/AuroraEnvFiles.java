@@ -1,0 +1,264 @@
+// Copyright 2026 Aurora Browser Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+package org.chromium.chrome.browser.aurora;
+
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Aurora(0061): 内核侧环境文件布局与安全读写(单 APK 多 Profile 的 M2 控制面)。
+ *
+ * 布局(全部在应用私有目录,任何环境数据都不写 SharedPreferences):
+ *   <filesDir>/AuroraProfiles/<envId>/                        每个环境独立的 Chromium Profile 目录
+ *   <filesDir>/AuroraProfiles/<envId>/aurora-env.switches     内核落盘的指纹开关清单(已剥代理凭据)
+ *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches         M1 旧清单路径(只读兼容,首开迁移到新路径)
+ *   <filesDir>/AuroraEnvs/<envId>/snapshot.json               标签快照(管理台只读;路径保持不变)
+ *   <filesDir>/AuroraEnvs/registry.json                       环境注册表(管理台维护,唯一真值)
+ *   <filesDir>/aurora/pending_env.json                        管理台→内核一次性请求(内核读后即删)
+ *   <filesDir>/aurora/status/<envId>.json                     内核→管理台运行状态
+ *
+ * envId 规则与管理台 AuroraEnvPaths 一致:env_ + 26 位 Crockford Base32。
+ */
+public final class AuroraEnvFiles {
+    private static final String TAG = "AuroraEnv";
+
+    public static final String PROFILES_DIR = "AuroraProfiles";
+    public static final String LEGACY_ENVS_DIR = "AuroraEnvs";
+    public static final String SWITCHES_FILE = "aurora-env.switches";
+    public static final String PENDING_ENV_FILE = "pending_env.json";
+    public static final String AURORA_DIR = "aurora";
+    public static final String STATUS_DIR = "status";
+    public static final String REGISTRY_FILE = "registry.json";
+
+    static final int MAX_SWITCHES_BYTES = 1024 * 1024;
+    static final int MAX_JSON_BYTES = 64 * 1024;
+
+    private static final Pattern ENV_ID_RE = Pattern.compile("\\Aenv_[0-9A-HJKMNP-TV-Z]{26}\\z");
+
+    private AuroraEnvFiles() {}
+
+    /** 严格 envId:与管理台 AuroraEnvPaths 同规则,用于落盘目录/状态文件与 pending 请求。 */
+    public static boolean isStrictEnvId(String envId) {
+        return envId != null && ENV_ID_RE.matcher(envId).matches();
+    }
+
+    public static File profilesRoot(File filesDir) {
+        return new File(filesDir, PROFILES_DIR);
+    }
+
+    public static File profileDir(File filesDir, String envId) {
+        return new File(profilesRoot(filesDir), envId);
+    }
+
+    /** 新清单路径:<filesDir>/AuroraProfiles/<envId>/aurora-env.switches。 */
+    public static File switchesFile(File filesDir, String envId) {
+        return new File(profileDir(filesDir, envId), SWITCHES_FILE);
+    }
+
+    public static File legacyEnvDir(File filesDir, String envId) {
+        return new File(new File(filesDir, LEGACY_ENVS_DIR), envId);
+    }
+
+    public static File legacySwitchesFile(File filesDir, String envId) {
+        return new File(legacyEnvDir(filesDir, envId), SWITCHES_FILE);
+    }
+
+    public static File auroraDir(File filesDir) {
+        return new File(filesDir, AURORA_DIR);
+    }
+
+    public static File pendingFile(File filesDir) {
+        return new File(auroraDir(filesDir), PENDING_ENV_FILE);
+    }
+
+    public static File statusDir(File filesDir) {
+        return new File(auroraDir(filesDir), STATUS_DIR);
+    }
+
+    public static File statusFile(File filesDir, String envId) {
+        return new File(statusDir(filesDir), envId + ".json");
+    }
+
+    public static File registryFile(File filesDir) {
+        return new File(new File(filesDir, LEGACY_ENVS_DIR), REGISTRY_FILE);
+    }
+
+    /**
+     * 读取某环境落盘的开关清单(每行一条,忽略空行与 # 注释)。
+     *
+     * 新路径 AuroraProfiles/<envId>/aurora-env.switches 与 M1 旧路径
+     * AuroraEnvs/<envId>/aurora-env.switches 都可能是真值:取 mtime 更新的一份,
+     * 由调用方在冷启时原子写回新路径完成首开迁移(旧文件保留,供回滚/老管理台读取)。
+     */
+    public static String[] readSwitches(File filesDir, String envId) {
+        if (!isStrictEnvId(envId)) return null;
+        File next = switchesFile(filesDir, envId);
+        File legacy = legacySwitchesFile(filesDir, envId);
+        File source = null;
+        if (next.isFile() && legacy.isFile()) {
+            source = next.lastModified() >= legacy.lastModified() ? next : legacy;
+        } else if (next.isFile()) {
+            source = next;
+        } else if (legacy.isFile()) {
+            source = legacy;
+        }
+        if (source == null) return null;
+        String text = readText(source, MAX_SWITCHES_BYTES);
+        if (text == null) return null;
+        List<String> lines = new ArrayList<>();
+        for (String raw : text.split("\n")) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.charAt(0) == '#') continue;
+            lines.add(line);
+        }
+        return lines.isEmpty() ? null : lines.toArray(new String[0]);
+    }
+
+    /**
+     * 清理已删除环境的遗留数据:以 registry.json 的 environments 为唯一真值,删除不再登记的
+     * 严格 envId 对应的 AuroraProfiles 目录、AuroraEnvs 旧目录与 aurora/status 状态文件。
+     *
+     * 管理台删除环境时只改它认识的路径(registry / profiles/<id>.json / AuroraEnvs/<id> /
+     * status);内核新增的 AuroraProfiles/<id> 由这里兜底清掉,保证删除后不残留 Profile 数据。
+     * registry 不存在或不可解析时一律不动(宁可少删,不误删)。
+     *
+     * @return 删除的条目数(仅用于日志)
+     */
+    public static int sweepOrphans(File filesDir) {
+        File reg = registryFile(filesDir);
+        if (!reg.isFile()) return 0;
+        String text = readText(reg, MAX_JSON_BYTES);
+        if (text == null) return 0;
+        Set<String> known = new HashSet<>();
+        try {
+            JSONObject root = new JSONObject(text);
+            JSONArray envs = root.optJSONArray("environments");
+            if (envs == null) return 0;
+            for (int i = 0; i < envs.length(); i++) {
+                JSONObject meta = envs.optJSONObject(i);
+                if (meta == null) continue;
+                String id = meta.optString("envId", "");
+                if (!id.isEmpty()) known.add(id);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "sweep skipped, registry unreadable: " + e.getMessage());
+            return 0;
+        }
+        int removed = 0;
+        removed += sweepDir(profilesRoot(filesDir), known, true);
+        removed += sweepDir(new File(filesDir, LEGACY_ENVS_DIR), known, true);
+        File[] statusFiles = statusDir(filesDir).listFiles();
+        if (statusFiles != null) {
+            for (File f : statusFiles) {
+                String name = f.getName();
+                if (!name.endsWith(".json") || !f.isFile()) continue;
+                String id = name.substring(0, name.length() - ".json".length());
+                if (!isStrictEnvId(id) || known.contains(id)) continue;
+                if (f.delete()) {
+                    removed++;
+                    Log.i(TAG, "swept orphan status env=" + id);
+                }
+            }
+        }
+        return removed;
+    }
+
+    private static int sweepDir(File root, Set<String> known, boolean dirsOnly) {
+        int removed = 0;
+        File[] children = root.listFiles();
+        if (children == null) return 0;
+        for (File child : children) {
+            String name = child.getName();
+            if (!isStrictEnvId(name) || known.contains(name)) continue;
+            if (dirsOnly && !child.isDirectory()) continue;
+            deleteRecursively(child);
+            if (!child.exists()) {
+                removed++;
+                Log.i(TAG, "swept orphan env dir=" + child);
+            }
+        }
+        return removed;
+    }
+
+    /** 读取不超过 maxBytes 的 UTF-8 文本;不存在/超限/IO 失败返回 null。 */
+    public static String readText(File file, int maxBytes) {
+        if (file == null || !file.isFile()) return null;
+        long len = file.length();
+        if (len <= 0 || len > maxBytes) return null;
+        byte[] buf = new byte[(int) len];
+        int off = 0;
+        try (FileInputStream in = new FileInputStream(file)) {
+            while (off < buf.length) {
+                int n = in.read(buf, off, buf.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "read failed: " + file);
+            return null;
+        }
+        if (off <= 0) return null;
+        return new String(buf, 0, off, StandardCharsets.UTF_8);
+    }
+
+    /** 原子写文本(同目录 .tmp + fsync + rename),目录不存在时创建。 */
+    public static boolean atomicWrite(File target, String content) {
+        File parent = target.getParentFile();
+        if (parent != null && !parent.isDirectory()) {
+            makeOwnerOnlyDir(parent);
+        }
+        File tmp = new File(parent, target.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(content.getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        } catch (IOException e) {
+            Log.e(TAG, "write failed: " + tmp, e);
+            tmp.delete();
+            return false;
+        }
+        if (!tmp.renameTo(target)) {
+            target.delete();
+            if (!tmp.renameTo(target)) {
+                tmp.delete();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 创建仅属主可读写的目录(与 0060 管理台落盘权限一致)。 */
+    public static boolean makeOwnerOnlyDir(File dir) {
+        if (dir.isDirectory()) return true;
+        if (!dir.mkdirs()) return false;
+        dir.setReadable(false, false);
+        dir.setWritable(false, false);
+        dir.setExecutable(false, false);
+        dir.setReadable(true, true);
+        dir.setWritable(true, true);
+        dir.setExecutable(true, true);
+        return true;
+    }
+
+    public static void deleteRecursively(File file) {
+        File[] children = file.isDirectory() ? file.listFiles() : null;
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        file.delete();
+    }
+}

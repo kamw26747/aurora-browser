@@ -99,9 +99,13 @@ fi
 CONSOLE_SRC_DIR="$AURORA_REPO_ROOT/console-java"
 CONSOLE_DST_DIR="$SRC_DIR/chrome/android/java/src/org/chromium/chrome/browser/aurora"
 CONSOLE_JAVA_FILES=(
+  AuroraConsistencyValidator.java
   AuroraConsoleActivity.java
+  AuroraEnvBridge.java
+  AuroraEnvEditor.java
   AuroraEnvPaths.java
   AuroraEnvSeed.java
+  AuroraEnvStatus.java
   AuroraEnvSwitches.java
   AuroraMasterSeedVault.java
   AuroraProfileStore.java
@@ -118,6 +122,32 @@ if [ -d "$CONSOLE_SRC_DIR" ]; then
   done
 else
   echo "::error::缺少 console-java/ 目录(0060 需要)" >&2
+  exit 1
+fi
+
+# 1d. 落地内核侧环境控制面 Java(0061 的 chrome_java_sources.gni 引用):
+#     源码实体在仓库 kernel/aurora/java/org/chromium/chrome/browser/aurora/,与
+#     //aurora/fingerprint 同款:原样复制进 Chromium 树,不把源码再复制进补丁。
+#     与管理台源码同包,但类名不重叠(新类统一 AuroraEnv*/AuroraPendingEnv)。
+KERNEL_JAVA_SRC_DIR="$AURORA_REPO_ROOT/kernel/aurora/java/org/chromium/chrome/browser/aurora"
+KERNEL_JAVA_DST_DIR="$SRC_DIR/chrome/android/java/src/org/chromium/chrome/browser/aurora"
+KERNEL_JAVA_FILES=(
+  AuroraEnvFiles.java
+  AuroraPendingEnv.java
+  AuroraEnvStatusStore.java
+)
+if [ -d "$KERNEL_JAVA_SRC_DIR" ]; then
+  say "staging kernel aurora Java from kernel/aurora/java/"
+  mkdir -p "$KERNEL_JAVA_DST_DIR"
+  for f in "${KERNEL_JAVA_FILES[@]}"; do
+    if [ ! -f "$KERNEL_JAVA_SRC_DIR/$f" ]; then
+      echo "::error::缺少 kernel/aurora/java/.../$f(0061 需要)" >&2
+      exit 1
+    fi
+    install -m 0644 "$KERNEL_JAVA_SRC_DIR/$f" "$KERNEL_JAVA_DST_DIR/$f"
+  done
+else
+  echo "::error::缺少 kernel/aurora/java 目录(0061 需要)" >&2
   exit 1
 fi
 
