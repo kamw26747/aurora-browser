@@ -351,16 +351,19 @@ jobs:
           AURORA_EOF_UI_PY
           cat > /tmp/aurora-smoke/pending-watch.sh <<'AURORA_EOF_WATCH'
           #!/system/bin/sh
-          # Poll pending_env.json until the first readable copy; print it once and exit.
-          # Atomic rename on the writer side means the first sighting is a complete JSON file.
+          # Poll pending_env.json until the first readable non-empty copy; print it once and exit.
+          # Atomic rename on the writer side means the first sighting is a complete JSON file,
+          # but a to-be-created file observed as 0 bytes must not be captured as content.
           p="$1"; n="${2:-3000}"; i=0
           while [ "$i" -lt "$n" ]; do
-            if [ -f "$p" ]; then
-              echo "@@START@@"
-              cat "$p" 2>/dev/null
-              echo
-              echo "@@END@@"
-              exit 0
+            if [ -s "$p" ]; then
+              c=$(cat "$p" 2>/dev/null)
+              if [ -n "$c" ]; then
+                echo "@@START@@"
+                printf '%s\n' "$c"
+                echo "@@END@@"
+                exit 0
+              fi
             fi
             i=$((i+1))
             sleep 0.02
@@ -987,11 +990,32 @@ jobs:
           status_fields_assert env2-migrate-open "$ENV2" "$OUT/status-running-env2-migrate-open.json" 22 false
           pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-migrated.txt"
           pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-migrated.txt"
-          if cmp -s "$OUT/sw-env2-new-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "migrated new switches byte-equal legacy fixture (headers + 22 switches preserved)"; else assert_fail "migrated new switches differ from legacy fixture"; fi
+          # 内核冷启重写新路径时写自己的头注释("# Aurora env switches - written by AuroraChrome")并
+          # 不保留 legacy 头,所以按 -- 开关行比对;legacy 文件必须原样不动。
+          grep '^--' "$OUT/legacy-env2.seed.txt" > "$OUT/sw-env2-seed-args.txt" || true
+          grep '^--' "$OUT/sw-env2-new-migrated.txt" > "$OUT/sw-env2-new-migrated-args.txt" || true
+          if [ -s "$OUT/sw-env2-new-migrated-args.txt" ] && cmp -s "$OUT/sw-env2-new-migrated-args.txt" "$OUT/sw-env2-seed-args.txt"; then assert_ok "migrated new switches carry same 22 -- switches as legacy fixture"; else assert_fail "migrated new switches differ from legacy fixture (-- lines)"; fi
           if cmp -s "$OUT/sw-env2-legacy-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "legacy switches retained unchanged after migration"; else assert_fail "legacy switches changed after migration"; fi
-          if grep -q 'legacy-migration-sentinel env2' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "22" ]; then assert_ok "new migrated file retains sentinel header and 22 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
+          if grep -q '^# Aurora env switches - written by AuroraChrome$' "$OUT/sw-env2-new-migrated.txt" && ! grep -q 'legacy-migration-sentinel' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "22" ]; then assert_ok "new migrated file has kernel header (no legacy sentinel) and 22 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
           PID_ENV2=$(browser_pid); echo "$PID_ENV2" > "$OUT/pid-env2.txt"
           if [ -n "$PID_ENV2" ]; then assert_ok "env2 browser process alive pid=$PID_ENV2"; else assert_fail "env2 browser pid missing"; fi
+
+          # 暖进程切换断言:env1 进程(已应用 env1)里点"启动 env2"必须真正切到 env2。
+          if [ -n "$PID1" ] && [ -n "$PID_ENV2" ] && [ "$PID_ENV2" != "$PID1" ]; then assert_ok "warm switch changed browser pid ($PID1 -> $PID_ENV2)"; else assert_fail "warm switch did not change browser pid (env1=$PID1 env2=$PID_ENV2)"; fi
+          OLD_PROC_STATE=$(adb shell "su 0 sh -c 'if [ -d /proc/$PID1 ]; then echo ALIVE; else echo GONE; fi'" 2>/dev/null | tr -d '\r')
+          if [ "$OLD_PROC_STATE" = "GONE" ]; then assert_ok "old env1 process pid=$PID1 gone after warm switch"; else assert_fail "old env1 process pid=$PID1 still $OLD_PROC_STATE after warm switch"; fi
+          status_assert env1-after-warm-switch "$ENV1" stopped 15
+          if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("running") is True, d; assert d.get("pid")==int(sys.argv[2]), d; assert d.get("bootId")==sys.argv[3], d; assert int(d.get("windowCount",0))>=1, d; print("warm_switch_status ok pid=%s bootId=%s windowCount=%s"%(d.get("pid"),d.get("bootId"),d.get("windowCount")))' "$OUT/status-running-env2-migrate-open.json" "$PID_ENV2" "$REAL_BOOT" 2>&1); then echo "$out"; assert_ok "warm switch env2 status running with pid=$PID_ENV2 and matching bootId"; else echo "$out"; assert_fail "warm switch env2 status mismatch :: $out"; fi
+          TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
+          echo "top_resumed: $TOP_RESUMED"
+          if echo "$TOP_RESUMED" | grep -q 'org\.chromium\.chrome\.browser\.ChromeTabbedActivity'; then assert_ok "top resumed activity after warm switch is ChromeTabbedActivity (browser, not console)"; else assert_fail "top resumed activity not ChromeTabbedActivity after warm switch: $TOP_RESUMED"; fi
+          SW_LAST_OK=0
+          for i in $(seq 1 12); do
+            pull "AuroraEnvs/registry.json" "$OUT/registry-warm-switch.json"
+            if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("last_active_env")==sys.argv[2], d.get("last_active_env")' "$OUT/registry-warm-switch.json" "$ENV2" >/dev/null 2>&1; then SW_LAST_OK=1; break; fi
+            sleep 1
+          done
+          if [ "$SW_LAST_OK" = "1" ]; then assert_ok "registry last_active_env=$ENV2 after warm switch reached running"; else assert_fail "registry last_active_env not $ENV2 within 12s of env2 running"; fi
           status_any_assert env1-after-env2-open "$ENV1"
           snap env2-running
 
@@ -1062,7 +1086,10 @@ jobs:
           status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 22 false
           pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-after-reopen.txt"
           pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-after-reopen.txt"
-          if cmp -s "$OUT/sw-env2-new-after-reopen.txt" "$OUT/sw-env2-new-edited.txt"; then assert_ok "new switches unchanged by legacy decoy after reopen"; else assert_fail "new switches changed after legacy decoy"; fi
+          # 内核冷启重写新路径会把头注释换回自己的 AuroraChrome 头,按 -- 开关行比对内容不变。
+          grep '^--' "$OUT/sw-env2-new-edited.txt" > "$OUT/sw-env2-new-edited-args.txt" || true
+          grep '^--' "$OUT/sw-env2-new-after-reopen.txt" > "$OUT/sw-env2-new-after-reopen-args.txt" || true
+          if [ -s "$OUT/sw-env2-new-after-reopen-args.txt" ] && cmp -s "$OUT/sw-env2-new-after-reopen-args.txt" "$OUT/sw-env2-new-edited-args.txt"; then assert_ok "new switches -- lines unchanged by legacy decoy after reopen"; else assert_fail "new switches changed after legacy decoy (-- lines)"; fi
           if cmp -s "$OUT/sw-env2-legacy-after-reopen.txt" "$OUT/legacy-env2.decoy.txt"; then assert_ok "legacy decoy file left untouched by reopen"; else assert_fail "legacy decoy file changed"; fi
           if grep -q '^--fingerprint-screen-width=360$' "$OUT/sw-env2-new-after-reopen.txt" && ! grep -q 'fingerprint-platform=windows' "$OUT/sw-env2-new-after-reopen.txt"; then assert_ok "new switches still carry edited values, not decoy"; else assert_fail "new switches not using edited values"; fi
           snap env2-reopened
