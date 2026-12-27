@@ -165,7 +165,11 @@ jobs:
 
           def dump():
               for _ in range(3):
-                  adb("shell", "uiautomator", "dump", "/sdcard/aurora_ui.xml", timeout=30)
+                  adb("shell", "rm", "-f", "/sdcard/aurora_ui.xml", timeout=30)
+                  d = adb("shell", "uiautomator", "dump", "/sdcard/aurora_ui.xml", timeout=30)
+                  if "dumped" not in (d.stdout or "").lower():
+                      time.sleep(0.5)
+                      continue
                   r = adb("exec-out", "cat", "/sdcard/aurora_ui.xml", timeout=30)
                   if r.returncode == 0 and r.stdout.lstrip().startswith("<?xml"):
                       return r.stdout
@@ -230,6 +234,18 @@ jobs:
                           return True
               return False
 
+          def ime_shown():
+              ime = adb("shell", "dumpsys", "input_method").stdout or ""
+              return "mInputShown=true" in ime
+
+          def hide_ime():
+              for _ in range(4):
+                  if not ime_shown():
+                      return True
+                  adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                  time.sleep(0.5)
+              return not ime_shown()
+
           def find_visible(target, timeout, direction="down", max_swipes=20):
               end = time.time() + timeout
               w, h = screen_size()
@@ -238,7 +254,9 @@ jobs:
                   xml = dump()
                   if dismiss_anr(xml):
                       continue
-                  n = find(xml, target, True) or find(xml, target, False)
+                  n = find(xml, target, True)
+                  if n is None:
+                      n = find(xml, target, False)
                   if n is not None:
                       pt = center(n)
                       if visible(pt, h):
@@ -249,7 +267,7 @@ jobs:
                       return None, None, xml
                   swipe(direction, w, h)
                   swipes += 1
-                  time.sleep(0.4)
+                  time.sleep(0.8)
 
           def main():
               if len(sys.argv) < 2:
@@ -261,7 +279,7 @@ jobs:
                   open(sys.argv[2], "w", encoding="utf-8").write(xml)
                   print("dumped", sys.argv[2], len(xml), "chars")
                   return 0
-              if cmd in ("has", "tap"):
+              if cmd == "has":
                   target = sys.argv[2]
                   timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 0
                   exact = (len(sys.argv) <= 4 or sys.argv[4] != "contains")
@@ -270,18 +288,34 @@ jobs:
                       xml = dump()
                       if target != "Wait" and dismiss_anr(xml):
                           continue
-                      n = find(xml, target, exact) or find(xml, target, False)
+                      n = find(xml, target, exact)
+                      if n is None:
+                          n = find(xml, target, False)
                       if n is not None:
                           pt = center(n)
                           if pt:
-                              if cmd == "has":
-                                  print("found", repr(target), n.attrib.get("class"), n.attrib.get("bounds")); return 0
-                              print("tap", repr(target), "at", pt, n.attrib.get("bounds"))
-                              adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
-                              return 0
+                              print("found", repr(target), n.attrib.get("class"), n.attrib.get("bounds")); return 0
                       if time.time() >= end:
                           print("not found", repr(target)); return 1
                       time.sleep(0.7)
+              if cmd == "tap":
+                  target = sys.argv[2]
+                  timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 10
+                  n, pt, _ = find_visible(target, timeout, "down", 28)
+                  if n is None or pt is None:
+                      print("tap target not visible", repr(target)); return 1
+                  time.sleep(0.8)
+                  xml = dump()
+                  n = find(xml, target, True)
+                  if n is None:
+                      n = find(xml, target, False)
+                  if n is None:
+                      print("tap target vanished", repr(target)); return 1
+                  pt = center(n)
+                  print("tap", repr(target), "at", pt, n.attrib.get("bounds"))
+                  adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                  time.sleep(0.5)
+                  return 0
               if cmd == "scroll":
                   target = sys.argv[2]
                   timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 20
@@ -307,16 +341,19 @@ jobs:
                   adb("shell", "input", "keyevent", *(["KEYCODE_DEL"] * dels))
                   adb("shell", "input", "text", value)
                   time.sleep(0.6)
-                  ime = adb("shell", "dumpsys", "input_method").stdout or ""
-                  if "mInputShown=true" in ime:
-                      adb("shell", "input", "keyevent", "KEYCODE_BACK")
-                      time.sleep(0.4)
+                  hidden = hide_ime()
+                  print("ime_hidden_after_input=", hidden)
+                  time.sleep(0.4)
                   xml = dump()
                   n2 = find(xml, target, True)
                   got = n2.attrib.get("text", "") if n2 is not None else ""
                   if got == value:
                       print("settext ok", repr(target), "=", repr(got)); return 0
                   print("settext mismatch", repr(target), "expected", repr(value), "got", repr(got)); return 1
+              if cmd == "imehide":
+                  ok = hide_ime()
+                  print("ime_shown=", ime_shown())
+                  return 0 if ok else 1
               if cmd == "statusdesc":
                   target = sys.argv[2]
                   timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 0
@@ -338,12 +375,17 @@ jobs:
                   target = sys.argv[2]
                   want = sys.argv[3].strip().lower() != "false"
                   timeout = float(sys.argv[4]) if len(sys.argv) > 4 else 10
-                  n, pt, _ = find_visible(target, timeout, "down", 28)
-                  if n is not None:
-                      actual = n.attrib.get("checked", "false").strip().lower() == "true"
-                      print("checked", repr(target), actual, "(expected", want, ")", n.attrib.get("class"), n.attrib.get("bounds"))
-                      return 0 if actual == want else 1
-                  print("not found", repr(target)); return 1
+                  last = "not found " + repr(target) + " ime=" + str(ime_shown())
+                  for attempt in range(3):
+                      n, pt, _ = find_visible(target, timeout, "down", 28)
+                      if n is not None:
+                          actual = n.attrib.get("checked", "false").strip().lower() == "true"
+                          last = " ".join(["checked", repr(target), str(actual), "(expected " + str(want) + " )", n.attrib.get("class", ""), n.attrib.get("bounds", ""), "checkable=" + n.attrib.get("checkable", "?"), "ime=" + str(ime_shown())])
+                          if actual == want:
+                              print(last); return 0
+                      if attempt < 2:
+                          time.sleep(1.0)
+                  print(last); return 1
               print("unknown command", cmd); return 2
 
           if __name__ == "__main__":
@@ -351,19 +393,22 @@ jobs:
           AURORA_EOF_UI_PY
           cat > /tmp/aurora-smoke/pending-watch.sh <<'AURORA_EOF_WATCH'
           #!/system/bin/sh
-          # Poll pending_env.json until the first readable copy; print it once and exit.
-          # Atomic rename on the writer side means the first sighting is a complete JSON file.
+          # Poll pending_env.json until the first readable non-empty copy; print it once and exit.
+          # Atomic rename on the writer side means the first sighting is a complete JSON file,
+          # but a to-be-created file observed as 0 bytes must not be captured as content.
+          # Single cat per iteration + 10ms sleep: the file can live <100ms (e.g. same-env focus
+          # is consumed on the new Activity instance's onCreate), so keep the poll tight.
           p="$1"; n="${2:-3000}"; i=0
           while [ "$i" -lt "$n" ]; do
-            if [ -f "$p" ]; then
+            c=$(cat "$p" 2>/dev/null)
+            if [ -n "$c" ]; then
               echo "@@START@@"
-              cat "$p" 2>/dev/null
-              echo
+              printf '%s\n' "$c"
               echo "@@END@@"
               exit 0
             fi
             i=$((i+1))
-            sleep 0.02
+            sleep 0.01
           done
           exit 0
           AURORA_EOF_WATCH
@@ -709,7 +754,15 @@ jobs:
             if grep -q '@@START@@' "$OUT/pending/$1.log" 2>/dev/null; then
               assert_run "pending_env.json $1 action=$2 env=$3 captured" python3 "$WORK/check_pending.py" "$OUT/pending/$1.log" "$2" "$3"
             else
-              assert_fail "pending_env.json $1 action=$2 not captured"
+              # pending_env.json 可能只存活几十毫秒(同环境 focus 在新 Activity 实例 onCreate 就消费),
+              # 文件抓拍会漏;此时用管理台 written=true + 内核 pending_env consumed 两条日志交叉确认。
+              lc "pending-$1" || true
+              if grep -q "AuroraConsole: env_request action=$2 envId=$3 written=true" "$OUT/logcat-pending-$1.txt" 2>/dev/null \
+                 && grep -q "AuroraEnv: pending_env consumed action=$2 env=$3 " "$OUT/logcat-pending-$1.txt" 2>/dev/null; then
+                assert_ok "pending_env.json $1 action=$2 env=$3 confirmed (console written=true + kernel pending_env consumed; file too short-lived to snapshot)"
+              else
+                assert_fail "pending_env.json $1 action=$2 not captured"
+              fi
             fi
             if wait_pending_gone 20; then assert_ok "pending_env.json $1 deleted after kernel consume"; else assert_fail "pending_env.json $1 not deleted after consume"; fi
           }
@@ -987,11 +1040,38 @@ jobs:
           status_fields_assert env2-migrate-open "$ENV2" "$OUT/status-running-env2-migrate-open.json" 22 false
           pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-migrated.txt"
           pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-migrated.txt"
-          if cmp -s "$OUT/sw-env2-new-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "migrated new switches byte-equal legacy fixture (headers + 22 switches preserved)"; else assert_fail "migrated new switches differ from legacy fixture"; fi
+          # 内核冷启重写新路径时写自己的头注释("# Aurora env switches - written by AuroraChrome")并
+          # 不保留 legacy 头,所以按 -- 开关行比对;legacy 文件必须原样不动。
+          grep '^--' "$OUT/legacy-env2.seed.txt" > "$OUT/sw-env2-seed-args.txt" || true
+          grep '^--' "$OUT/sw-env2-new-migrated.txt" > "$OUT/sw-env2-new-migrated-args.txt" || true
+          if [ -s "$OUT/sw-env2-new-migrated-args.txt" ] && cmp -s "$OUT/sw-env2-new-migrated-args.txt" "$OUT/sw-env2-seed-args.txt"; then assert_ok "migrated new switches carry same 22 -- switches as legacy fixture"; else assert_fail "migrated new switches differ from legacy fixture (-- lines)"; fi
           if cmp -s "$OUT/sw-env2-legacy-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "legacy switches retained unchanged after migration"; else assert_fail "legacy switches changed after migration"; fi
-          if grep -q 'legacy-migration-sentinel env2' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "22" ]; then assert_ok "new migrated file retains sentinel header and 22 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
+          if grep -q '^# Aurora env switches - written by AuroraChrome$' "$OUT/sw-env2-new-migrated.txt" && ! grep -q 'legacy-migration-sentinel' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "22" ]; then assert_ok "new migrated file has kernel header (no legacy sentinel) and 22 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
           PID_ENV2=$(browser_pid); echo "$PID_ENV2" > "$OUT/pid-env2.txt"
           if [ -n "$PID_ENV2" ]; then assert_ok "env2 browser process alive pid=$PID_ENV2"; else assert_fail "env2 browser pid missing"; fi
+
+          # 暖进程切换断言:env1 进程(已应用 env1)里点"启动 env2"必须真正切到 env2。
+          if [ -n "$PID1" ] && [ -n "$PID_ENV2" ] && [ "$PID_ENV2" != "$PID1" ]; then assert_ok "warm switch changed browser pid ($PID1 -> $PID_ENV2)"; else assert_fail "warm switch did not change browser pid (env1=$PID1 env2=$PID_ENV2)"; fi
+          OLD_PROC_STATE=$(adb shell "su 0 sh -c 'if [ -d /proc/$PID1 ]; then echo ALIVE; else echo GONE; fi'" 2>/dev/null | tr -d '\r')
+          if [ "$OLD_PROC_STATE" = "GONE" ]; then assert_ok "old env1 process pid=$PID1 gone after warm switch"; else assert_fail "old env1 process pid=$PID1 still $OLD_PROC_STATE after warm switch"; fi
+          status_assert env1-after-warm-switch "$ENV1" stopped 15
+          if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("running") is True, d; assert d.get("pid")==int(sys.argv[2]), d; assert d.get("bootId")==sys.argv[3], d; assert int(d.get("windowCount",0))>=1, d; print("warm_switch_status ok pid=%s bootId=%s windowCount=%s"%(d.get("pid"),d.get("bootId"),d.get("windowCount")))' "$OUT/status-running-env2-migrate-open.json" "$PID_ENV2" "$REAL_BOOT" 2>&1); then echo "$out"; assert_ok "warm switch env2 status running with pid=$PID_ENV2 and matching bootId"; else echo "$out"; assert_fail "warm switch env2 status mismatch :: $out"; fi
+          # writeRunning happens in Activity.onCreate, before onResume, so poll for the foreground window.
+          TOP_RESUMED=""
+          for i in $(seq 1 15); do
+            TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
+            if echo "$TOP_RESUMED" | grep -q 'org\.chromium\.chrome\.browser\.ChromeTabbedActivity'; then break; fi
+            sleep 1
+          done
+          echo "top_resumed: $TOP_RESUMED"
+          if echo "$TOP_RESUMED" | grep -q 'org\.chromium\.chrome\.browser\.ChromeTabbedActivity'; then assert_ok "top resumed activity after warm switch is ChromeTabbedActivity (browser, not console)"; else assert_fail "top resumed activity not ChromeTabbedActivity after warm switch: $TOP_RESUMED"; fi
+          SW_LAST_OK=0
+          for i in $(seq 1 12); do
+            pull "AuroraEnvs/registry.json" "$OUT/registry-warm-switch.json"
+            if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("last_active_env")==sys.argv[2], d.get("last_active_env")' "$OUT/registry-warm-switch.json" "$ENV2" >/dev/null 2>&1; then SW_LAST_OK=1; break; fi
+            sleep 1
+          done
+          if [ "$SW_LAST_OK" = "1" ]; then assert_ok "registry last_active_env=$ENV2 after warm switch reached running"; else assert_fail "registry last_active_env not $ENV2 within 12s of env2 running"; fi
           status_any_assert env1-after-env2-open "$ENV1"
           snap env2-running
 
@@ -1003,13 +1083,22 @@ jobs:
           if grep -q "screen=editor envId=$ENV2" "$OUT/logcat-env2-editor.txt" 2>/dev/null; then assert_ok "console opened editor for env2"; else assert_fail "env2 editor log missing"; fi
           dumpui env2-editor
           if python3 "$WORK/ui.py" scroll "屏幕宽度" 45 down 28 >/dev/null 2>&1; then assert_ok "editor field 屏幕宽度 visible"; else assert_fail "editor field 屏幕宽度 not found"; fi
-          python3 "$WORK/ui.py" settext "屏幕宽度" "1080" 35 2>&1 | tee "$OUT/ui/settext-width.txt"
+          python3 "$WORK/ui.py" settext "屏幕宽度" "1080" 35 2>&1 | tee "$OUT/ui/settext-width.txt" || true
           if grep -q 'settext ok' "$OUT/ui/settext-width.txt"; then assert_ok "set 屏幕宽度=1080 in editor"; else assert_fail "set 屏幕宽度 failed"; fi
-          if python3 "$WORK/ui.py" checked "Canvas 2D 噪声" true 35 >/dev/null 2>&1; then assert_ok "Canvas 2D 噪声 initially enabled"; else assert_fail "Canvas 2D 噪声 not initially enabled"; fi
-          python3 "$WORK/ui.py" tap "Canvas 2D 噪声" 35 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" imehide 2>&1 | tee "$OUT/ui/imehide-width.txt" || true
           sleep 1
-          python3 "$WORK/ui.py" checked "Canvas 2D 噪声" false 35 2>&1 | tee "$OUT/ui/checked-canvas.txt"
-          if grep -q 'checked .* False' "$OUT/ui/checked-canvas.txt" || grep -qi 'checked.*false' "$OUT/ui/checked-canvas.txt"; then assert_ok "Canvas 2D 噪声 toggled off"; else assert_fail "Canvas 2D 噪声 did not toggle off"; fi
+          canvas_init_out=$(python3 "$WORK/ui.py" checked "Canvas 2D 噪声" true 35 2>&1 || true)
+          printf '%s\n' "$canvas_init_out" | tee "$OUT/ui/checked-canvas-initial.txt"
+          if printf '%s\n' "$canvas_init_out" | grep -q "^checked 'Canvas 2D 噪声' True ("; then assert_ok "Canvas 2D 噪声 initially enabled"; else assert_fail "Canvas 2D 噪声 not initially enabled :: $canvas_init_out"; fi
+          canvas_toggle_ok=0
+          for attempt in 1 2 3; do
+            python3 "$WORK/ui.py" tap "Canvas 2D 噪声" 35 2>&1 | tee "$OUT/ui/tap-canvas-$attempt.txt" || true
+            sleep 1
+            canvas_chk_out=$(python3 "$WORK/ui.py" checked "Canvas 2D 噪声" false 35 2>&1 || true)
+            printf '%s\n' "$canvas_chk_out" | tee "$OUT/ui/checked-canvas-attempt-$attempt.txt"
+            if printf '%s\n' "$canvas_chk_out" | grep -q "^checked 'Canvas 2D 噪声' False ("; then canvas_toggle_ok=1; cp "$OUT/ui/checked-canvas-attempt-$attempt.txt" "$OUT/ui/checked-canvas.txt"; break; fi
+          done
+          if [ "$canvas_toggle_ok" = "1" ]; then assert_ok "Canvas 2D 噪声 toggled off"; else python3 "$WORK/ui.py" dump "$OUT/ui/env2-editor-canvas-fail.xml" >/dev/null 2>&1 || true; assert_fail "Canvas 2D 噪声 did not toggle off"; fi
           python3 "$WORK/ui.py" scroll "保存环境" 45 down 40 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "保存环境" 30 >/dev/null 2>&1 || true
           wait_log "editor saved envId=$ENV2" env2-save 20 || true
@@ -1062,7 +1151,10 @@ jobs:
           status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 22 false
           pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-after-reopen.txt"
           pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-after-reopen.txt"
-          if cmp -s "$OUT/sw-env2-new-after-reopen.txt" "$OUT/sw-env2-new-edited.txt"; then assert_ok "new switches unchanged by legacy decoy after reopen"; else assert_fail "new switches changed after legacy decoy"; fi
+          # 内核冷启重写新路径会把头注释换回自己的 AuroraChrome 头,按 -- 开关行比对内容不变。
+          grep '^--' "$OUT/sw-env2-new-edited.txt" > "$OUT/sw-env2-new-edited-args.txt" || true
+          grep '^--' "$OUT/sw-env2-new-after-reopen.txt" > "$OUT/sw-env2-new-after-reopen-args.txt" || true
+          if [ -s "$OUT/sw-env2-new-after-reopen-args.txt" ] && cmp -s "$OUT/sw-env2-new-after-reopen-args.txt" "$OUT/sw-env2-new-edited-args.txt"; then assert_ok "new switches -- lines unchanged by legacy decoy after reopen"; else assert_fail "new switches changed after legacy decoy (-- lines)"; fi
           if cmp -s "$OUT/sw-env2-legacy-after-reopen.txt" "$OUT/legacy-env2.decoy.txt"; then assert_ok "legacy decoy file left untouched by reopen"; else assert_fail "legacy decoy file changed"; fi
           if grep -q '^--fingerprint-screen-width=360$' "$OUT/sw-env2-new-after-reopen.txt" && ! grep -q 'fingerprint-platform=windows' "$OUT/sw-env2-new-after-reopen.txt"; then assert_ok "new switches still carry edited values, not decoy"; else assert_fail "new switches not using edited values"; fi
           snap env2-reopened

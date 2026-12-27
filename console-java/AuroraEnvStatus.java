@@ -27,8 +27,8 @@ import org.json.JSONObject;
  * selfTest 口径(内核新 schema):顶层 bootstrap 与 selfTest{reported,result} 分开;
  * 只有 selfTest.reported==true 才算自检已回报,对象存在或只有 bootstrap 不等于已回报。
  *
- * windowCount:单 APK 单窗口模型下恒为 running?1:0(内核字段保留用于 schema 兼容,
- * 管理台不展示多窗口计数)。
+ * windowCount:读内核 status 里登记的真实窗口计数(0070 起管理台不再用 running?1:0
+ * 推断):运行中按 1..16 取值(字段缺失/非法按 1),未运行为 0。
  *
  * 两个文件都可能不存在(从未启动)、正在被原子替换或来自旧版本:解析一律容错,
  * 坏文件按"无状态"处理,不影响列表其它环境与管理台可用性。
@@ -37,6 +37,7 @@ final class AuroraEnvStatus {
     private static final long MAX_STATUS_BYTES = 256 * 1024;
     private static final int MAX_BOOT_ID_BYTES = 256;
     private static final int MAX_TITLES = 3;
+    private static final int MAX_WINDOW_COUNT = 16;
 
     private AuroraEnvStatus() {}
 
@@ -121,8 +122,16 @@ final class AuroraEnvStatus {
                     && isPidAlive(pid)
                     && (firstString(st, "bootId", "boot_id").isEmpty()
                             || bootIdMatches(firstString(st, "bootId", "boot_id")));
-            // 单 APK 单窗口模型:运行中窗口数恒为 1,停止恒为 0。
-            windowCount = running ? 1 : 0;
+            // Aurora(0070): 运行中窗口数取内核写的真实 windowCount(上限 16,字段缺失或
+            // 非法时按 1),未运行恒为 0。
+            if (running) {
+                long raw = firstLong(st, -1L, "windowCount", "window_count");
+                if (raw < 1) raw = 1;
+                if (raw > MAX_WINDOW_COUNT) raw = MAX_WINDOW_COUNT;
+                windowCount = (int) raw;
+            } else {
+                windowCount = 0;
+            }
             JSONObject selfTest = st.optJSONObject("selfTest");
             if (selfTest == null) selfTest = st.optJSONObject("self_test");
             // 只有显式 reported==true 才算已回报;bootstrap 或空 selfTest 对象都不算。

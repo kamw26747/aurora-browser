@@ -1,0 +1,48 @@
+From 4d820c5486189ad1d330ebe87afe8eac9040bcfa Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:54:16 +0000
+Subject: [PATCH] Aurora(0070): rollback env switch when relaunch dispatch
+ fails
+
+Split the pending-switch cold relaunch into relaunchAuroraEnvProcess():
+dispatch the self-relaunch first; on dispatch failure record lastError on
+the target env and keep the current env running (do not kill the process),
+on success write the old env stopped and finish/kill. Avoids marking the
+old env stopped while the new env never starts.
+---
+ .../browser/init/AsyncInitializationActivity.java    | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 7d0a56a..3eb4d55 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -900,11 +900,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                 runAuroraPreKillCookieFlushThen(
+                         sAuroraEnvApplied ? "pending-switch" : "pending-warm-unapplied",
+                         () -> {
+-                            if (currentEnvId != null) {
+-                                AuroraEnvStatusStore.writeStopped(activity, currentEnvId);
+-                            }
+-                            // Aurora(0063→0067): 不再发 ENV_SWITCH_KILLED 跨包广播;拉起失败
+-                            // 写失败状态(带 lastError)供管理台轮询,不只记日志。
++                            // Aurora(0070): 先确认自启派发成功,再落旧环境 stopped 并收尾进程;
++                            // 派发失败只写目标 env 的 lastError,旧环境保持 running、不杀进程,
++                            // 避免管理台看到旧环境被停但新环境从未起来(切换失败回滚语义)。
+                             if (!dispatchAuroraRelaunch(activity, newEnvId, pending.url)) {
+                                 Log.e(
+                                         AURORA_TAG,
+@@ -912,6 +910,10 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                                         newEnvId);
+                                 AuroraEnvStatusStore.writeFailure(
+                                         activity, newEnvId, "self-relaunch dispatch failed");
++                                return;
++                            }
++                            if (currentEnvId != null && !currentEnvId.equals(newEnvId)) {
++                                AuroraEnvStatusStore.writeStopped(activity, currentEnvId);
+                             }
+                             activity.finishAndRemoveTask();
+                             android.os.Process.killProcess(android.os.Process.myPid());
+-- 
+2.39.5
+

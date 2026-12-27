@@ -1,0 +1,245 @@
+From 129e93efb066b64c71912ce5407a3f98723e89eb Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:54:16 +0000
+Subject: [PATCH] Aurora(0071): verify warm-focus window and fall back to cold
+ relaunch
+
+On API31+ warm focus (tryFocusAuroraProfileWindow returning true only means
+the orchestrator accepted the request), poll ApplicationStatus for a
+ChromeTabbedActivity window of the target profile that has window focus
+(120ms x 25 attempts ~3s). On success refreshRunning; otherwise write
+lastError on the target env and fall back to relaunchAuroraEnvProcess (0070)
+so a failed warm focus no longer masquerades as success.
+---
+ .../init/AsyncInitializationActivity.java     | 159 +++++++++++++++---
+ 1 file changed, 137 insertions(+), 22 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 3eb4d55..e48ca66 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -24,6 +24,7 @@ import androidx.annotation.CallSuper;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.AconfigFlaggedApiDelegate;
++import org.chromium.base.ApplicationStatus;
+ import org.chromium.base.CommandLine;
+ import org.chromium.base.IntentUtils;
+ import org.chromium.base.Log;
+@@ -43,6 +44,7 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.BrowserRestartActivity;
++import org.chromium.chrome.browser.ChromeTabbedActivity;
+ import org.chromium.chrome.browser.ChromeBaseAppCompatActivity;
+ import org.chromium.chrome.browser.IntentHandler;
+ import org.chromium.chrome.browser.LaunchIntentDispatcher;
+@@ -71,6 +73,7 @@ import org.chromium.chrome.browser.profiles.ProfileProvider;
+ import org.chromium.chrome.browser.profiles.ProfileTokenProvider;
+ import org.chromium.chrome.browser.profiles.proto.ProfileTokenProtos.ProfileToken;
+ import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
++import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.util.BrowserUiUtils;
+ import org.chromium.components.browser_ui.share.ShareHelper;
+ import org.chromium.components.browser_ui.util.FirstDrawDetector;
+@@ -88,6 +91,7 @@ import java.io.File;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
+ import java.nio.charset.StandardCharsets;
++import java.util.List;
+ 
+ /**
+  * An activity that talks with application and activity level delegates for async initialization.
+@@ -152,6 +156,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // Aurora(0067): 暖进程新建 Activity 实例处理同环境 open/focus(仅刷新状态)时为 true,
+     // 让 onCreate 继续初始化该窗口;其余已处理的 pending(close/换环境冷启/拒绝)都收尾退出。
+     private static volatile boolean sAuroraWarmCreateContinue;
++    // Aurora(0071): 暖聚焦/新建后校验前台窗口是否真切到了目标环境:每 120ms 一次,最多 25 次
++    // (约 3s,25*120ms)。校验失败才写 lastError 并回退冷启,不让"编排器返回 true 但窗口没
++    // 切过去"被当成成功。
++    private static final long AURORA_FOCUS_VERIFY_INTERVAL_MS = 120L;
++    private static final int AURORA_FOCUS_VERIFY_MAX_ATTEMPTS = 25;
+ 
+     protected final Handler mHandler;
+ 
+@@ -733,6 +742,90 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+      * (--profile-directory=<envId> 只能在进程启动时生效)。编排器未初始化/调用异常时同样返回
+      * false,由调用方走 dispatchAuroraRelaunch 冷启,不让热路径崩溃。
+      */
++    private static boolean isAuroraFocusedEnvWindow(String envId) {
++        try {
++            List<Activity> activities = ApplicationStatus.getRunningActivities();
++            if (activities == null) return false;
++            for (Activity candidate : activities) {
++                if (!(candidate instanceof ChromeTabbedActivity)) continue;
++                if (candidate.isFinishing() || candidate.isDestroyed()) continue;
++                if (!candidate.hasWindowFocus()) continue;
++                try {
++                    TabModel model = ((ChromeTabbedActivity) candidate).getCurrentTabModel();
++                    Profile profile = model == null ? null : model.getProfile();
++                    if (profile == null || profile.isOffTheRecord()) continue;
++                    if (envId.equals(profile.getBaseName())) return true;
++                } catch (RuntimeException e) {
++                    // 单个窗口查询异常不影响其余候选窗口。
++                }
++            }
++        } catch (RuntimeException e) {
++            Log.w(
++                    AURORA_TAG,
++                    "focused env window check failed env=%s: %s",
++                    envId,
++                    String.valueOf(e));
++        }
++        return false;
++    }
++
++    /**
++     * Aurora(0071): 暖聚焦/新建(0062/0064)之后异步校验前台窗口。通过才 refreshRunning;
++     * 超时未通过则写目标 env 的 lastError,并回退冷启(复用 0070 的"先派发成功再停旧环境"
++     * 收尾,派发失败时旧环境保持 running、不杀进程)。
++     */
++    private static final class AuroraWarmFocusVerifier {
++        private final AsyncInitializationActivity mActivity;
++        private final @Nullable String mCurrentEnvId;
++        private final String mTargetEnvId;
++        private final @Nullable String mUrl;
++        private int mAttempts;
++
++        AuroraWarmFocusVerifier(
++                AsyncInitializationActivity activity,
++                @Nullable String currentEnvId,
++                String targetEnvId,
++                @Nullable String url) {
++            mActivity = activity;
++            mCurrentEnvId = currentEnvId;
++            mTargetEnvId = targetEnvId;
++            mUrl = url;
++        }
++
++        void start() {
++            mActivity.mHandler.postDelayed(this::poll, AURORA_FOCUS_VERIFY_INTERVAL_MS);
++        }
++
++        private void poll() {
++            mAttempts++;
++            if (isAuroraFocusedEnvWindow(mTargetEnvId)) {
++                Log.i(
++                        AURORA_TAG,
++                        "multi-profile window focus verified env=%s attempts=%d",
++                        mTargetEnvId,
++                        mAttempts);
++                AuroraEnvStatusStore.refreshRunning(mActivity, mTargetEnvId);
++                return;
++            }
++            if (mAttempts < AURORA_FOCUS_VERIFY_MAX_ATTEMPTS) {
++                mActivity.mHandler.postDelayed(this::poll, AURORA_FOCUS_VERIFY_INTERVAL_MS);
++                return;
++            }
++            Log.w(
++                    AURORA_TAG,
++                    "multi-profile focus verification failed env=%s, falling back to cold relaunch",
++                    mTargetEnvId);
++            AuroraEnvStatusStore.writeFailure(
++                    mActivity, mTargetEnvId, "warm focus failed: window not focused");
++            relaunchAuroraEnvProcess(
++                    mActivity,
++                    mCurrentEnvId,
++                    mTargetEnvId,
++                    mUrl,
++                    "pending-warm-focus-fallback");
++        }
++    }
++
+     private static boolean tryFocusAuroraProfileWindow(
+             AsyncInitializationActivity activity, String envId) {
+         if (!isValidAuroraEnvId(envId)) return false;
+@@ -853,7 +946,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                     // AndroidManifest 0068 起 ChromeTabbedActivity 为 singleInstancePerTask;
+                     // 目标 Profile 已在本进程加载且多实例布局就绪时,直接经编排器聚焦其窗口
+                     // (没有则新建带 Profile token 的窗口),不杀进程、不重启;未加载则走下面冷启。
+-                    AuroraEnvStatusStore.refreshRunning(activity, pending.envId);
++                    // Aurora(0071): 编排器返回 true 只代表请求被受理,不能立刻 refreshRunning:
++                    // 由 verifier 异步确认前台窗口确为目标环境 Profile 的 ChromeTabbedActivity
++                    // 且持有窗口焦点后才刷新状态;校验失败写 lastError 并回退冷启。
++                    new AuroraWarmFocusVerifier(
++                                    activity, sAuroraEnvId, pending.envId, pending.url)
++                            .start();
+                     return true;
+                 }
+                 File filesDir = activity.getFilesDir();
+@@ -897,27 +995,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                             String.valueOf(sAuroraEnvId),
+                             newEnvId);
+                 }
+-                runAuroraPreKillCookieFlushThen(
+-                        sAuroraEnvApplied ? "pending-switch" : "pending-warm-unapplied",
+-                        () -> {
+-                            // Aurora(0070): 先确认自启派发成功,再落旧环境 stopped 并收尾进程;
+-                            // 派发失败只写目标 env 的 lastError,旧环境保持 running、不杀进程,
+-                            // 避免管理台看到旧环境被停但新环境从未起来(切换失败回滚语义)。
+-                            if (!dispatchAuroraRelaunch(activity, newEnvId, pending.url)) {
+-                                Log.e(
+-                                        AURORA_TAG,
+-                                        "self-relaunch dispatch failed env=%s",
+-                                        newEnvId);
+-                                AuroraEnvStatusStore.writeFailure(
+-                                        activity, newEnvId, "self-relaunch dispatch failed");
+-                                return;
+-                            }
+-                            if (currentEnvId != null && !currentEnvId.equals(newEnvId)) {
+-                                AuroraEnvStatusStore.writeStopped(activity, currentEnvId);
+-                            }
+-                            activity.finishAndRemoveTask();
+-                            android.os.Process.killProcess(android.os.Process.myPid());
+-                        });
++                relaunchAuroraEnvProcess(
++                        activity,
++                        currentEnvId,
++                        newEnvId,
++                        pending.url,
++                        sAuroraEnvApplied ? "pending-switch" : "pending-warm-unapplied");
+                 return true;
+             }
+         }
+@@ -932,6 +1015,38 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return false;
+     }
+ 
++    /**
++     * Aurora(0070→0071): 换环境冷启收尾(暖进程切换目标 Profile 未加载、暖进程未应用环境、
++     * 以及暖聚焦校验失败的冷启回退都走这里)。先刷盘,再派发自启冷启:
++     *   - 派发失败:只写目标 env 的 lastError,旧环境保持 running、不杀进程(切换失败回滚);
++     *   - 派发成功:旧环境落 stopped(与目标不同时),收尾当前 Activity 并结束进程。
++     */
++    private static void relaunchAuroraEnvProcess(
++            AsyncInitializationActivity activity,
++            @Nullable String currentEnvId,
++            String newEnvId,
++            @Nullable String url,
++            String reason) {
++        runAuroraPreKillCookieFlushThen(
++                reason,
++                () -> {
++                    if (!dispatchAuroraRelaunch(activity, newEnvId, url)) {
++                        Log.e(
++                                AURORA_TAG,
++                                "self-relaunch dispatch failed env=%s",
++                                newEnvId);
++                        AuroraEnvStatusStore.writeFailure(
++                                activity, newEnvId, "self-relaunch dispatch failed");
++                        return;
++                    }
++                    if (currentEnvId != null && !currentEnvId.equals(newEnvId)) {
++                        AuroraEnvStatusStore.writeStopped(activity, currentEnvId);
++                    }
++                    activity.finishAndRemoveTask();
++                    android.os.Process.killProcess(android.os.Process.myPid());
++                });
++    }
++
+     /**
+      * Aurora(0057): 杀进程前等所有已加载 Profile 的 cookie SQLite store 刷盘完成,再在 UI
+      * 线程执行 continuation(收尾/重启)。FlushCookieStore 的回调经 mojo 回到 UI 线程,所以
+-- 
+2.39.5
+

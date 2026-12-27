@@ -59,12 +59,19 @@ public class AuroraConsoleActivity extends Activity {
     private static final int OK_GREEN = Color.rgb(24, 128, 56);
 
     private static final long POLL_INTERVAL_MS = 2000L;
+    // Aurora(0070): 打开/切换请求发出后不再立刻 setLastActive,而是按此节奏轮询目标环境的
+    // status 文件,等内核真正写 running 后再切 last_active_env;失败/超时给可见提示。
+    private static final long LAUNCH_POLL_INTERVAL_MS = 300L;
+    private static final long LAUNCH_TIMEOUT_MS = 20000L;
+    // 失败状态要稳定这么久才当成最终失败,避免暖聚焦回退冷启瞬间写的 lastError 被误报。
+    private static final long LAUNCH_FAILURE_GRACE_MS = 4000L;
 
     private AuroraProfileStore mStore;
     private boolean mDeletePending;
     private boolean mFirstResume = true;
     private String mLastStatusSig = "";
     private EditorState mEditing;
+    private Runnable mLaunchWatch;
 
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPollRunnable = new Runnable() {
@@ -120,6 +127,7 @@ public class AuroraConsoleActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopPolling();
+        cancelLaunchWatch();
         super.onDestroy();
     }
 
@@ -672,6 +680,7 @@ public class AuroraConsoleActivity extends Activity {
                 // 旧停止动作或任何旧控制协议。内核侧按 registry 兜底清孤儿,管理台同步清
                 // AuroraProfiles/<envId>。
                 mDeletePending = false;
+                if (mLaunchWatch != null && rec.envId.equals(mWatchingEnvId)) cancelLaunchWatch();
                 boolean ok = mStore.delete(rec.envId);
                 Log.i(TAG, "delete confirmed envId=" + rec.envId
                         + " wasActive=" + wasActive + " ok=" + ok);
@@ -698,15 +707,18 @@ public class AuroraConsoleActivity extends Activity {
         AuroraEnvBridge.Result result = state.running
                 ? AuroraEnvBridge.requestFocus(this, rec.envId)
                 : AuroraEnvBridge.requestOpen(this, rec.envId, null);
+        final String action = state.running ? "focus" : "open";
         if (!result.ok()) {
             Log.e(TAG, "launch failed envId=" + rec.envId + ": " + result.error);
             Toast.makeText(this, "启动失败：" + result.error, Toast.LENGTH_SHORT).show();
             return false;
         }
-        mStore.setLastActive(rec.envId);
-        Log.i(TAG, "env_request sent action=" + (state.running ? "focus" : "open")
-                + " envId=" + rec.envId + " switches=" + switches.length
-                + " wake=" + result.wakeStarted);
+        // Aurora(0070): 不再在请求发出时就 setLastActive(内核可能还没真正切过去,失败时
+        // 管理台会一直显示"上次使用"指向没起来的环境);改为监视目标环境 status 文件,
+        // 等内核写 running(updatedAt >= 本次请求时间)后再切 last_active_env。
+        long requestedAt = System.currentTimeMillis();
+        Log.i(TAG, "env_request sent action=" + action + " envId=" + rec.envId
+                + " switches=" + switches.length + " wake=" + result.wakeStarted);
         if (!result.wakeStarted) {
             Toast.makeText(this, "已登记请求，但无法唤醒浏览器，请稍后重试", Toast.LENGTH_LONG).show();
         } else if (state.running) {
@@ -714,11 +726,85 @@ public class AuroraConsoleActivity extends Activity {
         } else {
             Toast.makeText(this, "正在打开「" + rec.name + "」…", Toast.LENGTH_SHORT).show();
         }
+        watchLaunchResult(rec.envId, rec.name, action, requestedAt);
         render();
         return true;
     }
 
+    private String mWatchingEnvId = "";
+
+    private void cancelLaunchWatch() {
+        if (mLaunchWatch != null) {
+            mMainHandler.removeCallbacks(mLaunchWatch);
+            mLaunchWatch = null;
+        }
+        mWatchingEnvId = "";
+    }
+
+    /**
+     * Aurora(0070): 轮询 launchEnv 目标环境的 status 文件直到进入终态:
+     *   - running 且 updatedAt >= 请求时间 → setLastActive(envId) + 提示已切换;
+     *   - 状态稳定为失败(非 running、带 lastError、updatedAt >= 请求时间且已持续
+     *     LAUNCH_FAILURE_GRACE_MS)→ 提示 lastError,不切 last_active_env;
+     *   - 超过 LAUNCH_TIMEOUT_MS 仍未就绪 → 提示超时。
+     * 新的 launch/close 会取消上一次监视。
+     */
+    private void watchLaunchResult(
+            final String envId, final String name, final String action, final long requestedAt) {
+        cancelLaunchWatch();
+        mWatchingEnvId = envId;
+        final Runnable watch = new Runnable() {
+            @Override
+            public void run() {
+                if (mLaunchWatch != this) return;
+                if (isFinishing() || isDestroyed()) {
+                    mLaunchWatch = null;
+                    mWatchingEnvId = "";
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                AuroraEnvStatus.State st = AuroraEnvStatus.read(getFilesDir(), envId);
+                boolean fresh = st.updatedAt >= requestedAt;
+                if (st.running && fresh) {
+                    mLaunchWatch = null;
+                    mWatchingEnvId = "";
+                    mStore.setLastActive(envId);
+                    Log.i(TAG, "env_ready envId=" + envId + " action=" + action
+                            + " pid=" + st.pid);
+                    Toast.makeText(AuroraConsoleActivity.this,
+                            "已切换到「" + name + "」", Toast.LENGTH_SHORT).show();
+                    render();
+                    return;
+                }
+                if (st.statusKnown && !st.running && fresh && !st.lastError.isEmpty()
+                        && now - st.updatedAt >= LAUNCH_FAILURE_GRACE_MS) {
+                    mLaunchWatch = null;
+                    mWatchingEnvId = "";
+                    Log.w(TAG, "env_ready_failed envId=" + envId + " action=" + action
+                            + " lastError=" + st.lastError);
+                    Toast.makeText(AuroraConsoleActivity.this,
+                            "打开「" + name + "」失败：" + st.lastError, Toast.LENGTH_LONG).show();
+                    render();
+                    return;
+                }
+                if (now - requestedAt >= LAUNCH_TIMEOUT_MS) {
+                    mLaunchWatch = null;
+                    mWatchingEnvId = "";
+                    Log.w(TAG, "env_wait_timeout envId=" + envId + " action=" + action);
+                    Toast.makeText(AuroraConsoleActivity.this,
+                            "等待「" + name + "」启动超时，请稍后重试", Toast.LENGTH_LONG).show();
+                    render();
+                    return;
+                }
+                mMainHandler.postDelayed(this, LAUNCH_POLL_INTERVAL_MS);
+            }
+        };
+        mLaunchWatch = watch;
+        mMainHandler.postDelayed(watch, LAUNCH_POLL_INTERVAL_MS);
+    }
+
     private void closeEnv(AuroraProfileStore.EnvRecord rec) {
+        if (mLaunchWatch != null && rec.envId.equals(mWatchingEnvId)) cancelLaunchWatch();
         AuroraEnvBridge.Result result = AuroraEnvBridge.requestClose(this, rec.envId);
         if (!result.ok()) {
             Log.e(TAG, "close failed envId=" + rec.envId + ": " + result.error);

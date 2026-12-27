@@ -1,0 +1,41 @@
+From f5ab7d66f621135321eda8e848e3e53ae85c48d8 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 11:52:01 +0000
+Subject: [PATCH] Aurora(0072): force new task for env relaunch so internal
+ extras survive
+
+---
+ .../browser/init/AsyncInitializationActivity.java      | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index e48ca66..c51a34f 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -1076,6 +1076,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+      * ChromeTabbedActivity。旧进程的自启不能直接 startActivity(用户可见窗口回收后会被
+      * Android 14 BAL 拦截),AlarmManager 排 PendingIntent 同样被拦,所以走这条已被
+      * Chrome 自己重启路径验证过的可见窗口通道。返回是否已成功把重启 Activity 拉起。
++     *
++     * Aurora(0072): 自启 Intent 必须同时带 FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_MULTIPLE_TASK。
++     * ChromeTabbedActivity 是 LAUNCH_SINGLE_INSTANCE_PER_TASK,只带 NEW_TASK 时系统会把自启
++     * Intent 投进已存在的同组件任务(管理台 MULTIPLE_TASK 唤醒留下的旧环境任务),新进程重建
++     * Activity 用的是那个任务的 baseIntent,内部 envId/selfRelaunch extras 丢失,冷启退化成
++     * 无环境 Chrome(冒烟实测 env2 暖切换后新进程未应用 Profile)。MULTIPLE_TASK 强制新建以
++     * 自启 Intent 为 baseIntent 的任务,保证内部 extras 送达。
+      */
+     private static boolean dispatchAuroraRelaunch(
+             AsyncInitializationActivity activity, String newEnvId, @Nullable String url) {
+@@ -1087,7 +1094,8 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                             url == null || url.isEmpty() ? "about:blank" : url));
+             relaunch.putExtra(AURORA_INTERNAL_ENV_ID, newEnvId);
+             relaunch.putExtra(AURORA_INTERNAL_SELF_RELAUNCH, true);
+-            relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++            relaunch.addFlags(
++                    Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+             Context context = activity.getApplicationContext();
+             Intent restart = BrowserRestartActivity.createIntent(context, false);
+             restart.putExtra(BrowserRestartActivity.EXTRA_RELAUNCH_INTENT, relaunch);
+-- 
+2.39.5
+
