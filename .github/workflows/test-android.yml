@@ -393,20 +393,27 @@ jobs:
           AURORA_EOF_UI_PY
           cat > /tmp/aurora-smoke/pending-watch.sh <<'AURORA_EOF_WATCH'
           #!/system/bin/sh
-          # Poll pending_env.json until the first readable non-empty copy; print it once and exit.
-          # Atomic rename on the writer side means the first sighting is a complete JSON file,
-          # but a to-be-created file observed as 0 bytes must not be captured as content.
-          # Single cat per iteration + 10ms sleep: the file can live <100ms (e.g. same-env focus
-          # is consumed on the new Activity instance's onCreate), so keep the poll tight.
-          p="$1"; n="${2:-3000}"; i=0
+          # Poll the per-slot pending files (pending_env_0.json / pending_env_1.json) plus the
+          # legacy global pending_env.json until the first readable non-empty copy; print it
+          # once and exit. Atomic rename on the writer side means the first sighting is a
+          # complete JSON file, but a to-be-created file observed as 0 bytes must not be
+          # captured as content. Single cat per path + 10ms sleep: the file can live <100ms
+          # (e.g. same-env focus is consumed on the Activity's onCreate/onNewIntent), so keep
+          # the poll tight. Usage: pending-watch.sh <path1> [<path2>] [<path3>] [iterations]
+          if [ "$#" -eq 2 ] && ! [ -e "$2" ]; then set -- "$1" "" "" "$2"; fi
+          n="${4:-3000}"; i=0
           while [ "$i" -lt "$n" ]; do
-            c=$(cat "$p" 2>/dev/null)
-            if [ -n "$c" ]; then
-              echo "@@START@@"
-              printf '%s\n' "$c"
-              echo "@@END@@"
-              exit 0
-            fi
+            for p in "$1" "$2" "$3"; do
+              [ -n "$p" ] || continue
+              c=$(cat "$p" 2>/dev/null)
+              if [ -n "$c" ]; then
+                echo "@@FILE $p"
+                echo "@@START@@"
+                printf '%s\n' "$c"
+                echo "@@END@@"
+                exit 0
+              fi
+            done
             i=$((i+1))
             sleep 0.01
           done
@@ -444,6 +451,8 @@ jobs:
               assert re.match(r"^env_[0-9A-HJKMNP-TV-Z]{26}$", str(d.get("envId", ""))), d
               assert re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", str(d.get("requestId", ""))), d
               assert d.get("source") == "aurora_console", d
+              if "slot" in d:
+                  assert d.get("slot") in (0, 1), d
               assert isinstance(d.get("requestedAt"), int) and d["requestedAt"] > 0, d
               if "url" in d and d["url"]:
                   assert isinstance(d["url"], str) and len(d["url"]) <= 4096, d
@@ -476,7 +485,10 @@ jobs:
                       return False
                   if d.get("state") != want:
                       return False
-                  if d.get("windowCount") != (1 if want == "running" else 0):
+                  if want == "running":
+                      if not (isinstance(d.get("windowCount"), int) and d["windowCount"] >= 1):
+                          return False
+                  elif d.get("windowCount") != 0:
                       return False
               if min_upd and not (isinstance(d.get("updatedAt"), int) and d["updatedAt"] > min_upd):
                   return False
@@ -505,6 +517,8 @@ jobs:
           assert isinstance(d.get("pid"), int) and d["pid"] >= 0, d
           assert isinstance(d.get("running"), bool), d
           assert d.get("state") in ("running", "stopped"), d
+          if "slot" in d:
+              assert d.get("slot") in (0, 1), d
           assert isinstance(d.get("windowCount"), int), d
           assert isinstance(d.get("updatedAt"), int) and d["updatedAt"] > 0, d
           if "lastError" in d:
@@ -536,12 +550,15 @@ jobs:
           if want:
               assert d.get("running") is (want == "running"), d
               assert d.get("state") == want, d
-              assert d.get("windowCount") == (1 if want == "running" else 0), d
+              if want == "running":
+                  assert d.get("windowCount") >= 1, d
+              else:
+                  assert d.get("windowCount") == 0, d
           if min_upd:
               assert d["updatedAt"] > min_upd, (d["updatedAt"], min_upd)
 
           if d.get("running") is True:
-              assert d.get("state") == "running" and d.get("windowCount") == 1, d
+              assert d.get("state") == "running" and d.get("windowCount") >= 1, d
               pid = d["pid"]
               assert pid > 0, d
               boot_body, _ = sh("cat /proc/sys/kernel/random/boot_id")
@@ -604,6 +621,8 @@ jobs:
                   }.get(persona)
                   if expected:
                       assert tpl == expected, ("persona/template mismatch", e)
+              if "slot" in e:
+                  assert e.get("slot") in (0, 1), e
               assert isinstance(e.get("order"), int), e
               assert isinstance(e.get("createdAt"), int), e
           for spec in specs:
@@ -668,8 +687,9 @@ jobs:
           set -euo pipefail
           cat > /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN1'
           #!/usr/bin/env bash
-          # Single-APK M2 embedded console smoke: shell-uid external lockdown, onboarding/open/focus,
-          # forced legacy migration -> console edit -> legacy ignored, warm-unapplied 0067 guard,
+          # Single-APK M2b dual-slot embedded console smoke: shell-uid external lockdown,
+          # onboarding/open/focus, forced legacy migration -> console edit -> legacy ignored,
+          # dual-slot parallel envs (slot0/slot1 pid, focus switch without killing the other slot),
           # close/delete/cleanup, orphan sweep, selfTest/bootstrap status schema.
           set -uo pipefail
           OUT="${OUT:-/tmp/aurora-out}"
@@ -681,7 +701,6 @@ jobs:
           CHROME_ALIAS="com.google.android.apps.chrome.Main"
           CONSOLE_ACT="org.chromium.chrome.browser.aurora.AuroraConsoleActivity"
           FILES="/data/data/$PKG/files"
-          PENDING="$FILES/aurora/pending_env.json"
           TIMELINE="$OUT/timeline.txt"
 
           mkdir -p "$OUT/screenshots" "$OUT/ui" "$OUT/reports" "$OUT/pending"
@@ -721,6 +740,7 @@ jobs:
           dev_dir() { adb shell "su 0 test -d '$FILES/$1'" >/dev/null 2>&1; }
           pull() { adb exec-out su 0 cat "$FILES/$1" > "$2" 2>"$2.err" || true; }
           browser_pid() { adb shell "su 0 sh /data/local/tmp/aurora-browser-pid.sh '$PKG'" 2>/dev/null | tr -d '\r' | head -n1; }
+          slot_pid() { adb shell "su 0 sh /data/local/tmp/aurora-browser-pid.sh '$PKG:env$1'" 2>/dev/null | tr -d '\r' | head -n1; }
           ext_app_pids() { adb shell ps -A 2>/dev/null | tr -d '\r' | awk -v p="$PKG" '$NF == p {print $2}'; }
           wait_log() {
             local pat="$1" label="$2" lim="${3:-60}" i
@@ -732,18 +752,21 @@ jobs:
             echo "log TIMEOUT [$pat] after ${lim}s"
             return 1
           }
+          pending_gone() { ! dev_exists "aurora/pending_env_0.json" && ! dev_exists "aurora/pending_env_1.json" && ! dev_exists "aurora/pending_env.json"; }
           wait_pending_gone() {
             local lim="${1:-20}" i
             for ((i=0; i<lim; i++)); do
-              if ! dev_exists "aurora/pending_env.json"; then echo "pending_env deleted after ${i}s"; return 0; fi
+              if pending_gone; then echo "pending files deleted after ${i}s"; return 0; fi
               sleep 1
             done
             return 1
           }
           watch_start() {
-            local name="$1" n="${2:-3000}"
-            if dev_exists "aurora/pending_env.json"; then echo "WARN stale pending_env.json present before $name"; fi
-            adb shell "su 0 sh /data/local/tmp/aurora-pending-watch.sh '$PENDING' '$n'" > "$OUT/pending/$name.log" 2>&1 &
+            local name="$1" n="${2:-3000}" pf
+            for pf in "aurora/pending_env_0.json" "aurora/pending_env_1.json" "aurora/pending_env.json"; do
+              if dev_exists "$pf"; then echo "WARN stale $pf present before $name"; fi
+            done
+            adb shell "su 0 sh /data/local/tmp/aurora-pending-watch.sh '$FILES/aurora/pending_env_0.json' '$FILES/aurora/pending_env_1.json' '$FILES/aurora/pending_env.json' '$n'" > "$OUT/pending/$name.log" 2>&1 &
             WPID=$!
             sleep 1
           }
@@ -785,7 +808,7 @@ jobs:
           }
           status_fields_assert() { # LABEL ENV FILE SWITCHES REPORTED
             local label="$1" env="$2" f="$3" sw="$4" reported="$5" out
-            if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("envId")==sys.argv[4], d; b=d.get("bootstrap"); assert isinstance(b,dict), b; assert b.get("ok") is True, b; assert b.get("switchCount")==int(sys.argv[2]), b; assert isinstance(b.get("proxyConfigured"),bool), b; assert isinstance(b.get("at"),int) and b["at"]>0, b; st=d.get("selfTest"); assert isinstance(st,dict), st; assert st.get("reported") is (sys.argv[3]=="true"), st; assert d.get("windowCount")==1, d; print("status_fields ok bootstrap=%r selfTest=%r windowCount=%r"%(b,st,d.get("windowCount")))' "$f" "$sw" "$reported" "$env" 2>&1); then
+            if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("envId")==sys.argv[4], d; b=d.get("bootstrap"); assert isinstance(b,dict), b; assert b.get("ok") is True, b; assert b.get("switchCount")==int(sys.argv[2]), b; assert isinstance(b.get("proxyConfigured"),bool), b; assert isinstance(b.get("at"),int) and b["at"]>0, b; st=d.get("selfTest"); assert isinstance(st,dict), st; assert st.get("reported") is (sys.argv[3]=="true"), st; assert d.get("slot") in (0,1), d; assert isinstance(d.get("windowCount"),int) and d.get("windowCount")>=1, d; print("status_fields ok bootstrap=%r selfTest=%r slot=%r windowCount=%r"%(b,st,d.get("slot"),d.get("windowCount")))' "$f" "$sw" "$reported" "$env" 2>&1); then
               echo "$out"; assert_ok "status fields $label env=$env bootstrap.ok/switchCount=$sw reported=$reported"
             else
               echo "$out"; assert_fail "status fields $label env=$env :: $out"
@@ -935,8 +958,9 @@ jobs:
           pull "AuroraProfiles/$ENV1/aurora-env.switches" "$OUT/seed-switches-env1.txt"
           seed_sw=$(grep -c '^--' "$OUT/seed-switches-env1.txt" 2>/dev/null || true)
           if [ "$seed_sw" = "22" ]; then assert_ok "saved 22-switch seed fixture from env1"; else assert_fail "seed fixture switch lines=$seed_sw"; fi
-          PID1=$(browser_pid); echo "$PID1" > "$OUT/pid1.txt"
-          if [ -n "$PID1" ]; then assert_ok "browser process alive pid=$PID1"; else assert_fail "browser pid missing"; fi
+          PID1=$(slot_pid 0); echo "$PID1" > "$OUT/pid1.txt"
+          if [ -n "$PID1" ]; then assert_ok "env1 slot0 process alive pid=$PID1"; else assert_fail "env1 slot0 pid missing"; fi
+          if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process not started after env1 open"; else assert_fail "slot1 process unexpectedly alive after env1 open"; fi
           snap env1-running
 
           mark "focus env1 via console UI"
@@ -954,8 +978,8 @@ jobs:
           status_fields_assert after-focus "$ENV1" "$OUT/status-running-after-focus.json" 22 false
           NEW_UPD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-after-focus.json" 2>/dev/null || echo 0)
           if [ "$NEW_UPD" -gt "$BEFORE_UPD" ] 2>/dev/null; then assert_ok "focus refreshed status updatedAt ($BEFORE_UPD -> $NEW_UPD)"; else assert_fail "focus updatedAt did not refresh ($BEFORE_UPD -> $NEW_UPD)"; fi
-          PID2=$(browser_pid)
-          if [ -n "$PID2" ] && [ "$PID2" = "$PID1" ]; then assert_ok "focus keeps browser pid=$PID2"; else assert_fail "focus changed browser pid ($PID1 -> $PID2)"; fi
+          PID2=$(slot_pid 0)
+          if [ -n "$PID2" ] && [ "$PID2" = "$PID1" ]; then assert_ok "focus keeps slot0 pid=$PID2"; else assert_fail "focus changed slot0 pid ($PID1 -> $PID2)"; fi
           snap env1-focus
 
           mark "create env2 + synthetic status/selfTest/liveness checks"
@@ -1022,7 +1046,8 @@ jobs:
           if ! dev_file "aurora/status/$ENV2.json"; then assert_ok "env2 synthetic status cleared so console sends open"; else assert_fail "env2 synthetic status still present"; fi
           pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/legacy-env2-before.txt"
           if cmp -s "$OUT/legacy-env2-before.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "env2 legacy seed bytes match local fixture"; else assert_fail "env2 legacy seed bytes differ from local fixture"; fi
-          if [ -n "$(browser_pid)" ]; then assert_ok "env1 browser still running before env2 open pid=$(browser_pid)"; else assert_fail "env1 browser not running before env2 open"; fi
+          PRE_OPEN_PID=$(slot_pid 0)
+          if [ -n "$PRE_OPEN_PID" ] && [ "$PRE_OPEN_PID" = "$PID1" ]; then assert_ok "env1 slot0 process still running before env2 open pid=$PRE_OPEN_PID"; else assert_fail "env1 slot0 process not running before env2 open (pid=$PRE_OPEN_PID expected $PID1)"; fi
           adb logcat -c >/dev/null 2>&1 || true
           open_console; sleep 2
           python3 "$WORK/ui.py" scroll "启动环境 我的环境 2" 15 down 12 >/dev/null 2>&1 || true
@@ -1047,32 +1072,97 @@ jobs:
           if [ -s "$OUT/sw-env2-new-migrated-args.txt" ] && cmp -s "$OUT/sw-env2-new-migrated-args.txt" "$OUT/sw-env2-seed-args.txt"; then assert_ok "migrated new switches carry same 22 -- switches as legacy fixture"; else assert_fail "migrated new switches differ from legacy fixture (-- lines)"; fi
           if cmp -s "$OUT/sw-env2-legacy-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "legacy switches retained unchanged after migration"; else assert_fail "legacy switches changed after migration"; fi
           if grep -q '^# Aurora env switches - written by AuroraChrome$' "$OUT/sw-env2-new-migrated.txt" && ! grep -q 'legacy-migration-sentinel' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "22" ]; then assert_ok "new migrated file has kernel header (no legacy sentinel) and 22 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
-          PID_ENV2=$(browser_pid); echo "$PID_ENV2" > "$OUT/pid-env2.txt"
-          if [ -n "$PID_ENV2" ]; then assert_ok "env2 browser process alive pid=$PID_ENV2"; else assert_fail "env2 browser pid missing"; fi
+          PID_ENV2=$(slot_pid 1); echo "$PID_ENV2" > "$OUT/pid-env2.txt"
+          if [ -n "$PID_ENV2" ]; then assert_ok "env2 slot1 process alive pid=$PID_ENV2"; else assert_fail "env2 slot1 pid missing"; fi
+          pull "AuroraEnvs/registry.json" "$OUT/registry-dual-slot.json"
+          if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); by={e.get("envId"):e.get("slot") for e in d.get("environments",[])}; assert by.get(sys.argv[2])==0, by; assert by.get(sys.argv[3])==1, by; print("registry slots ok", by)' "$OUT/registry-dual-slot.json" "$ENV1" "$ENV2" 2>&1); then echo "$out"; assert_ok "registry allocates distinct slots env1=0 env2=1"; else echo "$out"; assert_fail "registry slots unexpected :: $out"; fi
 
-          # 暖进程切换断言:env1 进程(已应用 env1)里点"启动 env2"必须真正切到 env2。
-          if [ -n "$PID1" ] && [ -n "$PID_ENV2" ] && [ "$PID_ENV2" != "$PID1" ]; then assert_ok "warm switch changed browser pid ($PID1 -> $PID_ENV2)"; else assert_fail "warm switch did not change browser pid (env1=$PID1 env2=$PID_ENV2)"; fi
+          # M2b 双槽并行语义:env2 在槽 1(:env1)启动,env1 的槽 0(:env0)进程继续存活,不再杀旧槽。
+          if [ -n "$PID1" ] && [ -n "$PID_ENV2" ] && [ "$PID_ENV2" != "$PID1" ]; then assert_ok "dual-slot open gave env2 its own slot1 pid=$PID_ENV2 (env1 slot0 pid=$PID1)"; else assert_fail "dual-slot open pids invalid (env1=$PID1 env2=$PID_ENV2)"; fi
+          SLOT0_AFTER_OPEN=$(slot_pid 0)
+          if [ -n "$SLOT0_AFTER_OPEN" ] && [ "$SLOT0_AFTER_OPEN" = "$PID1" ]; then assert_ok "env1 slot0 process pid=$PID1 still alive after env2 open"; else assert_fail "env1 slot0 process changed/gone after env2 open ($PID1 -> $SLOT0_AFTER_OPEN)"; fi
           OLD_PROC_STATE=$(adb shell "su 0 sh -c 'if [ -d /proc/$PID1 ]; then echo ALIVE; else echo GONE; fi'" 2>/dev/null | tr -d '\r')
-          if [ "$OLD_PROC_STATE" = "GONE" ]; then assert_ok "old env1 process pid=$PID1 gone after warm switch"; else assert_fail "old env1 process pid=$PID1 still $OLD_PROC_STATE after warm switch"; fi
-          status_assert env1-after-warm-switch "$ENV1" stopped 15
-          if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("running") is True, d; assert d.get("pid")==int(sys.argv[2]), d; assert d.get("bootId")==sys.argv[3], d; assert int(d.get("windowCount",0))>=1, d; print("warm_switch_status ok pid=%s bootId=%s windowCount=%s"%(d.get("pid"),d.get("bootId"),d.get("windowCount")))' "$OUT/status-running-env2-migrate-open.json" "$PID_ENV2" "$REAL_BOOT" 2>&1); then echo "$out"; assert_ok "warm switch env2 status running with pid=$PID_ENV2 and matching bootId"; else echo "$out"; assert_fail "warm switch env2 status mismatch :: $out"; fi
+          if [ "$OLD_PROC_STATE" = "ALIVE" ]; then assert_ok "old env1 process pid=$PID1 alive after env2 open (dual-slot keeps both)"; else assert_fail "old env1 process pid=$PID1 is $OLD_PROC_STATE after env2 open"; fi
+          status_assert env1-after-env2-open "$ENV1" running 20
+          if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("running") is True, d; assert d.get("pid")==int(sys.argv[2]), d; assert d.get("slot")==0, d; assert d.get("bootId")==sys.argv[3], d; assert int(d.get("windowCount",0))>=1, d; print("env1_slot0_status ok pid=%s slot=%s bootId=%s windowCount=%s"%(d.get("pid"),d.get("slot"),d.get("bootId"),d.get("windowCount")))' "$OUT/status-running-env1-after-env2-open.json" "$PID1" "$REAL_BOOT" 2>&1); then echo "$out"; assert_ok "env1 status still running in slot0 pid=$PID1 after env2 open"; else echo "$out"; assert_fail "env1 slot0 status mismatch after env2 open :: $out"; fi
+          if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("running") is True, d; assert d.get("pid")==int(sys.argv[2]), d; assert d.get("slot")==1, d; assert d.get("bootId")==sys.argv[3], d; assert int(d.get("windowCount",0))>=1, d; print("env2_slot1_status ok pid=%s slot=%s bootId=%s windowCount=%s"%(d.get("pid"),d.get("slot"),d.get("bootId"),d.get("windowCount")))' "$OUT/status-running-env2-migrate-open.json" "$PID_ENV2" "$REAL_BOOT" 2>&1); then echo "$out"; assert_ok "env2 status running in slot1 with pid=$PID_ENV2 and matching bootId"; else echo "$out"; assert_fail "env2 slot1 status mismatch :: $out"; fi
           # writeRunning happens in Activity.onCreate, before onResume, so poll for the foreground window.
           TOP_RESUMED=""
           for i in $(seq 1 15); do
             TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
-            if echo "$TOP_RESUMED" | grep -q 'org\.chromium\.chrome\.browser\.ChromeTabbedActivity'; then break; fi
+            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then break; fi
             sleep 1
           done
           echo "top_resumed: $TOP_RESUMED"
-          if echo "$TOP_RESUMED" | grep -q 'org\.chromium\.chrome\.browser\.ChromeTabbedActivity'; then assert_ok "top resumed activity after warm switch is ChromeTabbedActivity (browser, not console)"; else assert_fail "top resumed activity not ChromeTabbedActivity after warm switch: $TOP_RESUMED"; fi
+          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then assert_ok "top resumed activity after env2 open is AuroraEnv1Activity (slot1 browser, not console)"; else assert_fail "top resumed activity not AuroraEnv1Activity after env2 open: $TOP_RESUMED"; fi
           SW_LAST_OK=0
           for i in $(seq 1 12); do
             pull "AuroraEnvs/registry.json" "$OUT/registry-warm-switch.json"
             if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("last_active_env")==sys.argv[2], d.get("last_active_env")' "$OUT/registry-warm-switch.json" "$ENV2" >/dev/null 2>&1; then SW_LAST_OK=1; break; fi
             sleep 1
           done
-          if [ "$SW_LAST_OK" = "1" ]; then assert_ok "registry last_active_env=$ENV2 after warm switch reached running"; else assert_fail "registry last_active_env not $ENV2 within 12s of env2 running"; fi
-          status_any_assert env1-after-env2-open "$ENV1"
+          if [ "$SW_LAST_OK" = "1" ]; then assert_ok "registry last_active_env=$ENV2 after env2 open reached running"; else assert_fail "registry last_active_env not $ENV2 within 12s of env2 running"; fi
+
+          mark "dual-slot focus switch env2 -> env1 (slot0 window foreground, both slots stay alive)"
+          open_console; sleep 2
+          ENV1_UPD_BEFORE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-env1-after-env2-open.json" 2>/dev/null || echo 0)
+          python3 "$WORK/ui.py" scroll "切换环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
+          watch_start focus-env1 3000
+          python3 "$WORK/ui.py" tap "切换环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          wait_log "env_request sent action=focus envId=$ENV1" focus-env1 20 || true
+          if grep -q "env_request sent action=focus envId=$ENV1 switches=22" "$OUT/logcat-focus-env1.txt" 2>/dev/null; then assert_ok "console sent focus env1 request (slot0)"; else assert_fail "console focus env1 request missing"; fi
+          pending_assert focus-env1 focus "$ENV1"
+          TOP_RESUMED=""
+          for i in $(seq 1 15); do
+            TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
+            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then break; fi
+            sleep 1
+          done
+          echo "top_resumed: $TOP_RESUMED"
+          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then assert_ok "top resumed activity after focus env1 is AuroraEnv0Activity (slot0 window)"; else assert_fail "top resumed activity not AuroraEnv0Activity after focus env1: $TOP_RESUMED"; fi
+          status_assert env1-after-focus-switch "$ENV1" running 15 "$ENV1_UPD_BEFORE"
+          FOCUS_PID=$(slot_pid 0)
+          if [ -n "$FOCUS_PID" ] && [ "$FOCUS_PID" = "$PID1" ]; then assert_ok "focus env1 kept slot0 pid=$FOCUS_PID (no relaunch)"; else assert_fail "focus env1 changed slot0 pid ($PID1 -> $FOCUS_PID)"; fi
+          ENV2_PID_AFTER_FOCUS=$(slot_pid 1)
+          if [ -n "$ENV2_PID_AFTER_FOCUS" ] && [ "$ENV2_PID_AFTER_FOCUS" = "$PID_ENV2" ]; then assert_ok "focus env1 kept env2 slot1 pid=$ENV2_PID_AFTER_FOCUS alive"; else assert_fail "focus env1 changed env2 slot1 pid ($PID_ENV2 -> $ENV2_PID_AFTER_FOCUS)"; fi
+          status_assert env2-after-focus-env1 "$ENV2" running 15
+          SW_LAST_OK=0
+          for i in $(seq 1 12); do
+            pull "AuroraEnvs/registry.json" "$OUT/registry-focus-env1.json"
+            if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("last_active_env")==sys.argv[2], d.get("last_active_env")' "$OUT/registry-focus-env1.json" "$ENV1" >/dev/null 2>&1; then SW_LAST_OK=1; break; fi
+            sleep 1
+          done
+          if [ "$SW_LAST_OK" = "1" ]; then assert_ok "registry last_active_env=$ENV1 after focus switch"; else assert_fail "registry last_active_env not $ENV1 within 12s of focus request"; fi
+
+          mark "dual-slot focus switch back env1 -> env2 (slot1 window foreground)"
+          open_console; sleep 2
+          ENV2_UPD_BEFORE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-env2-after-focus-env1.json" 2>/dev/null || echo 0)
+          python3 "$WORK/ui.py" scroll "切换环境 我的环境 2" 20 down 12 >/dev/null 2>&1 || true
+          watch_start focus-env2 3000
+          python3 "$WORK/ui.py" tap "切换环境 我的环境 2" 20 >/dev/null 2>&1 || true
+          wait_log "env_request sent action=focus envId=$ENV2" focus-env2 20 || true
+          if grep -q "env_request sent action=focus envId=$ENV2 switches=22" "$OUT/logcat-focus-env2.txt" 2>/dev/null; then assert_ok "console sent focus env2 request (slot1)"; else assert_fail "console focus env2 request missing"; fi
+          pending_assert focus-env2 focus "$ENV2"
+          TOP_RESUMED=""
+          for i in $(seq 1 15); do
+            TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
+            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then break; fi
+            sleep 1
+          done
+          echo "top_resumed: $TOP_RESUMED"
+          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then assert_ok "top resumed activity after focus env2 is AuroraEnv1Activity (slot1 window)"; else assert_fail "top resumed activity not AuroraEnv1Activity after focus env2: $TOP_RESUMED"; fi
+          status_assert env2-after-focus-switch "$ENV2" running 15 "$ENV2_UPD_BEFORE"
+          status_assert env1-still-running "$ENV1" running 15
+          BACK_PID1=$(slot_pid 0); BACK_PID2=$(slot_pid 1)
+          if [ "$BACK_PID1" = "$PID1" ] && [ "$BACK_PID2" = "$PID_ENV2" ]; then assert_ok "both slots alive after switching back to env2 (slot0=$BACK_PID1 slot1=$BACK_PID2)"; else assert_fail "slot pids changed after switching back to env2 (slot0=$BACK_PID1/$PID1 slot1=$BACK_PID2/$PID_ENV2)"; fi
+          SW_LAST_OK=0
+          for i in $(seq 1 12); do
+            pull "AuroraEnvs/registry.json" "$OUT/registry-focus-env2.json"
+            if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("last_active_env")==sys.argv[2], d.get("last_active_env")' "$OUT/registry-focus-env2.json" "$ENV2" >/dev/null 2>&1; then SW_LAST_OK=1; break; fi
+            sleep 1
+          done
+          if [ "$SW_LAST_OK" = "1" ]; then assert_ok "registry last_active_env=$ENV2 after focus switch back"; else assert_fail "registry last_active_env not $ENV2 within 12s of focus back"; fi
+          snap env2-running
           snap env2-running
 
           mark "post-migration console edit env2 -> new path updated, legacy stale"
@@ -1123,10 +1213,12 @@ jobs:
           wait_log "AuroraChrome: pending close, finishing and killing process" close-env2 45 || true
           if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close-env2.txt" 2>/dev/null; then assert_ok "kernel handled pending close for env2"; else assert_fail "kernel pending close log for env2 missing"; fi
           pending_assert close-env2 close "$ENV2"
-          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
-          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after env2 close"; else assert_fail "browser still alive after env2 close"; fi
+          for i in $(seq 1 30); do if [ -z "$(slot_pid 1)" ]; then break; fi; sleep 1; done
+          if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process stopped after env2 close"; else assert_fail "slot1 process still alive after env2 close"; fi
           status_assert after-close-env2 "$ENV2" stopped 20
-          status_any_assert env1-after-close-env2 "$ENV1"
+          status_assert env1-after-close-env2 "$ENV1" running 15
+          AFTER_CLOSE_SLOT0=$(slot_pid 0)
+          if [ -n "$AFTER_CLOSE_SLOT0" ] && [ "$AFTER_CLOSE_SLOT0" = "$PID1" ]; then assert_ok "env1 slot0 process pid=$PID1 still alive after env2 close"; else assert_fail "env1 slot0 process affected by env2 close ($PID1 -> $AFTER_CLOSE_SLOT0)"; fi
 
           mark "legacy ignored after migration: mutate legacy + cold reopen env2"
           {
@@ -1149,6 +1241,9 @@ jobs:
           pending_assert reopen-env2 open "$ENV2"
           status_assert env2-reopen "$ENV2" running 30
           status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 22 false
+          PID_ENV2B=$(slot_pid 1)
+          if [ -n "$PID_ENV2B" ] && [ "$PID_ENV2B" != "$PID_ENV2" ]; then assert_ok "reopened env2 got fresh slot1 pid=$PID_ENV2B (was $PID_ENV2)"; else assert_fail "reopened env2 slot1 pid unexpected ($PID_ENV2B vs $PID_ENV2)"; fi
+          if [ "$(slot_pid 0)" = "$PID1" ]; then assert_ok "env1 slot0 pid=$PID1 untouched by env2 reopen"; else assert_fail "env1 slot0 pid changed by env2 reopen ($(slot_pid 0) vs $PID1)"; fi
           pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-after-reopen.txt"
           pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-after-reopen.txt"
           # 内核冷启重写新路径会把头注释换回自己的 AuroraChrome 头,按 -- 开关行比对内容不变。
@@ -1166,9 +1261,10 @@ jobs:
           python3 "$WORK/ui.py" tap "关闭环境 我的环境 2" 20 >/dev/null 2>&1 || true
           wait_log "AuroraChrome: pending close, finishing and killing process" close-env2-b 45 || true
           pending_assert close-env2-b close "$ENV2"
-          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
-          if [ -z "$(browser_pid)" ]; then assert_ok "browser stopped before env2 delete"; else assert_fail "browser alive before env2 delete"; fi
+          for i in $(seq 1 30); do if [ -z "$(slot_pid 1)" ]; then break; fi; sleep 1; done
+          if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process stopped before env2 delete"; else assert_fail "slot1 process alive before env2 delete"; fi
           status_assert before-delete-env2 "$ENV2" stopped 20
+          if [ "$(slot_pid 0)" = "$PID1" ]; then assert_ok "env1 slot0 pid=$PID1 still alive before env2 delete"; else assert_fail "env1 slot0 pid changed before env2 delete ($(slot_pid 0) vs $PID1)"; fi
           open_console; sleep 2
           python3 "$WORK/ui.py" scroll "删除环境 我的环境 2" 20 down 14 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "删除环境 我的环境 2" 20 >/dev/null 2>&1 || true
@@ -1181,6 +1277,21 @@ jobs:
           registry_assert after-delete-env2 "+$ENV1" "-$ENV2" "count=1"
           if ! dev_dir "AuroraProfiles/$ENV2" && ! dev_dir "AuroraEnvs/$ENV2" && ! dev_exists "profiles/$ENV2.json" && ! dev_exists "aurora/status/$ENV2.json"; then assert_ok "console delete removed env2 AuroraProfiles/AuroraEnvs/profile/status"; else assert_fail "console delete left env2 data behind"; fi
           if ! dev_exists "AuroraProfiles/$ENV2/marker"; then assert_ok "env2 marker under AuroraProfiles removed"; else assert_fail "env2 marker still present"; fi
+          status_assert env1-after-delete-env2 "$ENV1" running 15
+          if [ "$(slot_pid 0)" = "$PID1" ]; then assert_ok "env1 slot0 pid=$PID1 still running after env2 delete"; else assert_fail "env1 slot0 pid changed after env2 delete ($(slot_pid 0) vs $PID1)"; fi
+
+          mark "close env1 so next cold open starts a fresh slot0 process for orphan sweep"
+          open_console; sleep 1
+          python3 "$WORK/ui.py" scroll "关闭环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
+          watch_start close-env1-pre 3000
+          python3 "$WORK/ui.py" tap "关闭环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: pending close, finishing and killing process" close-env1-pre 45 || true
+          if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close-env1-pre.txt" 2>/dev/null; then assert_ok "kernel handled pending close for env1 before orphan sweep"; else assert_fail "kernel pending close log missing before orphan sweep"; fi
+          pending_assert close-env1-pre close "$ENV1"
+          for i in $(seq 1 30); do if [ -z "$(slot_pid 0)" ]; then break; fi; sleep 1; done
+          if [ -z "$(slot_pid 0)" ]; then assert_ok "slot0 process stopped before orphan sweep"; else assert_fail "slot0 process still alive before orphan sweep"; fi
+          if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process absent before orphan sweep"; else assert_fail "slot1 process unexpectedly alive before orphan sweep"; fi
+          status_assert env1-stopped-pre-orphan "$ENV1" stopped 20
 
           mark "seed orphan data and cold-open env1 for orphan cleanup"
           adb shell "su 0 sh -c 'mkdir -p \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"; echo orphan > \"$FILES/AuroraProfiles/$ENV_B/marker\"; echo orphan > \"$FILES/AuroraEnvs/$ENV_B/aurora-env.switches\"; chown -R $APP_UID:$APP_UID \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"; chmod -R 700 \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"'" >/dev/null 2>&1 || true
@@ -1202,8 +1313,9 @@ jobs:
           if ! dev_dir "AuroraProfiles/$ENV_B" && ! dev_dir "AuroraEnvs/$ENV_B" && ! dev_exists "aurora/status/$ENV_B.json"; then assert_ok "orphan AuroraProfiles/AuroraEnvs/status cleaned"; else assert_fail "orphan cleanup incomplete"; fi
           status_assert after-cold-open "$ENV1" running 20
           status_fields_assert after-cold-open "$ENV1" "$OUT/status-running-after-cold-open.json" 22 false
-          PID3=$(browser_pid)
-          if [ -n "$PID3" ]; then assert_ok "cold open browser pid=$PID3"; else assert_fail "cold open browser pid missing"; fi
+          PID3=$(slot_pid 0)
+          if [ -n "$PID3" ]; then assert_ok "cold open env1 slot0 pid=$PID3"; else assert_fail "cold open env1 slot0 pid missing"; fi
+          if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process absent after env2 delete"; else assert_fail "slot1 process unexpectedly alive after env2 delete"; fi
 
           mark "delete running refusal + final close env1"
           open_console; sleep 1
@@ -1221,23 +1333,24 @@ jobs:
           wait_log "AuroraChrome: pending close, finishing and killing process" close1 45 || true
           if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close1.txt" 2>/dev/null; then assert_ok "kernel handled final pending close for env1"; else assert_fail "kernel final pending close log missing"; fi
           pending_assert close1 close "$ENV1"
-          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
-          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after final close"; else assert_fail "browser still alive after final close"; fi
+          for i in $(seq 1 30); do if [ -z "$(slot_pid 0)" ]; then break; fi; sleep 1; done
+          if [ -z "$(slot_pid 0)" ]; then assert_ok "slot0 process stopped after final close"; else assert_fail "slot0 process still alive after final close"; fi
           status_assert before-final-delete "$ENV1" stopped 20
 
-          mark "warm normal Chrome process with !sAuroraEnvApplied -> console open env1 must pass registry gate and relaunch/apply (0067 guard)"
-          if ! dev_exists "aurora/pending_env.json"; then assert_ok "no pending_env before warm normal Chrome launch"; else assert_fail "stale pending_env before warm normal Chrome launch"; fi
-          if [ -z "$(browser_pid)" ]; then assert_ok "no browser process before warm normal Chrome launch"; else assert_fail "browser unexpectedly alive before warm normal Chrome launch"; fi
+          mark "normal Chrome main process independent from slot0 env1 open (dual-slot)"
+          if pending_gone; then assert_ok "no pending files before warm normal Chrome launch"; else assert_fail "stale pending file before warm normal Chrome launch"; fi
+          if [ -z "$(browser_pid)" ] && [ -z "$(slot_pid 0)" ] && [ -z "$(slot_pid 1)" ]; then assert_ok "no browser process before warm normal Chrome launch"; else assert_fail "browser unexpectedly alive before warm normal Chrome launch"; fi
           adb logcat -c >/dev/null 2>&1 || true
           WARM_START_OUT=$(adb shell "am start -W -n $PKG/$CHROME_ACT" 2>&1 | tr -d '\r' || true)
           printf '%s\n' "$WARM_START_OUT" | tee "$OUT/warm-normal-launch.txt"
           WARM_PID=""
           for i in $(seq 1 30); do WARM_PID=$(browser_pid); if [ -n "$WARM_PID" ]; then break; fi; sleep 1; done
-          if [ -n "$WARM_PID" ]; then assert_ok "normal entry launched warm Chrome without env pid=$WARM_PID"; else assert_fail "normal entry failed to launch warm Chrome: $WARM_START_OUT"; fi
+          if [ -n "$WARM_PID" ]; then assert_ok "normal entry launched main Chrome process without env pid=$WARM_PID"; else assert_fail "normal entry failed to launch main Chrome: $WARM_START_OUT"; fi
           sleep 3
           lc warm-normal
-          if ! grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-normal.txt" 2>/dev/null; then assert_ok "warm normal Chrome has no applied env (sAuroraEnvApplied=false)"; else assert_fail "warm normal Chrome unexpectedly applied env1"; fi
-          if dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 switches on disk before warm pending open"; else assert_fail "env1 switches missing before warm pending open"; fi
+          if ! grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-normal.txt" 2>/dev/null; then assert_ok "main Chrome process has no applied env"; else assert_fail "main Chrome process unexpectedly applied env1"; fi
+          if [ -z "$(slot_pid 0)" ] && [ -z "$(slot_pid 1)" ]; then assert_ok "normal Chrome launch did not start any slot process"; else assert_fail "normal Chrome launch started slot process (slot0=$(slot_pid 0) slot1=$(slot_pid 1))"; fi
+          if dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 switches on disk before slot0 open"; else assert_fail "env1 switches missing before slot0 open"; fi
           adb logcat -c >/dev/null 2>&1 || true
           open_console; sleep 2
           dumpui envlist-before-warm-open
@@ -1245,19 +1358,27 @@ jobs:
           WARM_REQ_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
           watch_start warm-unapplied 3000
           python3 "$WORK/ui.py" tap "打开环境 我的环境 1" 20 >/dev/null 2>&1 || true
-          wait_log "pending env in warm process not applied" warm-guard 45 || true
-          if grep -q "pending env in warm process not applied.*relaunching env=$ENV1" "$OUT/logcat-warm-guard.txt" 2>/dev/null; then assert_ok "0067 warm guard detected unapplied pending and dispatched relaunch"; else assert_fail "0067 warm guard log missing"; fi
-          if grep -q "env not registered\|pending env not registered" "$OUT/logcat-warm-guard.txt" 2>/dev/null; then assert_fail "registered env1 wrongly rejected by registry gate"; else assert_ok "registry gate accepted registered env1"; fi
-          if grep -q "env_request sent action=open envId=$ENV1 switches=22" "$OUT/logcat-warm-guard.txt" 2>/dev/null; then assert_ok "console sent open env1 while warm Chrome process existed"; else assert_fail "console warm open request log missing"; fi
           wait_log "AuroraChrome: env=$ENV1 switches=22" warm-applied 90 || true
-          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "kernel cold relaunch applied env1 switches=22 after warm guard"; else assert_fail "kernel warm relaunch apply log missing"; fi
-          if ! grep -q "failed to apply env launch" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "no env launch failure after warm pending"; else assert_fail "env launch failure logged after warm pending"; fi
+          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "slot0 process applied env1 switches=22 while main Chrome was warm"; else assert_fail "slot0 env1 apply log missing"; fi
+          if grep -q "env_request sent action=open envId=$ENV1 switches=22" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "console sent open env1 while main Chrome process existed"; else assert_fail "console open env1 request log missing"; fi
+          if ! grep -q "failed to apply env launch" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "no env launch failure after slot0 env1 open"; else assert_fail "env launch failure logged after slot0 env1 open"; fi
           pending_assert warm-unapplied open "$ENV1"
           status_assert warm-unapplied "$ENV1" running 30 "$WARM_REQ_MS"
           status_fields_assert warm-unapplied "$ENV1" "$OUT/status-running-warm-unapplied.json" 22 false
-          if dev_exists "aurora/status/$ENV1.json"; then assert_ok "aurora/status/$ENV1.json written after warm pending open"; else assert_fail "aurora/status/$ENV1.json missing after warm pending open"; fi
-          WARM_PID2=$(browser_pid)
-          if [ -n "$WARM_PID2" ] && [ "$WARM_PID2" != "$WARM_PID" ]; then assert_ok "warm guard replaced browser process pid $WARM_PID -> $WARM_PID2"; elif [ -n "$WARM_PID2" ]; then assert_fail "warm guard kept same browser pid=$WARM_PID2 (silent warm drop?)"; else assert_fail "no browser pid after warm pending open"; fi
+          if dev_exists "aurora/status/$ENV1.json"; then assert_ok "aurora/status/$ENV1.json written after slot0 open"; else assert_fail "aurora/status/$ENV1.json missing after slot0 open"; fi
+          WARM_SLOT0=$(slot_pid 0)
+          if [ -n "$WARM_SLOT0" ] && [ "$WARM_SLOT0" != "$WARM_PID" ]; then assert_ok "env1 opened in dedicated slot0 process pid=$WARM_SLOT0 (main Chrome pid=$WARM_PID untouched)"; elif [ -n "$WARM_SLOT0" ]; then assert_fail "env1 reused main Chrome pid=$WARM_SLOT0"; else assert_fail "no slot0 process after env1 open"; fi
+          if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process absent during env1 slot0 open"; else assert_fail "slot1 process unexpectedly alive during env1 slot0 open"; fi
+          TOP_RESUMED=""
+          for i in $(seq 1 15); do
+            TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
+            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then break; fi
+            sleep 1
+          done
+          echo "top_resumed: $TOP_RESUMED"
+          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then assert_ok "top resumed activity after slot0 open is AuroraEnv0Activity"; else assert_fail "top resumed activity not AuroraEnv0Activity after slot0 open: $TOP_RESUMED"; fi
+          WARM_MAIN_AFTER=$(browser_pid)
+          if [ -n "$WARM_MAIN_AFTER" ] && [ "$WARM_MAIN_AFTER" = "$WARM_PID" ]; then assert_ok "normal Chrome main process pid=$WARM_PID still alive after slot0 env1 open"; else assert_fail "normal Chrome main process changed after slot0 open ($WARM_PID -> $WARM_MAIN_AFTER)"; fi
           snap warm-unapplied-applied
 
           mark "close env1 after warm-unapplied test"
@@ -1268,9 +1389,12 @@ jobs:
           wait_log "AuroraChrome: pending close, finishing and killing process" close1b 45 || true
           if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close1b.txt" 2>/dev/null; then assert_ok "kernel handled pending close for env1 after warm test"; else assert_fail "kernel pending close log missing after warm test"; fi
           pending_assert close1b close "$ENV1"
-          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
-          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after warm-test close"; else assert_fail "browser still alive after warm-test close"; fi
+          for i in $(seq 1 30); do if [ -z "$(slot_pid 0)" ]; then break; fi; sleep 1; done
+          if [ -z "$(slot_pid 0)" ]; then assert_ok "slot0 process stopped after warm-test close"; else assert_fail "slot0 process still alive after warm-test close"; fi
+          if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process absent after warm-test close"; else assert_fail "slot1 process unexpectedly alive after warm-test close"; fi
           status_assert after-warm-close "$ENV1" stopped 20
+          WARM_MAIN_STILL=$(browser_pid)
+          if [ -n "$WARM_MAIN_STILL" ] && [ "$WARM_MAIN_STILL" = "$WARM_PID" ]; then assert_ok "normal Chrome main process pid=$WARM_PID unaffected by env1 close"; else assert_fail "normal Chrome main process affected by env1 close ($WARM_PID -> $WARM_MAIN_STILL)"; fi
 
           mark "final delete env1"
           open_console; sleep 2
