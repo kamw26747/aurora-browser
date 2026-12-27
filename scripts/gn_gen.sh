@@ -125,13 +125,28 @@ else
   exit 1
 fi
 
-# 1d. 落地内核侧环境控制面 Java(0061 的 chrome_java_sources.gni 引用):
+# 1d. 落地内核侧环境控制面 Java(0061 的 chrome_java_sources.gni 引用;0073/0074 起含双槽
+#     Activity AuroraEnv0Activity/AuroraEnv1Activity 与槽 1 的 10+2 个子服务类):
 #     源码实体在仓库 kernel/aurora/java/org/chromium/chrome/browser/aurora/,与
 #     //aurora/fingerprint 同款:原样复制进 Chromium 树,不把源码再复制进补丁。
 #     与管理台源码同包,但类名不重叠(新类统一 AuroraEnv*/AuroraPendingEnv)。
 KERNEL_JAVA_SRC_DIR="$AURORA_REPO_ROOT/kernel/aurora/java/org/chromium/chrome/browser/aurora"
 KERNEL_JAVA_DST_DIR="$SRC_DIR/chrome/android/java/src/org/chromium/chrome/browser/aurora"
 KERNEL_JAVA_FILES=(
+  AuroraEnv0Activity.java
+  AuroraEnv1Activity.java
+  AuroraEnv1PrivilegedProcessService0.java
+  AuroraEnv1PrivilegedProcessService1.java
+  AuroraEnv1PrivilegedProcessService2.java
+  AuroraEnv1PrivilegedProcessService3.java
+  AuroraEnv1PrivilegedProcessService4.java
+  AuroraEnv1PrivilegedProcessService5.java
+  AuroraEnv1PrivilegedProcessService6.java
+  AuroraEnv1PrivilegedProcessService7.java
+  AuroraEnv1PrivilegedProcessService8.java
+  AuroraEnv1PrivilegedProcessService9.java
+  AuroraEnv1SandboxedGpuProcessService0.java
+  AuroraEnv1SandboxedGpuProcessService1.java
   AuroraEnvFiles.java
   AuroraPendingEnv.java
   AuroraEnvStatusStore.java

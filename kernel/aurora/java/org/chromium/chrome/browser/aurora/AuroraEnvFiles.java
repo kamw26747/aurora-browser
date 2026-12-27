@@ -6,6 +6,8 @@ package org.chromium.chrome.browser.aurora;
 
 import android.util.Log;
 
+import org.chromium.base.ContextUtils;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -24,13 +26,19 @@ import java.util.regex.Pattern;
  * Aurora(0061): 内核侧环境文件布局与安全读写(单 APK 多 Profile 的 M2 控制面)。
  *
  * 布局(全部在应用私有目录,任何环境数据都不写 SharedPreferences):
- *   <filesDir>/AuroraProfiles/<envId>/                        每个环境独立的 Chromium Profile 目录
+ *   <filesDir>/AuroraProfiles/<envId>/                        每个环境独立的 Chromium user-data-dir
+ *   <filesDir>/AuroraProfiles/<envId>/Default/               该环境的 Default Profile(0075 起)
  *   <filesDir>/AuroraProfiles/<envId>/aurora-env.switches     内核落盘的指纹开关清单(已剥代理凭据)
  *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches         M1 旧清单路径(只读迁移源;新路径存在后不再读取)
  *   <filesDir>/AuroraEnvs/<envId>/snapshot.json               标签快照(管理台只读;路径保持不变)
- *   <filesDir>/AuroraEnvs/registry.json                       环境注册表(管理台维护,唯一真值)
- *   <filesDir>/aurora/pending_env.json                        管理台→内核一次性请求(内核读后即删)
- *   <filesDir>/aurora/status/<envId>.json                     内核→管理台运行状态
+ *   <filesDir>/AuroraEnvs/registry.json                       环境注册表(管理台维护,唯一真值;每条目含 slot 0/1)
+ *   <filesDir>/aurora/pending_env_<slot>.json                 管理台→槽进程一次性请求(内核读后即删,0076 起)
+ *   <filesDir>/aurora/pending_env.json                        旧全局请求文件(仅兼容旧管理台;主进程转投槽)
+ *   <filesDir>/aurora/status/<envId>.json                     内核→管理台运行状态(含 slot)
+ *
+ * 双槽(0073 起):槽 0 进程后缀 `:env0`、槽 1 进程后缀 `:env1`;每个槽进程只加载一个环境的
+ * Profile(自己的 user-data-dir),跨槽切换不再杀对方进程。槽 1 的 privileged/GPU 子进程用
+ * 独立服务类前缀(0074),避免两个浏览器进程争用同一个 :privileged_processN。
  *
  * envId 规则与管理台 AuroraEnvPaths 一致:env_ + 26 位 Crockford Base32。
  */
@@ -41,6 +49,10 @@ public final class AuroraEnvFiles {
     public static final String LEGACY_ENVS_DIR = "AuroraEnvs";
     public static final String SWITCHES_FILE = "aurora-env.switches";
     public static final String PENDING_ENV_FILE = "pending_env.json";
+    /** Aurora(0076): 双槽并行数。 */
+    public static final int SLOT_COUNT = 2;
+    /** Aurora(0076): 非槽进程(主进程/子服务/管理台)的 slot 返回值。 */
+    public static final int SLOT_NONE = -1;
     public static final String AURORA_DIR = "aurora";
     public static final String STATUS_DIR = "status";
     public static final String REGISTRY_FILE = "registry.json";
@@ -82,8 +94,40 @@ public final class AuroraEnvFiles {
         return new File(filesDir, AURORA_DIR);
     }
 
+    /** 旧全局请求文件(只有主进程兼容旧管理台时读取,0076 起槽进程只认自己的槽文件)。 */
     public static File pendingFile(File filesDir) {
         return new File(auroraDir(filesDir), PENDING_ENV_FILE);
+    }
+
+    /**
+     * Aurora(0076): 槽控制文件 <filesDir>/aurora/pending_env_<slot>.json;slot<0 时返回旧全局文件。
+     */
+    public static File pendingFile(File filesDir, int slot) {
+        if (slot < 0) return pendingFile(filesDir);
+        return new File(auroraDir(filesDir), slotPendingFileName(slot));
+    }
+
+    public static String slotPendingFileName(int slot) {
+        return "pending_env_" + (slot == 1 ? 1 : 0) + ".json";
+    }
+
+    /**
+     * Aurora(0076): 进程名所属环境槽:`:env0` → 0,`:env1` → 1,其余(主进程、:aurora_console、
+     * 子服务进程等)→ -1。只按最后一段冒号后缀精确匹配,不接受 `:env0_privileged_processN`。
+     */
+    public static int slotForProcessName(String processName) {
+        if (processName == null) return SLOT_NONE;
+        int colon = processName.lastIndexOf(':');
+        if (colon < 0) return SLOT_NONE;
+        String suffix = processName.substring(colon + 1);
+        if ("env0".equals(suffix)) return 0;
+        if ("env1".equals(suffix)) return 1;
+        return SLOT_NONE;
+    }
+
+    /** Aurora(0076): 当前进程所属环境槽(见 {@link #slotForProcessName(String)})。 */
+    public static int slotForThisProcess() {
+        return slotForProcessName(ContextUtils.getProcessName());
     }
 
     public static File statusDir(File filesDir) {
@@ -146,6 +190,45 @@ public final class AuroraEnvFiles {
         if (!isStrictEnvId(envId)) return false;
         Set<String> known = readRegisteredEnvIds(filesDir);
         return known != null && known.contains(envId);
+    }
+
+    /**
+     * Aurora(0076): 读取 registry.json 中某环境的条目;未登记/registry 不可读/无 environments
+     * 数组返回 null。
+     */
+    private static JSONObject readRegistryEnv(File filesDir, String envId) {
+        if (!isStrictEnvId(envId)) return null;
+        File reg = registryFile(filesDir);
+        if (!reg.isFile()) return null;
+        String text = readText(reg, MAX_JSON_BYTES);
+        if (text == null) return null;
+        try {
+            JSONObject root = new JSONObject(text);
+            JSONArray envs = root.optJSONArray("environments");
+            if (envs == null) return null;
+            for (int i = 0; i < envs.length(); i++) {
+                JSONObject meta = envs.optJSONObject(i);
+                if (meta == null) continue;
+                if (envId.equals(meta.optString("envId", ""))) return meta;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "registry unreadable: " + e.getMessage());
+        }
+        return null;
+    }
+
+    public static int normalizeSlot(int slot) {
+        return slot == 1 ? 1 : 0;
+    }
+
+    /**
+     * Aurora(0076): 环境在 registry.json 里登记的槽(0/1);未登记返回 {@link #SLOT_NONE}。
+     * 旧 registry 没有 slot 字段(单槽时代)按槽 0 容忍,兼容旧管理台数据。
+     */
+    public static int slotForEnv(File filesDir, String envId) {
+        JSONObject meta = readRegistryEnv(filesDir, envId);
+        if (meta == null) return SLOT_NONE;
+        return normalizeSlot(meta.optInt("slot", 0));
     }
 
     private static Set<String> readRegisteredEnvIds(File filesDir) {
@@ -314,6 +397,62 @@ public final class AuroraEnvFiles {
         dir.setWritable(true, true);
         dir.setExecutable(true, true);
         return true;
+    }
+
+    /**
+     * Aurora(0075): 把旧 0062 共享 user-data-dir 布局迁移到 per-env user-data-dir 布局。
+     *
+     * 旧布局:--user-data-dir=<filesDir>/AuroraProfiles + --profile-directory=<envId>,Profile
+     * 文件直接落在 AuroraProfiles/<envId>/{Preferences,Cookies,...},标签会话落在
+     * AuroraProfiles/app_tabs/<envId>。新布局:--user-data-dir=AuroraProfiles/<envId>,Chrome
+     * 使用其中的 Default Profile,标签会话在 <envId>/app_tabs/Default。
+     *
+     * 迁移规则(幂等):把 <envId>/ 根下除 aurora-env.switches / app_tabs / Default 外的条目
+     * rename 进 <envId>/Default/(目标已存在则跳过,不覆盖);再把 AuroraProfiles/app_tabs/<envId>
+     * rename 到 <envId>/app_tabs/Default。任何失败只记日志、保留源文件不阻断启动。
+     */
+    public static void migrateLegacyProfileLayout(File filesDir, String envId) {
+        if (!isStrictEnvId(envId)) return;
+        File envDir = profileDir(filesDir, envId);
+        if (!envDir.isDirectory()) return;
+        File defaultDir = new File(envDir, "Default");
+        File[] children = envDir.listFiles();
+        if (children != null) {
+            int moved = 0;
+            for (File child : children) {
+                String name = child.getName();
+                if (SWITCHES_FILE.equals(name) || "app_tabs".equals(name) || "Default".equals(name)) {
+                    continue;
+                }
+                File target = new File(defaultDir, name);
+                if (target.exists()) continue;
+                if (!defaultDir.isDirectory() && !defaultDir.mkdirs()) {
+                    Log.w(TAG, "legacy profile migrate mkdir failed env=" + envId);
+                    break;
+                }
+                if (child.renameTo(target)) {
+                    moved++;
+                } else {
+                    Log.w(TAG, "legacy profile migrate failed env=" + envId + " entry=" + name);
+                }
+            }
+            if (moved > 0) {
+                Log.i(TAG, "migrated legacy profile layout env=" + envId + " entries=" + moved);
+            }
+        }
+        File oldTabs = new File(new File(profilesRoot(filesDir), "app_tabs"), envId);
+        if (oldTabs.isDirectory()) {
+            File tabsParent = new File(envDir, "app_tabs");
+            File newTabs = new File(tabsParent, "Default");
+            if (newTabs.exists()) {
+                deleteRecursively(oldTabs);
+            } else if ((tabsParent.isDirectory() || tabsParent.mkdirs())
+                    && oldTabs.renameTo(newTabs)) {
+                Log.i(TAG, "migrated legacy tab state env=" + envId);
+            } else {
+                Log.w(TAG, "legacy tab state migrate failed env=" + envId);
+            }
+        }
     }
 
     public static void deleteRecursively(File file) {

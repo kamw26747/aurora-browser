@@ -10,9 +10,15 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.Locale;
+import java.util.UUID;
 
 /**
- * Aurora(0061): 管理台→内核唯一控制入口 <filesDir>/aurora/pending_env.json。
+ * Aurora(0061→0076): 管理台→内核唯一控制入口。
+ *
+ * 0061~0074 是单个全局文件 <filesDir>/aurora/pending_env.json;0075 起内核改为按环境的
+ * user-data-dir 布局,0076 起双槽并行:槽进程只消费自己的
+ * <filesDir>/aurora/pending_env_<slot>.json(由管理台按目标环境所属 slot 写入),旧全局
+ * pending_env.json 只在主进程(非槽进程)兼容旧管理台时被读取,再转投到目标槽文件。
  *
  * 文件由管理台原子写入(先 .tmp 再 rename),字段:
  *   version=1, requestId, action(open|focus|close), envId, url(可选, 仅 http/https),
@@ -76,9 +82,12 @@ public final class AuroraPendingEnv {
 
     private AuroraPendingEnv() {}
 
-    /** 读取并立即删除 pending_env.json;返回 null 表示没有请求或请求被拒绝。 */
-    public static Request consume(File filesDir) {
-        File file = AuroraEnvFiles.pendingFile(filesDir);
+    /**
+     * 读取并立即删除指定槽的 pending 文件(slot<0 时读旧全局 pending_env.json);返回 null
+     * 表示没有请求或请求被拒绝。
+     */
+    public static Request consume(File filesDir, int slot) {
+        File file = AuroraEnvFiles.pendingFile(filesDir, slot);
         if (!file.isFile()) return null;
         String text = AuroraEnvFiles.readText(file, AuroraEnvFiles.MAX_JSON_BYTES);
         boolean deleted = file.delete();
@@ -103,6 +112,39 @@ public final class AuroraPendingEnv {
                             + req.source);
         }
         return req;
+    }
+
+    /** Aurora(0076): 构造一条新的 open 请求(主进程转投旧全局请求时使用)。 */
+    public static Request createOpen(String envId, String url, String source) {
+        return new Request(
+                UUID.randomUUID().toString(),
+                ACTION_OPEN,
+                envId,
+                sanitizeUrl(url),
+                System.currentTimeMillis(),
+                clamp(source, 64));
+    }
+
+    /**
+     * Aurora(0076): 把请求原子写到槽文件 pending_env_<slot>.json;写失败返回 false。
+     */
+    public static boolean write(File filesDir, int slot, Request req) {
+        if (req == null || slot < 0) return false;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("version", 1);
+            o.put("requestId", req.requestId);
+            o.put("action", req.action);
+            o.put("envId", req.envId);
+            if (req.url != null && !req.url.isEmpty()) o.put("url", req.url);
+            o.put("requestedAt", req.requestedAt);
+            if (req.source != null && !req.source.isEmpty()) o.put("source", req.source);
+            return AuroraEnvFiles.atomicWrite(
+                    AuroraEnvFiles.pendingFile(filesDir, slot), o.toString() + "\n");
+        } catch (Exception e) {
+            Log.w(TAG, "pending_env write failed: " + e);
+            return false;
+        }
     }
 
     static Request parse(String text, long nowMs) {

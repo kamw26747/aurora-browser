@@ -1,0 +1,701 @@
+From 97f8166de38373d4e4510bbdbee940a836aac4ca Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:13:06 +0000
+Subject: [PATCH] Aurora(0075): per-env user-data-dir, slot-keyed
+ pending/status; drop dead warm focus
+
+M2b dual-slot stage 1. Each environment now owns
+--user-data-dir=<filesDir>/AuroraProfiles/<envId> (Default profile); the old
+0062 shared AuroraProfiles root + --profile-directory=<envId> layout is
+migrated once into <envId>/Default (including app_tabs). Slot processes only
+consume pending_env_<slot>.json and only start registry envs whose slot matches
+their own; the non-slot main process forwards legacy pending_env.json / internal
+self-relaunch intents to the target slot Activity. Status gains slot. Since a
+process can no longer load another environment's profile, the 0062/0064/0068/
+0071 same-process warm-focus path is removed (never reachable, was fake success);
+same-slot switches cold relaunch via dispatchAuroraRelaunch, which now picks
+AuroraEnv0Activity/AuroraEnv1Activity by the target env's registry slot.
+---
+ .../browser/base/SplitChromeApplication.java  |  23 +-
+ .../init/AsyncInitializationActivity.java     | 403 ++++++++----------
+ 2 files changed, 194 insertions(+), 232 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
+index 3402f04..15ac080 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
+@@ -316,14 +316,13 @@ public class SplitChromeApplication extends SplitCompatApplication {
+                     }
+                 });
+ 
+-        // Aurora(0064): AndroidMultiprofile 必须在 FeatureList 初始化之前进入 CommandLine。
+-        // 0062 曾把 --enable-features 追加放在 Activity.onCreate,但浏览器进程的 FeatureList 早在
+-        // 这里(SplitCompatApplication.attachBaseContext -> performBrowserProcessPreloading)就
+-        // 初始化完了,导致 ChromeFeatureList.sAndroidMultiprofile.isEnabled() 运行时恒为 false,
+-        // 暖进程窗口聚焦/新建整条路径变成死代码。这里只对 Aurora 环境启动(存在 pending_env.json
+-        // 或已有 AuroraProfiles/<envId> 目录)提前合并该特性,普通 Chrome 启动行为不变。
+-        // 注意:SplitChromeApplication 属 base 模块,isolated splits 下不能直接引用 chrome split
+-        // 里的 AuroraEnvFiles,因此用 filesDir 路径存在性做门控,不新增跨模块依赖。
++        // Aurora(0064→0076): AndroidMultiprofile 必须在 FeatureList 初始化之前进入 CommandLine;
++        // 0062 曾把它放在 Activity.onCreate,晚于这里的 FeatureList 初始化导致运行时恒 false。
++        // 0075 起每环境独立 --user-data-dir + 双槽独立进程后,同进程内已加载其他环境 Profile 的
++        // 暖聚焦路径已移除,这里保留该特性只用于单槽内多窗口/多实例辅助,不改变普通 Chrome
++        // 启动行为。只对 Aurora 环境启动(存在任一种 pending_env 文件或已有 AuroraProfiles/<envId>
++        // 目录)提前合并;SplitChromeApplication 属 base 模块,不能引用 chrome split 的
++        // AuroraEnvFiles,因此用 filesDir 路径存在性做门控。
+         enableAuroraAndroidMultiprofileIfNeeded(context);
+ 
+         loadNativeLibraryAndInitFeatureList();
+@@ -424,12 +423,16 @@ public class SplitChromeApplication extends SplitCompatApplication {
+             }
+         }
+     }
+-    /** Aurora(0064): 是否 Aurora 环境启动(仅用 filesDir 路径判断,不引用 chrome split 类)。 */
++    /** Aurora(0064→0076): 是否 Aurora 环境启动(仅用 filesDir 路径判断,不引用 chrome split 类)。 */
+     private static boolean isAuroraEnvLaunch(Context context) {
+         try {
+             File filesDir = context.getFilesDir();
+             if (filesDir == null) return false;
+-            if (new File(new File(filesDir, "aurora"), "pending_env.json").isFile()) return true;
++            File auroraDir = new File(filesDir, "aurora");
++            if (new File(auroraDir, "pending_env.json").isFile()) return true;
++            // Aurora(0076): 双槽并行后每槽一个 pending 文件 pending_env_0.json / pending_env_1.json。
++            if (new File(auroraDir, "pending_env_0.json").isFile()) return true;
++            if (new File(auroraDir, "pending_env_1.json").isFile()) return true;
+             File profiles = new File(filesDir, "AuroraProfiles");
+             File[] children = profiles.listFiles();
+             if (children == null) return false;
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index c51a34f..c328c02 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -24,7 +24,6 @@ import androidx.annotation.CallSuper;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.AconfigFlaggedApiDelegate;
+-import org.chromium.base.ApplicationStatus;
+ import org.chromium.base.CommandLine;
+ import org.chromium.base.IntentUtils;
+ import org.chromium.base.Log;
+@@ -44,11 +43,12 @@ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
+ import org.chromium.chrome.R;
+ import org.chromium.chrome.browser.BrowserRestartActivity;
+-import org.chromium.chrome.browser.ChromeTabbedActivity;
+ import org.chromium.chrome.browser.ChromeBaseAppCompatActivity;
+ import org.chromium.chrome.browser.IntentHandler;
+ import org.chromium.chrome.browser.LaunchIntentDispatcher;
+ import org.chromium.chrome.browser.WarmupManager;
++import org.chromium.chrome.browser.aurora.AuroraEnv0Activity;
++import org.chromium.chrome.browser.aurora.AuroraEnv1Activity;
+ import org.chromium.chrome.browser.aurora.AuroraEnvFiles;
+ import org.chromium.chrome.browser.aurora.AuroraEnvStatusStore;
+ import org.chromium.chrome.browser.aurora.AuroraPendingEnv;
+@@ -60,20 +60,15 @@ import org.chromium.chrome.browser.incognito.IncognitoUtils;
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
+ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcherProvider;
+ import org.chromium.chrome.browser.metrics.SimpleStartupForegroundSessionDetector;
+-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
+-import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcherImpl;
+-import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+ import org.chromium.chrome.browser.multiwindow.WindowOcclusionTracker;
+ import org.chromium.chrome.browser.profiles.Profile;
+-import org.chromium.chrome.browser.profiles.ProfileManager;
+ import org.chromium.chrome.browser.profiles.ProfileManagerUtils;
+ import org.chromium.chrome.browser.profiles.ProfileProvider;
+ import org.chromium.chrome.browser.profiles.ProfileTokenProvider;
+ import org.chromium.chrome.browser.profiles.proto.ProfileTokenProtos.ProfileToken;
+ import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
+-import org.chromium.chrome.browser.tabmodel.TabModel;
+ import org.chromium.chrome.browser.util.BrowserUiUtils;
+ import org.chromium.components.browser_ui.share.ShareHelper;
+ import org.chromium.components.browser_ui.util.FirstDrawDetector;
+@@ -91,7 +86,6 @@ import java.io.File;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
+ import java.nio.charset.StandardCharsets;
+-import java.util.List;
+ 
+ /**
+  * An activity that talks with application and activity level delegates for async initialization.
+@@ -114,14 +108,26 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // --user-data-dir 指到 <envId>/profile,让 0003/0004b 按 Profile 目录树读清单,
+     // 同时每个环境拥有独立持久化的 Profile。
+     //
+-    // Aurora(0061→0069): M2 内核控制面落地后,唯一控制入口是 <filesDir>/aurora/pending_env.json
+-    // (管理台原子写、内核读后即删);清单/Profile 目录统一到 <filesDir>/AuroraProfiles/<envId>/
++    // Aurora(0061→0076): M2 内核控制面落地后,唯一控制入口是管理台原子写的 pending 请求
++    // (内核读后即删);0076 起双槽并行为每槽一个文件 <filesDir>/aurora/pending_env_<slot>.json,
++    // 旧全局 pending_env.json 只在主进程兼容旧管理台时读取并转投到目标槽(见
++    // redirectLegacyAuroraRequest)。清单/Profile 目录统一到 <filesDir>/AuroraProfiles/<envId>/
+     // (旧 AuroraEnvs 清单只读迁移一次写新路径,之后只认新路径),
+     // 运行状态写 <filesDir>/aurora/status/<envId>.json(0065 起含 bootId 与
+-    // bootstrap/selfTest 拆字段,详见 AuroraEnvStatusStore)。bootId 取本次开机
++    // bootstrap/selfTest 拆字段,0076 起含 slot,详见 AuroraEnvStatusStore)。bootId 取本次开机
+     // /proc/sys/kernel/random/boot_id(0069 起按上限读到 EOF,不再因 procfs st_size=0
+     // 被 readText 判空而写成 ""),管理台用 pid 存活 + bootId 一致判定状态是否仍有效。
+     //
++    // Aurora(0073→0076): M2b 双槽模型 —— 每个环境槽是独立 Chromium 浏览器进程
++    // (:env0 → AuroraEnv0Activity, :env1 → AuroraEnv1Activity, manifest 0073),各槽只加载
++    // 一个环境的 Profile,因此切换/并行不再杀同进程其他环境窗口;每环境独占
++    // --user-data-dir=<filesDir>/AuroraProfiles/<envId>(Profile 为其下的 Default,0075),
++    // 旧 0062 共享 root + --profile-directory=<envId> 布局首次启动时迁移进 Default/;
++    // pending 请求按 registry.json 的 slot 投递,槽不匹配拒绝并写 "env slot mismatch";
++    // 主进程(非槽进程)不再承载任何 Aurora 环境,只把旧全局 pending 转投到槽 Activity。
++    // 0064/0071 的同进程暖聚焦(AndroidMultiprofile + tryFocusAuroraProfileWindow)在
++    // 每环境独立 user-data-dir 后不可能命中(同槽换环境只能冷启新进程),已随 0075 移除。
++    //
+     // 时机说明:Chrome 的 Application(SplitCompatApplication 的 attachBaseContext)会
+     // 早于 Activity 加载原生库并把 CommandLine 切到 native(FeatureList 初始化);
+     // 但完整浏览器进程(ChromeMain -> InitializeUserDataDir/首次运行判定)要到
+@@ -138,8 +144,6 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private static final String AURORA_INTERNAL_SELF_RELAUNCH = "aurora.internal.selfRelaunch";
+     private static final String AURORA_TAG = "AuroraChrome";
+     private static final String AURORA_USER_DATA_DIR_SWITCH = "user-data-dir";
+-    // Aurora(0062): 单 APK 单进程多 regular Profile wiring。
+-    private static final String AURORA_PROFILE_DIRECTORY_SWITCH = "profile-directory";
+     // Aurora(0054): 代理凭据(userinfo)不落盘,完整值只留在进程命令行。
+     private static final String AURORA_PROXY_SWITCH_PREFIX = "--fingerprint-proxy=";
+     private static final String AURORA_PROXY_SWITCH_NAME = "fingerprint-proxy";
+@@ -156,11 +160,6 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // Aurora(0067): 暖进程新建 Activity 实例处理同环境 open/focus(仅刷新状态)时为 true,
+     // 让 onCreate 继续初始化该窗口;其余已处理的 pending(close/换环境冷启/拒绝)都收尾退出。
+     private static volatile boolean sAuroraWarmCreateContinue;
+-    // Aurora(0071): 暖聚焦/新建后校验前台窗口是否真切到了目标环境:每 120ms 一次,最多 25 次
+-    // (约 3s,25*120ms)。校验失败才写 lastError 并回退冷启,不让"编排器返回 true 但窗口没
+-    // 切过去"被当成成功。
+-    private static final long AURORA_FOCUS_VERIFY_INTERVAL_MS = 120L;
+-    private static final int AURORA_FOCUS_VERIFY_MAX_ATTEMPTS = 25;
+ 
+     protected final Handler mHandler;
+ 
+@@ -427,9 +426,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // pending_env.json 必须走热路径聚焦/冷启。0063 的 sAuroraEnvApplied 快速返回会让
+         // singleInstancePerTask 新建的 Activity 实例把 pending 当成已处理而静默丢弃(或误报
+         // 失败收尾),所以这里在消费缓存前先把磁盘上的新请求交给 maybeBlockAuroraEnvChange。
++        // Aurora(0076): 槽进程只认自己的 pending_env_<slot>.json;主进程只认旧全局 pending_env.json。
++        int auroraSlot = AuroraEnvFiles.slotForThisProcess();
+         boolean auroraProcessWarm = sAuroraActivitySeen || sAuroraEnvApplied;
+         sAuroraActivitySeen = true;
+-        if (auroraProcessWarm && AuroraEnvFiles.pendingFile(getFilesDir()).isFile()) {
++        if (auroraProcessWarm
++                && AuroraEnvFiles.pendingFile(getFilesDir(), auroraSlot).isFile()) {
+             sAuroraWarmCreateContinue = false;
+             if (maybeBlockAuroraEnvChange(this, getIntent())) {
+                 boolean keepWarmCreate = sAuroraWarmCreateContinue;
+@@ -445,9 +447,24 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         }
+         // Aurora(0044): Console 的"停止环境"在进程已被系统回收时到达会冷启动本 Activity,
+         // 这里立即收尾退出,不初始化浏览器 UI。正常运行时由 onNewIntent 路径处理。
+-        // Aurora(0061→0063): 统一控制入口 pending_env.json 在 onCreate 最前消费一次(读后即删);
++        // Aurora(0061→0076): 统一控制入口 pending 文件在 onCreate 最前消费一次(读后即删);
+         // 冷启的 close 请求(0063 起取代旧 STOP_ENV 广播)立即收尾退出,不初始化浏览器 UI。
+         AuroraPendingEnv.Request auroraPending = auroraPendingRequest(this);
++        if (auroraSlot < 0) {
++            // Aurora(0076): 主进程(非 :env0/:env1)不再承载任何 Aurora 环境(每环境独立
++            // user-data-dir 由槽进程加载)。旧管理台/旧版本遗留任务写下的全局 pending_env.json
++            // 或内部自启 Intent 在这里转投到目标槽 Activity;普通 Chrome 启动不受影响。
++            AuroraPendingEnv.Request legacy =
++                    auroraPending != null
++                            ? auroraPending
++                            : legacyAuroraRelaunchRequest(getIntent());
++            if (legacy != null) {
++                redirectLegacyAuroraRequest(this, legacy);
++                abortAuroraLaunchOnCreate();
++                TraceEvent.end("AsyncInitializationActivity.onCreate()");
++                return;
++            }
++        }
+         if (abortAuroraStopOnColdStart(getIntent(), auroraPending)) {
+             TraceEvent.end("AsyncInitializationActivity.onCreate()");
+             return;
+@@ -568,13 +585,16 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0040→0067): 处理环境启动请求:唯一入口是 `<filesDir>/aurora/pending_env.json`
+-     * (管理台写),同包私有冷启 Intent 仅携带内部 envId,清单一律从
++     * Aurora(0040→0076): 处理槽进程的环境启动请求:槽进程的 `<filesDir>/aurora/pending_env_<slot>.json`
++     * (管理台写)或同包私有冷启 Intent 仅携带内部 envId,清单一律从
+      * `<filesDir>/AuroraProfiles/<envId>/aurora-env.switches` 读。
+      *
+-     * 共享 --user-data-dir=<filesDir>/AuroraProfiles + --profile-directory=<envId>,同时给
+-     * 所有 Aurora Chrome 启动追加 --disable-fre,跳过首次运行引导(新 Profile 首次启动不会
+-     * 卡在欢迎/登录/搜索页)。无环境请求时仅追加这些通用开关,其余保持 Chrome 默认行为。
++     * Aurora(0075): 每个环境独占 --user-data-dir=<filesDir>/AuroraProfiles/<envId>,Chrome 在其中
++     * 使用 Default Profile(不再共享 root + --profile-directory=<envId>),旧 0062 共享布局首次
++     * 启动时迁移进 Default/。同时给所有 Aurora Chrome 启动追加 --disable-fre,跳过首次运行引导
++     * (新 Profile 首次启动不会卡在欢迎/登录/搜索页)。无环境请求时仅追加这些通用开关,其余保持
++     * Chrome 默认行为。Aurora(0076): 只有 registry.json 里 slot 与本进程槽一致的已登记环境才允许
++     * 启动,否则返回 "env slot mismatch" / "env not registered" 由 onCreate 写失败状态。
+      *
+      * @return 环境请求失败的具体原因(供 onCreate 写失败状态);成功或无环境请求返回 null
+      */
+@@ -625,6 +645,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             return "invalid env id";
+         }
+         File filesDir = context.getFilesDir();
++        // Aurora(0076): 环境只能由槽进程(:env0/:env1)承载;主进程在 onCreate 已把旧请求
++        // 转投到槽 Activity,走到这里说明 Intent 被错投到非槽进程,拒绝。
++        int mySlot = AuroraEnvFiles.slotForThisProcess();
++        if (mySlot < 0) {
++            Log.e(AURORA_TAG, "env launch in non-slot process, rejecting: env=%s", envId);
++            return "env slot mismatch";
++        }
+         // Aurora(0067): 应用前先以 registry.json 的 environments 为真值校验 envId;已删除
+         // 环境的残留 pending 必须拒绝并写失败状态,不能迁移旧清单或重建 AuroraProfiles 目录。
+         if (!AuroraEnvFiles.isStrictEnvId(envId)
+@@ -632,6 +659,17 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "env not registered, rejecting env launch: %s", envId);
+             return "env not registered";
+         }
++        // Aurora(0076): registry.json 的 slot 必须与本进程槽一致,防止槽间串启动(两个进程
++        // 同时打开同一个 user-data-dir)或旧 pending 文件误启其它槽的环境。
++        if (AuroraEnvFiles.slotForEnv(filesDir, envId) != mySlot) {
++            Log.e(
++                    AURORA_TAG,
++                    "env slot mismatch, rejecting env launch: env=%s slot=%d mySlot=%d",
++                    envId,
++                    AuroraEnvFiles.slotForEnv(filesDir, envId),
++                    mySlot);
++            return "env slot mismatch";
++        }
+         // Aurora(0061→0067): 先校验再扫孤儿再读清单(迁移写新路径),保证已删环境不会被
+         // sweep 之后的迁移/建目录复活;每个进程只扫一次。
+         sweepAuroraOrphansOnce(context);
+@@ -646,6 +684,9 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "failed to create profile dir: %s", profileDir);
+             return "profile dir unavailable";
+         }
++        // Aurora(0075): 旧 0062 共享 user-data-dir 布局(<AuroraProfiles>/<envId> 直接当 Profile
++        // 目录)迁移到 <envId>/Default;幂等,失败只记日志不阻断启动。
++        AuroraEnvFiles.migrateLegacyProfileLayout(filesDir, envId);
+         // Aurora(0054): --fingerprint-proxy 的完整值(scheme://user:pass@host:port)只
+         // 追加进本进程 CommandLine(内存参数),由 content 层 ApplyAuroraNetworkSwitches
+         // 优先读取;落盘清单由 writeAuroraEnvSwitches 剥掉 userinfo,磁盘上不出现凭据。
+@@ -671,28 +712,19 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "failed to write env switches: %s", switchesFile);
+             return "env switches write failed";
+         }
+-        // Aurora(0062): 单进程多 regular Profile:共享 --user-data-dir=<filesDir>/AuroraProfiles,
+-        // 由 --profile-directory=<envId> 让 Chrome 自己创建/加载该环境 Profile(不走
+-        // createMultiProfileAsync);清单仍落 <AuroraProfiles>/<envId>/aurora-env.switches。
+-        File profilesRoot = AuroraEnvFiles.profilesRoot(filesDir);
+-        if (!AuroraEnvFiles.makeOwnerOnlyDir(profilesRoot)) {
+-            Log.e(AURORA_TAG, "failed to create profiles root: %s", profilesRoot);
+-            return "profiles root unavailable";
+-        }
++        // Aurora(0075): 双槽 per-env user-data-dir —— 每个环境独占
++        // <filesDir>/AuroraProfiles/<envId> 作为 --user-data-dir,Chrome 在其中创建/加载
++        // Default Profile(不再共享 root + --profile-directory=<envId>)。标签会话由
++        // TabStateDirectory 落在 <user-data-dir>/app_tabs/Default,随 user-data-dir 天然隔离,
++        // 不再需要 0045 的共享目录清理。
+         CommandLine.getInstance()
+                 .appendSwitchWithValue(
+-                        AURORA_USER_DATA_DIR_SWITCH, profilesRoot.getAbsolutePath());
+-        CommandLine.getInstance()
+-                .appendSwitchWithValue(AURORA_PROFILE_DIRECTORY_SWITCH, envId);
+-        // Aurora(0045): 标签切换器缩略图/活动标签元数据目录在 app 数据根下,不随
+-        // --user-data-dir 隔离,按 tab id 复用会显示上一环境的页面截图;标签会话本体
+-        // 已由 TabStateDirectory 改存 <profile>/app_tabs。每个新进程应用环境时清一次。
+-        clearAuroraSharedTabCache(context);
++                        AURORA_USER_DATA_DIR_SWITCH, profileDir.getAbsolutePath());
+         sAuroraEnvId = envId;
+         sAuroraEnvApplied = true;
+-        // Aurora(0061): 写运行状态供管理台只读展示(原子替换;失败不影响启动)。
++        // Aurora(0061→0076): 写运行状态供管理台只读展示(原子替换;失败不影响启动),含 slot。
+         AuroraEnvStatusStore.writeRunning(
+-                context, envId, switches.length, auroraProxyConfigured);
++                context, envId, mySlot, switches.length, auroraProxyConfigured);
+         Log.i(
+                 AURORA_TAG,
+                 "env=%s switches=%d profile=%s",
+@@ -719,7 +751,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         if (!sAuroraPendingConsumed) {
+             synchronized (AsyncInitializationActivity.class) {
+                 if (!sAuroraPendingConsumed) {
+-                    sAuroraPendingRequest = AuroraPendingEnv.consume(context.getFilesDir());
++                    // Aurora(0076): 槽进程读自己的 pending_env_<slot>.json;主进程读旧全局文件。
++                    sAuroraPendingRequest =
++                            AuroraPendingEnv.consume(
++                                    context.getFilesDir(),
++                                    AuroraEnvFiles.slotForThisProcess());
+                     sAuroraPendingConsumed = true;
+                 }
+             }
+@@ -727,138 +763,19 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return sAuroraPendingRequest;
+     }
+ 
+-    private static void appendAuroraChromeSwitch(String switchName) {
+-        if (!CommandLine.getInstance().hasSwitch(switchName)) {
+-            CommandLine.getInstance().appendSwitch(switchName);
+-        }
+-    }
+-
+-    /**
+-     * Aurora(0062→0068): 暖进程里聚焦/新建已加载环境 Profile 的窗口。只在 AndroidMultiprofile
+-     * 已启用(0064 起在 SplitChromeApplication 的 FeatureList 初始化前提前写入,运行时为 true)、
+-     * 多实例 API31 布局就绪(0068 起 AndroidManifest 把 ChromeTabbedActivity 的 launchMode
+-     * 设为 singleInstancePerTask,MultiWindowUtils.isMultiInstanceApi31Enabled() 才会认)且
+-     * 目标 Profile 已加载时执行;否则返回 false 交回冷启路径
+-     * (--profile-directory=<envId> 只能在进程启动时生效)。编排器未初始化/调用异常时同样返回
+-     * false,由调用方走 dispatchAuroraRelaunch 冷启,不让热路径崩溃。
+-     */
+-    private static boolean isAuroraFocusedEnvWindow(String envId) {
+-        try {
+-            List<Activity> activities = ApplicationStatus.getRunningActivities();
+-            if (activities == null) return false;
+-            for (Activity candidate : activities) {
+-                if (!(candidate instanceof ChromeTabbedActivity)) continue;
+-                if (candidate.isFinishing() || candidate.isDestroyed()) continue;
+-                if (!candidate.hasWindowFocus()) continue;
+-                try {
+-                    TabModel model = ((ChromeTabbedActivity) candidate).getCurrentTabModel();
+-                    Profile profile = model == null ? null : model.getProfile();
+-                    if (profile == null || profile.isOffTheRecord()) continue;
+-                    if (envId.equals(profile.getBaseName())) return true;
+-                } catch (RuntimeException e) {
+-                    // 单个窗口查询异常不影响其余候选窗口。
+-                }
+-            }
+-        } catch (RuntimeException e) {
+-            Log.w(
+-                    AURORA_TAG,
+-                    "focused env window check failed env=%s: %s",
+-                    envId,
+-                    String.valueOf(e));
+-        }
+-        return false;
+-    }
+-
+     /**
+-     * Aurora(0071): 暖聚焦/新建(0062/0064)之后异步校验前台窗口。通过才 refreshRunning;
+-     * 超时未通过则写目标 env 的 lastError,并回退冷启(复用 0070 的"先派发成功再停旧环境"
+-     * 收尾,派发失败时旧环境保持 running、不杀进程)。
++     * Aurora(0075): 当前进程已经应用到浏览器启动的环境 envId;尚未应用(或非环境启动)返回
++     * null。供 Profile 归属判断复用:每环境独立 --user-data-dir 后 Profile 名恒为 "Default",
++     * 只有本进程已应用环境才是它的归属环境。
+      */
+-    private static final class AuroraWarmFocusVerifier {
+-        private final AsyncInitializationActivity mActivity;
+-        private final @Nullable String mCurrentEnvId;
+-        private final String mTargetEnvId;
+-        private final @Nullable String mUrl;
+-        private int mAttempts;
+-
+-        AuroraWarmFocusVerifier(
+-                AsyncInitializationActivity activity,
+-                @Nullable String currentEnvId,
+-                String targetEnvId,
+-                @Nullable String url) {
+-            mActivity = activity;
+-            mCurrentEnvId = currentEnvId;
+-            mTargetEnvId = targetEnvId;
+-            mUrl = url;
+-        }
+-
+-        void start() {
+-            mActivity.mHandler.postDelayed(this::poll, AURORA_FOCUS_VERIFY_INTERVAL_MS);
+-        }
+-
+-        private void poll() {
+-            mAttempts++;
+-            if (isAuroraFocusedEnvWindow(mTargetEnvId)) {
+-                Log.i(
+-                        AURORA_TAG,
+-                        "multi-profile window focus verified env=%s attempts=%d",
+-                        mTargetEnvId,
+-                        mAttempts);
+-                AuroraEnvStatusStore.refreshRunning(mActivity, mTargetEnvId);
+-                return;
+-            }
+-            if (mAttempts < AURORA_FOCUS_VERIFY_MAX_ATTEMPTS) {
+-                mActivity.mHandler.postDelayed(this::poll, AURORA_FOCUS_VERIFY_INTERVAL_MS);
+-                return;
+-            }
+-            Log.w(
+-                    AURORA_TAG,
+-                    "multi-profile focus verification failed env=%s, falling back to cold relaunch",
+-                    mTargetEnvId);
+-            AuroraEnvStatusStore.writeFailure(
+-                    mActivity, mTargetEnvId, "warm focus failed: window not focused");
+-            relaunchAuroraEnvProcess(
+-                    mActivity,
+-                    mCurrentEnvId,
+-                    mTargetEnvId,
+-                    mUrl,
+-                    "pending-warm-focus-fallback");
+-        }
++    public static @Nullable String getAuroraAppliedEnvId() {
++        return sAuroraEnvApplied ? sAuroraEnvId : null;
+     }
+ 
+-    private static boolean tryFocusAuroraProfileWindow(
+-            AsyncInitializationActivity activity, String envId) {
+-        if (!isValidAuroraEnvId(envId)) return false;
+-        if (!ChromeFeatureList.sAndroidMultiprofile.isEnabled()) return false;
+-        if (!MultiWindowUtils.isMultiInstanceApi31Enabled()) return false;
+-        if (!ProfileManager.isInitialized()) return false;
+-        Profile target = null;
+-        for (Profile profile : ProfileManager.getLoadedProfiles()) {
+-            if (profile == null || profile.isOffTheRecord()) continue;
+-            if (envId.equals(profile.getBaseName())) {
+-                target = profile;
+-                break;
+-            }
+-        }
+-        if (target == null) return false;
+-        boolean opened;
+-        try {
+-            opened =
+-                    MultiInstanceOrchestratorFactory.getInstance()
+-                            .focusExistingWindowOrCreateNewForProfile(
+-                                    activity, target, NewWindowAppSource.UNKNOWN);
+-        } catch (RuntimeException e) {
+-            Log.w(
+-                    AURORA_TAG,
+-                    "multi-profile focus failed env=%s: %s",
+-                    envId,
+-                    String.valueOf(e));
+-            return false;
+-        }
+-        if (opened) {
+-            Log.i(AURORA_TAG, "multi-profile window focused/created env=%s", envId);
++    private static void appendAuroraChromeSwitch(String switchName) {
++        if (!CommandLine.getInstance().hasSwitch(switchName)) {
++            CommandLine.getInstance().appendSwitch(switchName);
+         }
+-        return opened;
+     }
+ 
+     /**
+@@ -872,7 +789,8 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             @Nullable Intent intent, AuroraPendingEnv.@Nullable Request pending) {
+         // 进程已应用过环境(Activity 重建)时不走冷启收尾,交给 onNewIntent 热路径。
+         if (sAuroraEnvApplied) return false;
+-        // Aurora(0063): 只认 pending_env.json 的 close;旧 STOP_ENV 动作已退场。
++        // Aurora(0063→0076): 只认本槽 pending_env_<slot>.json 的 close(主进程的旧全局请求已
++        // 在 onCreate 转投槽 Activity);旧 STOP_ENV 动作已退场。
+         boolean pendingClose = pending != null && pending.isClose();
+         if (!pendingClose) return false;
+         AuroraEnvStatusStore.writeStopped(this, pending.envId);
+@@ -896,19 +814,25 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0040/0044→0067): 暖进程的新 Intent / 控制请求统一从 pending_env.json 消费:
+-     * close 收尾退出;同环境 open/focus 刷新状态;已加载的其他环境 Profile 直接聚焦/新建窗口
+-     * (0062);尚未加载则刷盘后自启冷启一次。旧 ENV_SWITCH_KILLED/STOP_ENV 跨包协议已删。
++     * Aurora(0040/0044→0076): 暖进程的新 Intent / 控制请求统一从本槽 pending 文件消费:
++     * close 收尾退出;同环境 open/focus 刷新状态;同槽其他环境(环境独占 user-data-dir,
++     * 无法在本进程加载)刷盘后自启冷启一次。旧 ENV_SWITCH_KILLED/STOP_ENV 跨包协议已删。
+      *
+-     * Aurora(0067): 暖进程但 !sAuroraEnvApplied(例如外部启动留下的普通 Chrome 进程)收到
++     * Aurora(0067): 暖进程但 !sAuroraEnvApplied(例如外部启动留下的普通进程)收到
+      * open/focus 时必须校验 registry 后走 dispatchAuroraRelaunch 冷启,不能静默丢弃;目标未
+-     * 登记或清单缺失时写失败状态(带 lastError)供管理台轮询。
++     * 登记/槽不匹配/清单缺失时写失败状态(带 lastError)供管理台轮询。
++     *
++     * Aurora(0075): 每环境独立 user-data-dir 后,同进程内已加载其他环境 Profile 的暖聚焦路径
++     * (0062/0064/0068/0071)不再可能命中,已移除;同槽换环境一律经 dispatchAuroraRelaunch 冷启。
+      */
+     public static boolean maybeBlockAuroraEnvChange(
+             AsyncInitializationActivity activity, @Nullable Intent newIntent) {
+         if (newIntent == null) return false;
+-        // Aurora(0061): 热路径同样以 pending_env.json 为唯一控制入口(读后即删)。
+-        AuroraPendingEnv.Request pending = AuroraPendingEnv.consume(activity.getFilesDir());
++        // Aurora(0061→0076): 热路径同样以 pending 文件为唯一控制入口(读后即删);槽进程只认
++        // 自己的 pending_env_<slot>.json。
++        AuroraPendingEnv.Request pending =
++                AuroraPendingEnv.consume(
++                        activity.getFilesDir(), AuroraEnvFiles.slotForThisProcess());
+         if (pending != null) {
+             if (pending.isClose()) {
+                 if (sAuroraEnvApplied
+@@ -935,25 +859,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             }
+             if (pending.isOpenOrFocus()) {
+                 if (sAuroraEnvApplied && pending.envId.equals(sAuroraEnvId)) {
+-                    // 同环境 open/focus:已在当前窗口,按 0065 口径重建 running 状态即可
+-                    // (跨环境窗口聚焦见 0062/0064 多窗口路径)。
++                    // 同环境 open/focus:已在当前窗口,按 0065 口径重建 running 状态即可。
+                     AuroraEnvStatusStore.refreshRunning(activity, pending.envId);
+                     sAuroraWarmCreateContinue = true;
+                     return true;
+                 }
+-                if (sAuroraEnvApplied && tryFocusAuroraProfileWindow(activity, pending.envId)) {
+-                    // Aurora(0062→0064): AndroidMultiprofile 已在 FeatureList 初始化前打开,
+-                    // AndroidManifest 0068 起 ChromeTabbedActivity 为 singleInstancePerTask;
+-                    // 目标 Profile 已在本进程加载且多实例布局就绪时,直接经编排器聚焦其窗口
+-                    // (没有则新建带 Profile token 的窗口),不杀进程、不重启;未加载则走下面冷启。
+-                    // Aurora(0071): 编排器返回 true 只代表请求被受理,不能立刻 refreshRunning:
+-                    // 由 verifier 异步确认前台窗口确为目标环境 Profile 的 ChromeTabbedActivity
+-                    // 且持有窗口焦点后才刷新状态;校验失败写 lastError 并回退冷启。
+-                    new AuroraWarmFocusVerifier(
+-                                    activity, sAuroraEnvId, pending.envId, pending.url)
+-                            .start();
+-                    return true;
+-                }
+                 File filesDir = activity.getFilesDir();
+                 // Aurora(0067): 应用/迁移前先校验 registry.json 的 environments,已删除环境
+                 // 的残留 pending 直接拒绝并写失败状态,防止旧清单迁移或重建 AuroraProfiles 目录。
+@@ -966,6 +876,21 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                             activity, pending.envId, "env not registered");
+                     return true;
+                 }
++                // Aurora(0076): 双槽下 pending 必须投给环境所属槽的进程;槽不匹配(旧 pending
++                // 残留/registry 改槽)拒绝并写失败状态,不能在本进程加载另一个槽的 user-data-dir。
++                int mySlot = AuroraEnvFiles.slotForThisProcess();
++                int envSlot = AuroraEnvFiles.slotForEnv(filesDir, pending.envId);
++                if (mySlot < 0 || envSlot != mySlot) {
++                    Log.e(
++                            AURORA_TAG,
++                            "pending env slot mismatch env=%s envSlot=%d mySlot=%d",
++                            pending.envId,
++                            envSlot,
++                            mySlot);
++                    AuroraEnvStatusStore.writeFailure(
++                            activity, pending.envId, "env slot mismatch");
++                    return true;
++                }
+                 sweepAuroraOrphansOnce(activity);
+                 String[] switches = AuroraEnvFiles.readSwitches(filesDir, pending.envId);
+                 if (switches == null || switches.length == 0) {
+@@ -977,15 +902,16 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                             activity, pending.envId, "env switches missing");
+                     return true;
+                 }
+-                // 目标 Profile 尚未在本进程加载(Chrome 只在进程启动时按 --profile-directory
+-                // 创建/加载 Profile),或本进程尚未应用环境(外部启动的普通 Chrome 进程):
+-                // 都刷盘后经 BrowserRestartActivity 自启冷启一次。取该环境落盘清单复用 0055 通道。
++                // Aurora(0075): 目标环境在本槽只能用冷启加载(每环境独立 user-data-dir,
++                // Chrome 只在进程启动时按 --user-data-dir 初始化 Profile):同槽换环境或本进程
++                // 尚未应用环境时,都刷盘后经 BrowserRestartActivity 自启冷启一次(复用 0055 通道)。
+                 final String currentEnvId = sAuroraEnvApplied ? sAuroraEnvId : null;
+                 final String newEnvId = pending.envId;
+                 if (sAuroraEnvApplied) {
+                     Log.w(
+                             AURORA_TAG,
+-                            "pending switch in same process (%s -> %s), finishing and killing process",
++                            "pending switch in same slot process (%s -> %s), finishing and killing"
++                                    + " process",
+                             currentEnvId,
+                             newEnvId);
+                 } else {
+@@ -1016,8 +942,8 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0070→0071): 换环境冷启收尾(暖进程切换目标 Profile 未加载、暖进程未应用环境、
+-     * 以及暖聚焦校验失败的冷启回退都走这里)。先刷盘,再派发自启冷启:
++     * Aurora(0070→0076): 同槽换环境冷启收尾(同槽换环境、暖进程未应用环境,以及旧主进程
++     * 遗留请求转投以外的所有自启都走这里)。先刷盘,再派发自启冷启:
+      *   - 派发失败:只写目标 env 的 lastError,旧环境保持 running、不杀进程(切换失败回滚);
+      *   - 派发成功:旧环境落 stopped(与目标不同时),收尾当前 Activity 并结束进程。
+      */
+@@ -1087,7 +1013,12 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private static boolean dispatchAuroraRelaunch(
+             AsyncInitializationActivity activity, String newEnvId, @Nullable String url) {
+         try {
+-            Intent relaunch = new Intent(activity, activity.getClass());
++            // Aurora(0076): 按 registry.json 的 slot 选择目标槽 Activity;槽 0 <-> 槽 1 跨槽
++            // 切换时不能再落到 activity.getClass()(那会把新环境塞进源槽进程)。
++            int targetSlot = AuroraEnvFiles.slotForEnv(activity.getFilesDir(), newEnvId);
++            Class<?> targetClass =
++                    targetSlot == 1 ? AuroraEnv1Activity.class : AuroraEnv0Activity.class;
++            Intent relaunch = new Intent(activity, targetClass);
+             relaunch.setAction(Intent.ACTION_VIEW);
+             relaunch.setData(
+                     android.net.Uri.parse(
+@@ -1108,6 +1039,56 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         }
+     }
+ 
++    /**
++     * Aurora(0076): 主进程(非槽进程)上发现旧版遗留的内部自启 Intent 且没有 pending 文件时,
++     * 合成一条 open 请求转投目标槽,避免 app 升级后旧任务重放退化成"无环境 Chrome"。
++     */
++    private static AuroraPendingEnv.@Nullable Request legacyAuroraRelaunchRequest(
++            @Nullable Intent intent) {
++        String envId = internalRelaunchEnvId(intent);
++        if (envId == null) return null;
++        return AuroraPendingEnv.createOpen(envId, null, "legacy-relaunch");
++    }
++
++    /**
++     * Aurora(0076): 主进程(非 :env0/:env1)不再承载任何 Aurora 环境。旧管理台写下的全局
++     * pending_env.json(open/focus/close)或旧内部自启 Intent 在这里校验 registry slot 后,
++     * 改写到目标槽的 pending_env_<slot>.json,再经 BrowserRestartActivity 可见窗口通道唤醒
++     * 对应槽 Activity(AuroraEnv0Activity/AuroraEnv1Activity);失败则写目标 env 的 lastError。
++     */
++    private static void redirectLegacyAuroraRequest(
++            AsyncInitializationActivity activity, AuroraPendingEnv.Request req) {
++        File filesDir = activity.getFilesDir();
++        if (!AuroraEnvFiles.isEnvRegistered(filesDir, req.envId)) {
++            Log.e(AURORA_TAG, "legacy env request not registered, rejected env=%s", req.envId);
++            AuroraEnvStatusStore.writeFailure(activity, req.envId, "env not registered");
++            return;
++        }
++        int slot = AuroraEnvFiles.slotForEnv(filesDir, req.envId);
++        if (slot < 0 || slot >= AuroraEnvFiles.SLOT_COUNT) {
++            Log.e(AURORA_TAG, "legacy env request slot unavailable env=%s slot=%d", req.envId, slot);
++            AuroraEnvStatusStore.writeFailure(activity, req.envId, "env slot mismatch");
++            return;
++        }
++        if (!AuroraPendingEnv.write(filesDir, slot, req)) {
++            Log.e(AURORA_TAG, "legacy env request forward failed env=%s slot=%d", req.envId, slot);
++            AuroraEnvStatusStore.writeFailure(activity, req.envId, "pending write failed");
++            return;
++        }
++        if (!dispatchAuroraRelaunch(activity, req.envId, req.url)) {
++            Log.e(AURORA_TAG, "legacy env request dispatch failed env=%s slot=%d", req.envId, slot);
++            AuroraEnvStatusStore.writeFailure(
++                    activity, req.envId, "self-relaunch dispatch failed");
++            return;
++        }
++        Log.i(
++                AURORA_TAG,
++                "legacy env request forwarded action=%s env=%s slot=%d",
++                req.action,
++                req.envId,
++                slot);
++    }
++
+     /**
+      * Aurora(0063): 同包私有自启 Intent 里的目标 envId;只有带 selfRelaunch 标记才返回,
+      * 其余 Intent(外部/普通深链)一律视为无环境请求。
+@@ -1120,28 +1101,6 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         return envId;
+     }
+ 
+-    /** Aurora(0045): 清理不随 --user-data-dir 隔离的 app 级标签缓存目录内容。 */
+-    private static void clearAuroraSharedTabCache(Context context) {
+-        File dataDir = context.getDataDir();
+-        if (dataDir == null) return;
+-        for (String name : new String[] {"app_textures", "app_active_tabs", "app_tabs"}) {
+-            File dir = new File(dataDir, name);
+-            File[] children = dir.listFiles();
+-            if (children == null) continue;
+-            for (File child : children) {
+-                deleteRecursively(child);
+-            }
+-        }
+-    }
+-
+-    private static void deleteRecursively(File file) {
+-        File[] children = file.isDirectory() ? file.listFiles() : null;
+-        if (children != null) {
+-            for (File child : children) deleteRecursively(child);
+-        }
+-        file.delete();
+-    }
+-
+     /** envId 只允许字母数字与 `.`/`-`/`_`(Console 生成 `env_<26 位>`),拒绝路径分隔符。 */
+     private static boolean isValidAuroraEnvId(String envId) {
+         if (envId.isEmpty() || envId.length() > 64) return false;
+-- 
+2.39.5
+
