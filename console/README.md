@@ -106,7 +106,8 @@ cd console
   之后只读新路径、不再比较旧文件;管理台编辑环境也只更新新路径;
 - 内核写 `<filesDir>/aurora/status/<envId>.json`(`version/envId/pid/running/state/windowCount/updatedAt/lastError`,
   以及 `bootId`、`bootstrap{ok,switchCount,proxyConfigured,at}` 与 `selfTest{reported,result?,ok?,detail?,at?}`);
-- 管理台读状态不只看 `running:true`:校验 `pid` 在 `/proc` 存活且非僵尸,状态带 `bootId` 时校验与本次开机一致;
+- 管理台读状态不只看 `running:true`:校验 `pid` 在 `/proc` 存活且非僵尸,状态带 `bootId` 时校验与本次开机一致
+  (管理台读取 `/proc/sys/kernel/random/boot_id` 按 256 字节上限读到 EOF 再 trim,不依赖 procfs 恒为 0 的 `st_size`);
   `windowCount` 在单窗口模型下恒为 `running?1:0`;只有 `selfTest.reported==true` 才算自检已回报;
 - 删除环境要求先关闭(运行中的卡片会提示先点「关闭」),确认删除后同步清理 registry、profile JSON、
   `AuroraEnvs/<envId>`、`AuroraProfiles/<envId>` 与状态文件;内核冷启时按 registry 再兜底清理孤儿目录/状态。
@@ -124,4 +125,5 @@ javac -encoding UTF-8 -cp "$ANDROID_HOME/platforms/android-34/android.jar" -d /t
 ```
 
 GitHub Actions 的 `.github/workflows/test-android.yml` 会在 `console-java-compile` job 跑同一检查,
-并用单个 `aurora-chrome-<arch>.apk` 在 API 34 模拟器跑单 APK 管理台流程(M1 UI + M2 控制面/锁定断言)。
+并用单个 `aurora-chrome-<arch>.apk` 在 API 34 模拟器跑单 APK 管理台流程(M1 UI + M2 控制面/锁定断言,
+含暖进程 `!sAuroraEnvApplied` 时管理台 open 触发 0067 守卫重新拉起并应用环境的真实设备用例)。
