@@ -38,7 +38,9 @@ import java.util.List;
  *   超过按上限记;冷启刚写入时当前 Activity 可能还未登记到 ApplicationStatus,至少记 1),
  *   停止恒为 0;单窗口模型下正常为 1。
  *
- * 写入一律原子替换(每次整体重建字段,不继承旧 selfTest);失败只记日志,不影响浏览器启动/切换主流程。
+ * 写入一律原子替换;状态转换按需保留字段:停止/失败保留 bootstrap 与已回报的
+ * selfTest(reported:true),refreshRunning 保留 bootstrap、lastError 与已回报的 selfTest,
+ * 成功冷启 writeRunning 整体重建并清掉陈旧 lastError。失败只记日志,不影响浏览器启动/切换主流程。
  * 不写 SharedPreferences。
  */
 public final class AuroraEnvStatusStore {
@@ -158,7 +160,8 @@ public final class AuroraEnvStatusStore {
     /**
      * 冷启动成功应用某环境后写入:running=true,pid/bootId 为存活依据,windowCount 取本进程内
      * 该环境的真实窗口数(至少 1),bootstrap 记录启动期能力快照(开关数/是否配置代理),
-     * selfTest 为 {reported:false}(启动成功不等于自检通过)。
+     * selfTest 为 {reported:false}(启动成功不等于自检通过)。整体重建字段,不带旧 lastError
+     * (成功冷启清掉陈旧错误)。
      */
     public static void writeRunning(
             Context context, String envId, int switchCount, boolean proxyConfigured) {
@@ -179,8 +182,9 @@ public final class AuroraEnvStatusStore {
 
     /**
      * 进程内已运行环境的再次聚焦/唤醒:整体重建字段(新 pid/bootId/真实 windowCount),
-     * 不继承旧会话的 selfTest(重置为 reported:false),但保留旧 lastError 供管理台排障,
-     * 并迁移/保留 bootstrap 启动快照(旧 schema 的 selfTest.bootstrap 迁到顶层)。
+     * 保留旧 lastError 供管理台排障,并迁移/保留 bootstrap 启动快照(旧 schema 的
+     * selfTest.bootstrap 迁到顶层);selfTest 保留原值(已有 reported:true 不重置为 false,
+     * 未回报时仍为 reported:false)。
      */
     public static void refreshRunning(Context context, String envId) {
         if (!AuroraEnvFiles.isStrictEnvId(envId)) return;
@@ -190,6 +194,10 @@ public final class AuroraEnvStatusStore {
             root.put("windowCount", Math.max(1, countWindows(envId)));
             JSONObject bootstrap = bootstrapFrom(old);
             if (bootstrap != null) root.put("bootstrap", bootstrap);
+            JSONObject oldSelfTest = old == null ? null : old.optJSONObject("selfTest");
+            if (oldSelfTest != null && oldSelfTest.optBoolean("reported", false)) {
+                root.put("selfTest", oldSelfTest);
+            }
             if (old != null) {
                 String lastError = clamp(old.optString("lastError", ""), MAX_ERROR_LENGTH);
                 if (!lastError.isEmpty()) root.put("lastError", lastError);
@@ -249,11 +257,21 @@ public final class AuroraEnvStatusStore {
         write(context, envId, root);
     }
 
-    /** 环境冷启失败(清单非法/写入失败等):running=false 并记录原因供管理台展示。 */
+    /**
+     * 环境启动/切换失败(未登记/清单非法或缺失/写入失败等):整体重建为 stopped,
+     * 保留旧 bootstrap 与已回报的 selfTest(reported:true),并把本次原因写入 lastError。
+     */
     public static void writeFailure(Context context, String envId, String reason) {
         if (!AuroraEnvFiles.isStrictEnvId(envId)) return;
+        JSONObject old = read(context, envId);
         JSONObject root = base(envId, false);
         try {
+            JSONObject bootstrap = bootstrapFrom(old);
+            if (bootstrap != null) root.put("bootstrap", bootstrap);
+            JSONObject oldSelfTest = old == null ? null : old.optJSONObject("selfTest");
+            if (oldSelfTest != null && oldSelfTest.optBoolean("reported", false)) {
+                root.put("selfTest", oldSelfTest);
+            }
             root.put("lastError", clamp(reason, MAX_ERROR_LENGTH));
         } catch (Exception ignored) {
         }
