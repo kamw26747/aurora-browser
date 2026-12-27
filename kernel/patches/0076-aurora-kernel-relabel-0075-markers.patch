@@ -1,0 +1,236 @@
+From 48256d81152e54908086c0e258a967701751584b Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:29:42 +0000
+Subject: [PATCH] Aurora(0076): relabel dual-slot comments 0076 -> 0075
+
+M2b dual-slot landed in 0073-0075; draft comments referred to a non-existent
+0076. Relabel the comment markers to 0075 in the files touched by 0073/0075
+(AsyncInitializationActivity, SplitChromeApplication, AndroidManifest).
+Comment-only change, no behavior difference.
+---
+ chrome/android/java/AndroidManifest.xml       |  2 +-
+ .../browser/base/SplitChromeApplication.java  |  6 +--
+ .../init/AsyncInitializationActivity.java     | 42 +++++++++----------
+ 3 files changed, 25 insertions(+), 25 deletions(-)
+
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 45eb93c..bb59a46 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -689,7 +689,7 @@ by a child template that "extends" this file.
+         </activity>
+         <!-- Aurora(0073): M2b 双槽并行环境的槽 0/槽 1 浏览器 Activity。每个槽是独立 Chromium
+              浏览器进程(:env0/:env1)、独立 taskAffinity + singleTask(同槽唤醒走 onNewIntent),
+-             不导出(只能由同包管理台/内核自启拉起的 pending 通道唤醒);清单 0074/0075/0076 再补
++             不导出(只能由同包管理台/内核自启拉起的 pending 通道唤醒);清单 0074/0075 再补
+              槽 1 子服务、per-env user-data-dir 与按槽控制面。theme/configChanges 等与
+              ChromeTabbedActivity 对齐,但不复用其 Jinja block(supports_vr 等无需重复)。 -->
+         <activity android:name="org.chromium.chrome.browser.aurora.AuroraEnv0Activity"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
+index 15ac080..49bc6b4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitChromeApplication.java
+@@ -316,7 +316,7 @@ public class SplitChromeApplication extends SplitCompatApplication {
+                     }
+                 });
+ 
+-        // Aurora(0064→0076): AndroidMultiprofile 必须在 FeatureList 初始化之前进入 CommandLine;
++        // Aurora(0064→0075): AndroidMultiprofile 必须在 FeatureList 初始化之前进入 CommandLine;
+         // 0062 曾把它放在 Activity.onCreate,晚于这里的 FeatureList 初始化导致运行时恒 false。
+         // 0075 起每环境独立 --user-data-dir + 双槽独立进程后,同进程内已加载其他环境 Profile 的
+         // 暖聚焦路径已移除,这里保留该特性只用于单槽内多窗口/多实例辅助,不改变普通 Chrome
+@@ -423,14 +423,14 @@ public class SplitChromeApplication extends SplitCompatApplication {
+             }
+         }
+     }
+-    /** Aurora(0064→0076): 是否 Aurora 环境启动(仅用 filesDir 路径判断,不引用 chrome split 类)。 */
++    /** Aurora(0064→0075): 是否 Aurora 环境启动(仅用 filesDir 路径判断,不引用 chrome split 类)。 */
+     private static boolean isAuroraEnvLaunch(Context context) {
+         try {
+             File filesDir = context.getFilesDir();
+             if (filesDir == null) return false;
+             File auroraDir = new File(filesDir, "aurora");
+             if (new File(auroraDir, "pending_env.json").isFile()) return true;
+-            // Aurora(0076): 双槽并行后每槽一个 pending 文件 pending_env_0.json / pending_env_1.json。
++            // Aurora(0075): 双槽并行后每槽一个 pending 文件 pending_env_0.json / pending_env_1.json。
+             if (new File(auroraDir, "pending_env_0.json").isFile()) return true;
+             if (new File(auroraDir, "pending_env_1.json").isFile()) return true;
+             File profiles = new File(filesDir, "AuroraProfiles");
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index c328c02..b2612f1 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -108,17 +108,17 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // --user-data-dir 指到 <envId>/profile,让 0003/0004b 按 Profile 目录树读清单,
+     // 同时每个环境拥有独立持久化的 Profile。
+     //
+-    // Aurora(0061→0076): M2 内核控制面落地后,唯一控制入口是管理台原子写的 pending 请求
+-    // (内核读后即删);0076 起双槽并行为每槽一个文件 <filesDir>/aurora/pending_env_<slot>.json,
++    // Aurora(0061→0075): M2 内核控制面落地后,唯一控制入口是管理台原子写的 pending 请求
++    // (内核读后即删);0075 起双槽并行为每槽一个文件 <filesDir>/aurora/pending_env_<slot>.json,
+     // 旧全局 pending_env.json 只在主进程兼容旧管理台时读取并转投到目标槽(见
+     // redirectLegacyAuroraRequest)。清单/Profile 目录统一到 <filesDir>/AuroraProfiles/<envId>/
+     // (旧 AuroraEnvs 清单只读迁移一次写新路径,之后只认新路径),
+     // 运行状态写 <filesDir>/aurora/status/<envId>.json(0065 起含 bootId 与
+-    // bootstrap/selfTest 拆字段,0076 起含 slot,详见 AuroraEnvStatusStore)。bootId 取本次开机
++    // bootstrap/selfTest 拆字段,0075 起含 slot,详见 AuroraEnvStatusStore)。bootId 取本次开机
+     // /proc/sys/kernel/random/boot_id(0069 起按上限读到 EOF,不再因 procfs st_size=0
+     // 被 readText 判空而写成 ""),管理台用 pid 存活 + bootId 一致判定状态是否仍有效。
+     //
+-    // Aurora(0073→0076): M2b 双槽模型 —— 每个环境槽是独立 Chromium 浏览器进程
++    // Aurora(0073→0075): M2b 双槽模型 —— 每个环境槽是独立 Chromium 浏览器进程
+     // (:env0 → AuroraEnv0Activity, :env1 → AuroraEnv1Activity, manifest 0073),各槽只加载
+     // 一个环境的 Profile,因此切换/并行不再杀同进程其他环境窗口;每环境独占
+     // --user-data-dir=<filesDir>/AuroraProfiles/<envId>(Profile 为其下的 Default,0075),
+@@ -426,7 +426,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         // pending_env.json 必须走热路径聚焦/冷启。0063 的 sAuroraEnvApplied 快速返回会让
+         // singleInstancePerTask 新建的 Activity 实例把 pending 当成已处理而静默丢弃(或误报
+         // 失败收尾),所以这里在消费缓存前先把磁盘上的新请求交给 maybeBlockAuroraEnvChange。
+-        // Aurora(0076): 槽进程只认自己的 pending_env_<slot>.json;主进程只认旧全局 pending_env.json。
++        // Aurora(0075): 槽进程只认自己的 pending_env_<slot>.json;主进程只认旧全局 pending_env.json。
+         int auroraSlot = AuroraEnvFiles.slotForThisProcess();
+         boolean auroraProcessWarm = sAuroraActivitySeen || sAuroraEnvApplied;
+         sAuroraActivitySeen = true;
+@@ -447,11 +447,11 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         }
+         // Aurora(0044): Console 的"停止环境"在进程已被系统回收时到达会冷启动本 Activity,
+         // 这里立即收尾退出,不初始化浏览器 UI。正常运行时由 onNewIntent 路径处理。
+-        // Aurora(0061→0076): 统一控制入口 pending 文件在 onCreate 最前消费一次(读后即删);
++        // Aurora(0061→0075): 统一控制入口 pending 文件在 onCreate 最前消费一次(读后即删);
+         // 冷启的 close 请求(0063 起取代旧 STOP_ENV 广播)立即收尾退出,不初始化浏览器 UI。
+         AuroraPendingEnv.Request auroraPending = auroraPendingRequest(this);
+         if (auroraSlot < 0) {
+-            // Aurora(0076): 主进程(非 :env0/:env1)不再承载任何 Aurora 环境(每环境独立
++            // Aurora(0075): 主进程(非 :env0/:env1)不再承载任何 Aurora 环境(每环境独立
+             // user-data-dir 由槽进程加载)。旧管理台/旧版本遗留任务写下的全局 pending_env.json
+             // 或内部自启 Intent 在这里转投到目标槽 Activity;普通 Chrome 启动不受影响。
+             AuroraPendingEnv.Request legacy =
+@@ -585,7 +585,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0040→0076): 处理槽进程的环境启动请求:槽进程的 `<filesDir>/aurora/pending_env_<slot>.json`
++     * Aurora(0040→0075): 处理槽进程的环境启动请求:槽进程的 `<filesDir>/aurora/pending_env_<slot>.json`
+      * (管理台写)或同包私有冷启 Intent 仅携带内部 envId,清单一律从
+      * `<filesDir>/AuroraProfiles/<envId>/aurora-env.switches` 读。
+      *
+@@ -593,7 +593,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+      * 使用 Default Profile(不再共享 root + --profile-directory=<envId>),旧 0062 共享布局首次
+      * 启动时迁移进 Default/。同时给所有 Aurora Chrome 启动追加 --disable-fre,跳过首次运行引导
+      * (新 Profile 首次启动不会卡在欢迎/登录/搜索页)。无环境请求时仅追加这些通用开关,其余保持
+-     * Chrome 默认行为。Aurora(0076): 只有 registry.json 里 slot 与本进程槽一致的已登记环境才允许
++     * Chrome 默认行为。Aurora(0075): 只有 registry.json 里 slot 与本进程槽一致的已登记环境才允许
+      * 启动,否则返回 "env slot mismatch" / "env not registered" 由 onCreate 写失败状态。
+      *
+      * @return 环境请求失败的具体原因(供 onCreate 写失败状态);成功或无环境请求返回 null
+@@ -645,7 +645,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             return "invalid env id";
+         }
+         File filesDir = context.getFilesDir();
+-        // Aurora(0076): 环境只能由槽进程(:env0/:env1)承载;主进程在 onCreate 已把旧请求
++        // Aurora(0075): 环境只能由槽进程(:env0/:env1)承载;主进程在 onCreate 已把旧请求
+         // 转投到槽 Activity,走到这里说明 Intent 被错投到非槽进程,拒绝。
+         int mySlot = AuroraEnvFiles.slotForThisProcess();
+         if (mySlot < 0) {
+@@ -659,7 +659,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             Log.e(AURORA_TAG, "env not registered, rejecting env launch: %s", envId);
+             return "env not registered";
+         }
+-        // Aurora(0076): registry.json 的 slot 必须与本进程槽一致,防止槽间串启动(两个进程
++        // Aurora(0075): registry.json 的 slot 必须与本进程槽一致,防止槽间串启动(两个进程
+         // 同时打开同一个 user-data-dir)或旧 pending 文件误启其它槽的环境。
+         if (AuroraEnvFiles.slotForEnv(filesDir, envId) != mySlot) {
+             Log.e(
+@@ -722,7 +722,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                         AURORA_USER_DATA_DIR_SWITCH, profileDir.getAbsolutePath());
+         sAuroraEnvId = envId;
+         sAuroraEnvApplied = true;
+-        // Aurora(0061→0076): 写运行状态供管理台只读展示(原子替换;失败不影响启动),含 slot。
++        // Aurora(0061→0075): 写运行状态供管理台只读展示(原子替换;失败不影响启动),含 slot。
+         AuroraEnvStatusStore.writeRunning(
+                 context, envId, mySlot, switches.length, auroraProxyConfigured);
+         Log.i(
+@@ -751,7 +751,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+         if (!sAuroraPendingConsumed) {
+             synchronized (AsyncInitializationActivity.class) {
+                 if (!sAuroraPendingConsumed) {
+-                    // Aurora(0076): 槽进程读自己的 pending_env_<slot>.json;主进程读旧全局文件。
++                    // Aurora(0075): 槽进程读自己的 pending_env_<slot>.json;主进程读旧全局文件。
+                     sAuroraPendingRequest =
+                             AuroraPendingEnv.consume(
+                                     context.getFilesDir(),
+@@ -789,7 +789,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+             @Nullable Intent intent, AuroraPendingEnv.@Nullable Request pending) {
+         // 进程已应用过环境(Activity 重建)时不走冷启收尾,交给 onNewIntent 热路径。
+         if (sAuroraEnvApplied) return false;
+-        // Aurora(0063→0076): 只认本槽 pending_env_<slot>.json 的 close(主进程的旧全局请求已
++        // Aurora(0063→0075): 只认本槽 pending_env_<slot>.json 的 close(主进程的旧全局请求已
+         // 在 onCreate 转投槽 Activity);旧 STOP_ENV 动作已退场。
+         boolean pendingClose = pending != null && pending.isClose();
+         if (!pendingClose) return false;
+@@ -814,7 +814,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0040/0044→0076): 暖进程的新 Intent / 控制请求统一从本槽 pending 文件消费:
++     * Aurora(0040/0044→0075): 暖进程的新 Intent / 控制请求统一从本槽 pending 文件消费:
+      * close 收尾退出;同环境 open/focus 刷新状态;同槽其他环境(环境独占 user-data-dir,
+      * 无法在本进程加载)刷盘后自启冷启一次。旧 ENV_SWITCH_KILLED/STOP_ENV 跨包协议已删。
+      *
+@@ -828,7 +828,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     public static boolean maybeBlockAuroraEnvChange(
+             AsyncInitializationActivity activity, @Nullable Intent newIntent) {
+         if (newIntent == null) return false;
+-        // Aurora(0061→0076): 热路径同样以 pending 文件为唯一控制入口(读后即删);槽进程只认
++        // Aurora(0061→0075): 热路径同样以 pending 文件为唯一控制入口(读后即删);槽进程只认
+         // 自己的 pending_env_<slot>.json。
+         AuroraPendingEnv.Request pending =
+                 AuroraPendingEnv.consume(
+@@ -876,7 +876,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+                             activity, pending.envId, "env not registered");
+                     return true;
+                 }
+-                // Aurora(0076): 双槽下 pending 必须投给环境所属槽的进程;槽不匹配(旧 pending
++                // Aurora(0075): 双槽下 pending 必须投给环境所属槽的进程;槽不匹配(旧 pending
+                 // 残留/registry 改槽)拒绝并写失败状态,不能在本进程加载另一个槽的 user-data-dir。
+                 int mySlot = AuroraEnvFiles.slotForThisProcess();
+                 int envSlot = AuroraEnvFiles.slotForEnv(filesDir, pending.envId);
+@@ -942,7 +942,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0070→0076): 同槽换环境冷启收尾(同槽换环境、暖进程未应用环境,以及旧主进程
++     * Aurora(0070→0075): 同槽换环境冷启收尾(同槽换环境、暖进程未应用环境,以及旧主进程
+      * 遗留请求转投以外的所有自启都走这里)。先刷盘,再派发自启冷启:
+      *   - 派发失败:只写目标 env 的 lastError,旧环境保持 running、不杀进程(切换失败回滚);
+      *   - 派发成功:旧环境落 stopped(与目标不同时),收尾当前 Activity 并结束进程。
+@@ -1013,7 +1013,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     private static boolean dispatchAuroraRelaunch(
+             AsyncInitializationActivity activity, String newEnvId, @Nullable String url) {
+         try {
+-            // Aurora(0076): 按 registry.json 的 slot 选择目标槽 Activity;槽 0 <-> 槽 1 跨槽
++            // Aurora(0075): 按 registry.json 的 slot 选择目标槽 Activity;槽 0 <-> 槽 1 跨槽
+             // 切换时不能再落到 activity.getClass()(那会把新环境塞进源槽进程)。
+             int targetSlot = AuroraEnvFiles.slotForEnv(activity.getFilesDir(), newEnvId);
+             Class<?> targetClass =
+@@ -1040,7 +1040,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0076): 主进程(非槽进程)上发现旧版遗留的内部自启 Intent 且没有 pending 文件时,
++     * Aurora(0075): 主进程(非槽进程)上发现旧版遗留的内部自启 Intent 且没有 pending 文件时,
+      * 合成一条 open 请求转投目标槽,避免 app 升级后旧任务重放退化成"无环境 Chrome"。
+      */
+     private static AuroraPendingEnv.@Nullable Request legacyAuroraRelaunchRequest(
+@@ -1051,7 +1051,7 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     }
+ 
+     /**
+-     * Aurora(0076): 主进程(非 :env0/:env1)不再承载任何 Aurora 环境。旧管理台写下的全局
++     * Aurora(0075): 主进程(非 :env0/:env1)不再承载任何 Aurora 环境。旧管理台写下的全局
+      * pending_env.json(open/focus/close)或旧内部自启 Intent 在这里校验 registry slot 后,
+      * 改写到目标槽的 pending_env_<slot>.json,再经 BrowserRestartActivity 可见窗口通道唤醒
+      * 对应槽 Activity(AuroraEnv0Activity/AuroraEnv1Activity);失败则写目标 env 的 lastError。
+-- 
+2.39.5
+

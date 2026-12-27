@@ -12,7 +12,7 @@ import java.util.UUID;
 import org.json.JSONObject;
 
 /**
- * 管理台 → 内核的单一环境控制通道(M2 单 APK 形态;M2b 0076 起按槽)。
+ * 管理台 → 内核的单一环境控制通道(M2 单 APK 形态;M2b 0075 起按槽)。
  *
  * 协议:原子写 <filesDir>/aurora/pending_env_<slot>.json,再显式启动该槽的浏览器 Activity
  * (槽 0 → AuroraEnv0Activity,槽 1 → AuroraEnv1Activity,进程 :env0/:env1),让内核在冷启动 /
@@ -48,7 +48,7 @@ final class AuroraEnvBridge {
         final boolean fileWritten;
         final boolean wakeStarted;
         final String error;
-        /** M2b(0076): 本次请求投递的槽(0/1);非法 envId 时为 0。 */
+        /** M2b(0075): 本次请求投递的槽(0/1);非法 envId 时为 0。 */
         final int slot;
 
         Result(boolean fileWritten, boolean wakeStarted, String error, int slot) {
@@ -123,7 +123,7 @@ final class AuroraEnvBridge {
             Context context, String action, String envId, int slot) {
         Intent wake = new Intent(Intent.ACTION_VIEW);
         // 单 APK 内核只暴露同包内部私有启动通道:不带 aurora.envId/aurora.envSwitches 等旧 extras。
-        // M2b(0076): 按槽选 AuroraEnv0Activity / AuroraEnv1Activity(:env0/:env1 各自独立进程)。
+        // M2b(0075): 按槽选 AuroraEnv0Activity / AuroraEnv1Activity(:env0/:env1 各自独立进程)。
         String component = SLOT_ACTIVITY_PREFIX + AuroraEnvPaths.normalizeSlot(slot) + "Activity";
         wake.setClassName(context.getPackageName(), component);
         // Aurora(0070): open/focus 显式要求独立任务(NEW_TASK|MULTIPLE_TASK)。API 31+ 目标

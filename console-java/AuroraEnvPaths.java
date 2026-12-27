@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  *
  * M2 单 APK 内核布局 / 控制面:
  *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches     (迁移前旧路径,只读兜底;新路径不存在时由内核一次性迁移)
- *   <filesDir>/aurora/pending_env_<slot>.json             (管理台→槽进程 的一次性环境请求: open/focus/close,读后即删;0076 双槽)
+ *   <filesDir>/aurora/pending_env_<slot>.json             (管理台→槽进程 的一次性环境请求: open/focus/close,读后即删;0075 双槽)
  *   <filesDir>/aurora/pending_env.json                    (旧全局请求文件,仅兼容旧版本内核/旧请求残留)
  *   <filesDir>/aurora/status/<envId>.json                 (内核写,管理台只读: 运行状态/pid/bootId/slot/自检)
  */
@@ -96,7 +96,7 @@ final class AuroraEnvPaths {
         return new File(auroraDir(filesDir), PENDING_ENV_FILE);
     }
 
-    /** M2b(0076): 槽请求文件 <filesDir>/aurora/pending_env_<slot>.json;非法 slot 按 0。 */
+    /** M2b(0075): 槽请求文件 <filesDir>/aurora/pending_env_<slot>.json;非法 slot 按 0。 */
     static File pendingEnvFile(File filesDir, int slot) {
         return new File(auroraDir(filesDir), slotPendingFileName(slot));
     }

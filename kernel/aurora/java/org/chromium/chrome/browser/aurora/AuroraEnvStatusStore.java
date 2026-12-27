@@ -29,7 +29,7 @@ import java.util.List;
  *   bootstrap{ok,switchCount,proxyConfigured,at},
  *   selfTest{reported,result?,ok?,detail?,at?}
  *
- * Aurora(0076): 新增 slot 字段标识环境所属并行槽(与 registry.json 的 slot 一致),管理台按槽
+ * Aurora(0075): 新增 slot 字段标识环境所属并行槽(与 registry.json 的 slot 一致),管理台按槽
  * 选择唤醒的槽 Activity/子服务;slot 取不到时回退旧状态里的 slot 或 0。
  *
  * 口径(0065 起):
@@ -205,7 +205,7 @@ public final class AuroraEnvStatusStore {
     }
 
     /**
-     * 冷启动成功应用某环境后写入:running=true,slot 为环境所属并行槽(0076),pid/bootId 为存活
+     * 冷启动成功应用某环境后写入:running=true,slot 为环境所属并行槽(0075),pid/bootId 为存活
      * 依据(base() 每次写入都会重新落 bootId,0069 起为 procfs 读到的非空 UUID),windowCount
      * 取本进程内该环境的真实窗口数(至少 1),bootstrap 记录启动期能力快照(开关数/是否配置
      * 代理),selfTest 为 {reported:false}(启动成功不等于自检通过)。整体重建字段,不带旧

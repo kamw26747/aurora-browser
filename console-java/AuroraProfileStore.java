@@ -26,7 +26,7 @@ import org.json.JSONObject;
  *
  * 真值文件:
  *   - <filesDir>/AuroraEnvs/registry.json:环境列表/名称/颜色/顺序/人格/默认人格/引导标记/上次使用/
- *     并行槽 slot(0/1,0076 双槽:每个槽一个 Chromium 浏览器进程,最多两个槽同时运行,
+ *     并行槽 slot(0/1,0075 双槽:每个槽一个 Chromium 浏览器进程,最多两个槽同时运行,
  *     建第三个环境时替换最近最少使用且非上次使用的环境所占槽);
  *   - <filesDir>/profiles/<envId>.json:完整 Profile(与外部 Console 同 schema);
  *   - <filesDir>/AuroraProfiles/<envId>/aurora-env.switches:内核读取的环境开关清单(无代理凭据);
@@ -65,7 +65,7 @@ final class AuroraProfileStore {
         final String persona;
         final long createdAt;
         final long updatedAt;
-        /** M2b(0076): 并行槽 0/1(registry.json 的 slot,缺省按 0 兼容旧数据)。 */
+        /** M2b(0075): 并行槽 0/1(registry.json 的 slot,缺省按 0 兼容旧数据)。 */
         final int slot;
         JSONObject profile;
 
@@ -325,7 +325,7 @@ final class AuroraProfileStore {
         if (value.equals(root.optString("last_active_env", ""))) return;
         try {
             root.put("last_active_env", value);
-            // M2b(0076): 记录使用时间供两槽已满时的替换策略挑选最久未用的槽。
+            // M2b(0075): 记录使用时间供两槽已满时的替换策略挑选最久未用的槽。
             JSONArray envs = root.optJSONArray("environments");
             JSONObject meta = envs == null ? null : envs.optJSONObject(findMeta(envs, value));
             if (!value.isEmpty() && meta != null) {
@@ -338,7 +338,7 @@ final class AuroraProfileStore {
     }
 
     /**
-     * M2b(0076): 读取 registry.json 里某环境的并行槽(0/1);envId 非法/未登记/registry 不可读
+     * M2b(0075): 读取 registry.json 里某环境的并行槽(0/1);envId 非法/未登记/registry 不可读
      * 一律回退 0(与内核 AuroraEnvFiles.slotForEnv 的旧数据容忍口径一致,未登记环境由内核拒启)。
      */
     static int slotForEnv(File filesDir, String envId) {
@@ -363,7 +363,7 @@ final class AuroraProfileStore {
     }
 
     /**
-     * M2b(0076): 为新环境分配并行槽:优先空闲槽(0 再 1);两槽都占用时按旧壳替换策略,
+     * M2b(0075): 为新环境分配并行槽:优先空闲槽(0 再 1);两槽都占用时按旧壳替换策略,
      * 替换"最近最少使用且不是 last_active_env"的环境所占的槽(用 last_used_at,缺失回退
      * updatedAt/createdAt)。被替换环境保留其 slot 记录,之后再打开它时内核会在同槽内冷启
      * 替换当前占用者(同槽换环境)。
@@ -480,7 +480,7 @@ final class AuroraProfileStore {
     }
 
     /**
-     * 清掉指向该环境的挂起请求(若有):M2b(0076) 起请求按槽写在 pending_env_0/1.json,
+     * 清掉指向该环境的挂起请求(若有):M2b(0075) 起请求按槽写在 pending_env_0/1.json,
      * 旧全局 pending_env.json 也在清理范围内。文件只留给内核消费,这里只在删除后兜底。
      */
     private void clearPendingRequestFor(String envId) {
@@ -617,7 +617,7 @@ final class AuroraProfileStore {
     }
 
     /**
-     * M2b(0076): 给 registry.json 的旧环境补齐 slot:已有合法 slot(0/1)保持原值(包含两槽
+     * M2b(0075): 给 registry.json 的旧环境补齐 slot:已有合法 slot(0/1)保持原值(包含两槽
      * 已满后新建环境与被替换环境共用同一槽的情况,这是替换策略的稳定结果);缺失/非法的
      * 按顺序优先分空闲槽,两槽都已出现则归槽 0。
      *

@@ -13,10 +13,10 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Aurora(0061→0076): 管理台→内核唯一控制入口。
+ * Aurora(0061→0075): 管理台→内核唯一控制入口。
  *
  * 0061~0074 是单个全局文件 <filesDir>/aurora/pending_env.json;0075 起内核改为按环境的
- * user-data-dir 布局,0076 起双槽并行:槽进程只消费自己的
+ * user-data-dir 布局,0075 起双槽并行:槽进程只消费自己的
  * <filesDir>/aurora/pending_env_<slot>.json(由管理台按目标环境所属 slot 写入),旧全局
  * pending_env.json 只在主进程(非槽进程)兼容旧管理台时被读取,再转投到目标槽文件。
  *
@@ -114,7 +114,7 @@ public final class AuroraPendingEnv {
         return req;
     }
 
-    /** Aurora(0076): 构造一条新的 open 请求(主进程转投旧全局请求时使用)。 */
+    /** Aurora(0075): 构造一条新的 open 请求(主进程转投旧全局请求时使用)。 */
     public static Request createOpen(String envId, String url, String source) {
         return new Request(
                 UUID.randomUUID().toString(),
@@ -126,7 +126,7 @@ public final class AuroraPendingEnv {
     }
 
     /**
-     * Aurora(0076): 把请求原子写到槽文件 pending_env_<slot>.json;写失败返回 false。
+     * Aurora(0075): 把请求原子写到槽文件 pending_env_<slot>.json;写失败返回 false。
      */
     public static boolean write(File filesDir, int slot, Request req) {
         if (req == null || slot < 0) return false;

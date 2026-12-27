@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
  *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches         M1 旧清单路径(只读迁移源;新路径存在后不再读取)
  *   <filesDir>/AuroraEnvs/<envId>/snapshot.json               标签快照(管理台只读;路径保持不变)
  *   <filesDir>/AuroraEnvs/registry.json                       环境注册表(管理台维护,唯一真值;每条目含 slot 0/1)
- *   <filesDir>/aurora/pending_env_<slot>.json                 管理台→槽进程一次性请求(内核读后即删,0076 起)
+ *   <filesDir>/aurora/pending_env_<slot>.json                 管理台→槽进程一次性请求(内核读后即删,0075 起)
  *   <filesDir>/aurora/pending_env.json                        旧全局请求文件(仅兼容旧管理台;主进程转投槽)
  *   <filesDir>/aurora/status/<envId>.json                     内核→管理台运行状态(含 slot)
  *
@@ -49,9 +49,9 @@ public final class AuroraEnvFiles {
     public static final String LEGACY_ENVS_DIR = "AuroraEnvs";
     public static final String SWITCHES_FILE = "aurora-env.switches";
     public static final String PENDING_ENV_FILE = "pending_env.json";
-    /** Aurora(0076): 双槽并行数。 */
+    /** Aurora(0075): 双槽并行数。 */
     public static final int SLOT_COUNT = 2;
-    /** Aurora(0076): 非槽进程(主进程/子服务/管理台)的 slot 返回值。 */
+    /** Aurora(0075): 非槽进程(主进程/子服务/管理台)的 slot 返回值。 */
     public static final int SLOT_NONE = -1;
     public static final String AURORA_DIR = "aurora";
     public static final String STATUS_DIR = "status";
@@ -94,13 +94,13 @@ public final class AuroraEnvFiles {
         return new File(filesDir, AURORA_DIR);
     }
 
-    /** 旧全局请求文件(只有主进程兼容旧管理台时读取,0076 起槽进程只认自己的槽文件)。 */
+    /** 旧全局请求文件(只有主进程兼容旧管理台时读取,0075 起槽进程只认自己的槽文件)。 */
     public static File pendingFile(File filesDir) {
         return new File(auroraDir(filesDir), PENDING_ENV_FILE);
     }
 
     /**
-     * Aurora(0076): 槽控制文件 <filesDir>/aurora/pending_env_<slot>.json;slot<0 时返回旧全局文件。
+     * Aurora(0075): 槽控制文件 <filesDir>/aurora/pending_env_<slot>.json;slot<0 时返回旧全局文件。
      */
     public static File pendingFile(File filesDir, int slot) {
         if (slot < 0) return pendingFile(filesDir);
@@ -112,7 +112,7 @@ public final class AuroraEnvFiles {
     }
 
     /**
-     * Aurora(0076): 进程名所属环境槽:`:env0` → 0,`:env1` → 1,其余(主进程、:aurora_console、
+     * Aurora(0075): 进程名所属环境槽:`:env0` → 0,`:env1` → 1,其余(主进程、:aurora_console、
      * 子服务进程等)→ -1。只按最后一段冒号后缀精确匹配,不接受 `:env0_privileged_processN`。
      */
     public static int slotForProcessName(String processName) {
@@ -125,7 +125,7 @@ public final class AuroraEnvFiles {
         return SLOT_NONE;
     }
 
-    /** Aurora(0076): 当前进程所属环境槽(见 {@link #slotForProcessName(String)})。 */
+    /** Aurora(0075): 当前进程所属环境槽(见 {@link #slotForProcessName(String)})。 */
     public static int slotForThisProcess() {
         return slotForProcessName(ContextUtils.getProcessName());
     }
@@ -193,7 +193,7 @@ public final class AuroraEnvFiles {
     }
 
     /**
-     * Aurora(0076): 读取 registry.json 中某环境的条目;未登记/registry 不可读/无 environments
+     * Aurora(0075): 读取 registry.json 中某环境的条目;未登记/registry 不可读/无 environments
      * 数组返回 null。
      */
     private static JSONObject readRegistryEnv(File filesDir, String envId) {
@@ -222,7 +222,7 @@ public final class AuroraEnvFiles {
     }
 
     /**
-     * Aurora(0076): 环境在 registry.json 里登记的槽(0/1);未登记返回 {@link #SLOT_NONE}。
+     * Aurora(0075): 环境在 registry.json 里登记的槽(0/1);未登记返回 {@link #SLOT_NONE}。
      * 旧 registry 没有 slot 字段(单槽时代)按槽 0 容忍,兼容旧管理台数据。
      */
     public static int slotForEnv(File filesDir, String envId) {
