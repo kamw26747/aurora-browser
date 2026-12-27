@@ -1006,7 +1006,13 @@ jobs:
           if [ "$OLD_PROC_STATE" = "GONE" ]; then assert_ok "old env1 process pid=$PID1 gone after warm switch"; else assert_fail "old env1 process pid=$PID1 still $OLD_PROC_STATE after warm switch"; fi
           status_assert env1-after-warm-switch "$ENV1" stopped 15
           if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("running") is True, d; assert d.get("pid")==int(sys.argv[2]), d; assert d.get("bootId")==sys.argv[3], d; assert int(d.get("windowCount",0))>=1, d; print("warm_switch_status ok pid=%s bootId=%s windowCount=%s"%(d.get("pid"),d.get("bootId"),d.get("windowCount")))' "$OUT/status-running-env2-migrate-open.json" "$PID_ENV2" "$REAL_BOOT" 2>&1); then echo "$out"; assert_ok "warm switch env2 status running with pid=$PID_ENV2 and matching bootId"; else echo "$out"; assert_fail "warm switch env2 status mismatch :: $out"; fi
-          TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
+          # writeRunning happens in Activity.onCreate, before onResume, so poll for the foreground window.
+          TOP_RESUMED=""
+          for i in $(seq 1 15); do
+            TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
+            if echo "$TOP_RESUMED" | grep -q 'org\.chromium\.chrome\.browser\.ChromeTabbedActivity'; then break; fi
+            sleep 1
+          done
           echo "top_resumed: $TOP_RESUMED"
           if echo "$TOP_RESUMED" | grep -q 'org\.chromium\.chrome\.browser\.ChromeTabbedActivity'; then assert_ok "top resumed activity after warm switch is ChromeTabbedActivity (browser, not console)"; else assert_fail "top resumed activity not ChromeTabbedActivity after warm switch: $TOP_RESUMED"; fi
           SW_LAST_OK=0
