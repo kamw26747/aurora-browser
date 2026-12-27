@@ -11,15 +11,15 @@ import java.util.regex.Pattern;
  * Aurora 自研内嵌管理台(路线 A)的磁盘路径约定。
  *
  * 管理台自有磁盘布局(单 APK 内嵌管理台,位于应用私有目录):
- *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches   (管理台写,内核首开读取并迁移到 AuroraProfiles)
- *   <filesDir>/AuroraEnvs/registry.json                 (环境元数据注册表,唯一真值)
- *   <filesDir>/profiles/<envId>.json                    (完整 Profile JSON)
+ *   <filesDir>/AuroraProfiles/<envId>/aurora-env.switches (管理台写,内核运行期唯一读取的环境开关清单)
+ *   <filesDir>/AuroraEnvs/registry.json                   (环境元数据注册表,唯一真值)
+ *   <filesDir>/profiles/<envId>.json                      (完整 Profile JSON)
+ *   <filesDir>/AuroraEnvs/<envId>/snapshot.json           (内核写: 上次标签页快照,管理台只读)
  *
  * M2 单 APK 内核布局 / 控制面:
- *   <filesDir>/AuroraProfiles/<envId>/aurora-env.switches (内核运行 Profile 目录/清单,首开从 AuroraEnvs 迁移)
- *   <filesDir>/aurora/pending_env.json                  (管理台→内核 的一次性环境请求: open/focus/close,读后即删)
- *   <filesDir>/aurora/status/<envId>.json               (内核写,管理台只读: 运行状态/pid/bootId/自检)
- *   <filesDir>/AuroraEnvs/<envId>/snapshot.json         (内核写: 上次标签页快照,管理台只读)
+ *   <filesDir>/AuroraEnvs/<envId>/aurora-env.switches     (迁移前旧路径,只读兜底;新路径不存在时由内核一次性迁移)
+ *   <filesDir>/aurora/pending_env.json                    (管理台→内核 的一次性环境请求: open/focus/close,读后即删)
+ *   <filesDir>/aurora/status/<envId>.json                 (内核写,管理台只读: 运行状态/pid/bootId/自检)
  */
 final class AuroraEnvPaths {
     static final String ENVS_DIR = "AuroraEnvs";
@@ -75,7 +75,13 @@ final class AuroraEnvPaths {
         return new File(envsDir(filesDir), envId);
     }
 
+    /** 内核运行期读取的环境清单(唯一真值):<filesDir>/AuroraProfiles/<envId>/aurora-env.switches。 */
     static File switchesFile(File filesDir, String envId) {
+        return new File(auroraProfileDir(filesDir, envId), SWITCHES_FILE);
+    }
+
+    /** 迁移前旧清单路径:<filesDir>/AuroraEnvs/<envId>/aurora-env.switches(仅只读兜底)。 */
+    static File legacySwitchesFile(File filesDir, String envId) {
         return new File(envDir(filesDir, envId), SWITCHES_FILE);
     }
 

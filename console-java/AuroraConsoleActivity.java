@@ -40,10 +40,10 @@ import org.json.JSONObject;
  *     新建(模板+人格)、打开/切换、关闭(仅运行中)、编辑、删除(带确认);
  *   - 编辑页:修改 Profile 已有字段并做一致性检查(R1~R7 子集,ERROR 拒绝保存,
  *     WARNING 自动修正回写),保存前干跑 switches 渲染,失败不落半更新;
- *   - 数据存储沿用迁移前磁盘布局(profiles/<envId>.json + AuroraEnvs/registry.json
- *     + AuroraEnvs/<envId>/aurora-env.switches);内核首次打开时把 switches 迁移到
- *     AuroraProfiles/<envId>/,删除时管理台同步清掉 AuroraProfiles/<envId>/;
- *     不落盘代理凭据,不写 SharedPreferences;
+ *   - 数据存储:profiles/<envId>.json + AuroraEnvs/registry.json +
+ *     AuroraProfiles/<envId>/aurora-env.switches(内核运行期唯一读取的开关清单);旧
+ *     AuroraEnvs/<envId>/aurora-env.switches 仅作迁移前只读兜底;删除时管理台同步清掉
+ *     AuroraProfiles/<envId>/ 与旧目录;不落盘代理凭据,不写 SharedPreferences;
  *   - 打开/切换/关闭只通过 {@link AuroraEnvBridge}(aurora/pending_env.json) 交给内核,
  *     不发送旧 aurora.* extras,也不发送已退场的旧停止动作。
  */
@@ -693,7 +693,7 @@ public class AuroraConsoleActivity extends Activity {
             return false;
         }
         // M2 单 APK:只写 pending_env.json 再同包私有唤醒内核;switchesFor 先落盘
-        // AuroraEnvs/<envId>/aurora-env.switches,内核首开时迁移到 AuroraProfiles/<envId>/。
+        // AuroraProfiles/<envId>/aurora-env.switches(旧 AuroraEnvs 路径仅迁移前只读兜底)。
         // 不再随唤醒 Intent 携带 aurora.envId / aurora.envSwitches 旧 extras。
         AuroraEnvBridge.Result result = state.running
                 ? AuroraEnvBridge.requestFocus(this, rec.envId)
