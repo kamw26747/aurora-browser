@@ -30,6 +30,10 @@ import java.util.List;
  * 口径(0065 起):
  * - running 的存活依据是 pid + bootId(当前开机 /proc/sys/kernel/random/boot_id 快照);
  *   管理台必须同时校验 pid 存活且 bootId 与当前开机一致,避免重启后把旧状态当运行中。
+ *   Aurora(0069): bootId 经 AuroraEnvFiles.readTextBounded 按上限读到 EOF 后取 trim,
+ *   不再走按 File.length() 判空的 readText(procfs 的 st_size 恒为 0,旧实现恒返回 null,
+ *   bootId 永远是 "",跨重启防误判失效)。base() 写 running/stopped/失败状态时都会把
+ *   bootId 落进 aurora/status/<envId>.json;读到的非空 id 才在进程内缓存。
  * - bootstrap 只是启动期能力快照(开关数、是否配置代理),不代表自检通过。
  * - selfTest 默认只写 {reported:false};只有真实自检入口完成后才通过
  *   {@link #writeSelfTestResult} 写入 {reported:true,result,ok,detail,at}。
@@ -50,17 +54,31 @@ public final class AuroraEnvStatusStore {
     /** windowCount 记录上限,避免异常情况下 Activity 列表异常导致计数无界。 */
     public static final int MAX_WINDOW_COUNT = 16;
 
+    private static final String BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
+    private static final int MAX_BOOT_ID_BYTES = 256;
+    /** 状态里 bootId 的长度上限(正常是 36 字符 UUID)。 */
+    private static final int MAX_BOOT_ID_LENGTH = 64;
+
     private static volatile String sBootId;
 
     private AuroraEnvStatusStore() {}
 
+    /**
+     * Aurora(0061→0069): 读取本次开机的 boot_id。
+     *
+     * procfs 的 st_size 恒为 0,不能用按 File.length() 判空的 readText,改为
+     * AuroraEnvFiles.readTextBounded 读到 EOF/上限。只缓存非空结果:首次读取失败
+     * (IO 异常等)返回 "" 但不缓存,后续写入可重试;设备确实读不到时状态里写 ""。
+     */
     private static String currentBootId() {
         String cached = sBootId;
-        if (cached != null) return cached;
-        String text =
-                AuroraEnvFiles.readText(new File("/proc/sys/kernel/random/boot_id"), 256);
+        if (cached != null && !cached.isEmpty()) return cached;
+        String text = AuroraEnvFiles.readTextBounded(new File(BOOT_ID_FILE), MAX_BOOT_ID_BYTES);
         String id = text == null ? "" : text.trim();
-        sBootId = id;
+        int nl = id.indexOf('\n');
+        if (nl >= 0) id = id.substring(0, nl).trim();
+        if (id.length() > MAX_BOOT_ID_LENGTH) id = id.substring(0, MAX_BOOT_ID_LENGTH);
+        if (!id.isEmpty()) sBootId = id;
         return id;
     }
 
@@ -158,7 +176,8 @@ public final class AuroraEnvStatusStore {
     }
 
     /**
-     * 冷启动成功应用某环境后写入:running=true,pid/bootId 为存活依据,windowCount 取本进程内
+     * 冷启动成功应用某环境后写入:running=true,pid/bootId 为存活依据(base() 每次写入都会
+     * 重新落 bootId,0069 起为 procfs 读到的非空 UUID),windowCount 取本进程内
      * 该环境的真实窗口数(至少 1),bootstrap 记录启动期能力快照(开关数/是否配置代理),
      * selfTest 为 {reported:false}(启动成功不等于自检通过)。整体重建字段,不带旧 lastError
      * (成功冷启清掉陈旧错误)。

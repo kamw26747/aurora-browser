@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**`main` 主线已切 `chrome_public_apk`(Aurora Chrome,M2a 单槽);M2 单 APK 路线在 `m/single-apk` 分支推进(内嵌管理台 + 单进程多 Profile),补丁队列已到 70 条(`0001`~`0068`,含 0040~0068 环境引导/换环境握手/标签隔离/多 Profile 控制面与暖聚焦/单 APK 收口/状态健壮性/暖进程 pending 与 registry 守卫/`singleInstancePerTask` 启动模式),全部在锁定基线 `b31e66e` 上顺序重放通过。M2 内核侧 0064~0068 与管理台侧 PR #15 已处理暖聚焦 feature 时机、`selfTest` 假阳性、状态 `bootId`/`windowCount`/迁移循环、删除环境 Profile 目录残留、暖进程 `!sAuroraEnvApplied` 丢弃 pending 与 `launchMode` 门槛;尚未做真机重建与模拟器冒烟。Shell 41 补丁产物(`aurora-core-*`)保留作回退。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
+> 当前状态:**`main` 主线已切 `chrome_public_apk`(Aurora Chrome,M2a 单槽);M2 单 APK 路线在 `m/single-apk` 分支推进(内嵌管理台 + 单进程多 Profile),补丁队列已到 71 条(`0001`~`0069`,含 0040~0069 环境引导/换环境握手/标签隔离/多 Profile 控制面与暖聚焦/单 APK 收口/状态健壮性/暖进程 pending 与 registry 守卫/`singleInstancePerTask` 启动模式/`bootId` 读取修复),全部在锁定基线 `b31e66e` 上顺序重放通过。M2 内核侧 0064~0069 与管理台侧 PR #15 已处理暖聚焦 feature 时机、`selfTest` 假阳性、状态 `bootId`/`windowCount`/迁移循环、删除环境 Profile 目录残留、暖进程 `!sAuroraEnvApplied` 丢弃 pending、`launchMode` 门槛与 `bootId` 恒空(0069,模拟器冒烟实测 `/proc/sys/kernel/random/boot_id` 已能读入状态);x64 真构建 run 52050682819 已出包,模拟器冒烟 run 52059296968 为 37 PASS/7 FAIL,其余 FAIL 项待收口。Shell 41 补丁产物(`aurora-core-*`)保留作回退。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
 
 ## 文档
 
