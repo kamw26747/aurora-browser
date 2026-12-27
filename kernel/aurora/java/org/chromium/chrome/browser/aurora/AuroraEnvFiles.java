@@ -224,7 +224,13 @@ public final class AuroraEnvFiles {
         return removed;
     }
 
-    /** 读取不超过 maxBytes 的 UTF-8 文本;不存在/超限/IO 失败返回 null。 */
+    /**
+     * 读取不超过 maxBytes 的 UTF-8 文本;不存在/超限/IO 失败返回 null。
+     *
+     * 依赖 {@link File#length()} 预判大小,只适用于普通文件;procfs 伪文件(例如
+     * /proc/sys/kernel/random/boot_id)的 st_size 恒为 0,必须改用
+     * {@link #readTextBounded(File, int)}。
+     */
     public static String readText(File file, int maxBytes) {
         if (file == null || !file.isFile()) return null;
         long len = file.length();
@@ -237,6 +243,33 @@ public final class AuroraEnvFiles {
                 if (n < 0) break;
                 off += n;
             }
+        } catch (IOException e) {
+            Log.w(TAG, "read failed: " + file);
+            return null;
+        }
+        if (off <= 0) return null;
+        return new String(buf, 0, off, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Aurora(0069): 按上限读取 UTF-8 短文本,不依赖 {@link File#length()}。
+     *
+     * procfs 伪文件(如 /proc/sys/kernel/random/boot_id)的 st_size 恒为 0,旧 readText
+     * 会把 len<=0 当空文件直接返回 null,导致 bootId 永远为空。这里改为流式读到 EOF:
+     * 填满 maxBytes 时再探 1 字节判断是否超限(超限视为不可信返回 null),读到 0 字节
+     * 同样返回 null。alloc 的缓冲即上限,不会读取超大文件占用内存。
+     */
+    public static String readTextBounded(File file, int maxBytes) {
+        if (file == null || maxBytes <= 0 || !file.isFile()) return null;
+        byte[] buf = new byte[maxBytes];
+        int off = 0;
+        try (FileInputStream in = new FileInputStream(file)) {
+            while (off < buf.length) {
+                int n = in.read(buf, off, buf.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            if (off == buf.length && in.read() >= 0) return null;  // 超过上限
         } catch (IOException e) {
             Log.w(TAG, "read failed: " + file);
             return null;

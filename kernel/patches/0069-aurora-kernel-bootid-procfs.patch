@@ -1,0 +1,36 @@
+From 9ad5d30b08161d394edb0be71dee28d19e526e12 Mon Sep 17 00:00:00 2001
+From: aurora <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:09:07 +0000
+Subject: [PATCH] Aurora(0069): bootId procfs read fix and status liveness docs
+
+Document that status bootId comes from /proc/sys/kernel/random/boot_id
+read up to EOF (not File.length(), which is 0 on procfs) and that the
+control plane uses pid + bootId to decide whether a running status is
+still valid.
+---
+ .../chrome/browser/init/AsyncInitializationActivity.java    | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+index 5891900..7d0a56a 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/init/AsyncInitializationActivity.java
+@@ -110,11 +110,13 @@ public abstract class AsyncInitializationActivity extends ChromeBaseAppCompatAct
+     // --user-data-dir 指到 <envId>/profile,让 0003/0004b 按 Profile 目录树读清单,
+     // 同时每个环境拥有独立持久化的 Profile。
+     //
+-    // Aurora(0061→0065): M2 内核控制面落地后,唯一控制入口是 <filesDir>/aurora/pending_env.json
++    // Aurora(0061→0069): M2 内核控制面落地后,唯一控制入口是 <filesDir>/aurora/pending_env.json
+     // (管理台原子写、内核读后即删);清单/Profile 目录统一到 <filesDir>/AuroraProfiles/<envId>/
+     // (旧 AuroraEnvs 清单只读迁移一次写新路径,之后只认新路径),
+     // 运行状态写 <filesDir>/aurora/status/<envId>.json(0065 起含 bootId 与
+-    // bootstrap/selfTest 拆字段,详见 AuroraEnvStatusStore)。
++    // bootstrap/selfTest 拆字段,详见 AuroraEnvStatusStore)。bootId 取本次开机
++    // /proc/sys/kernel/random/boot_id(0069 起按上限读到 EOF,不再因 procfs st_size=0
++    // 被 readText 判空而写成 ""),管理台用 pid 存活 + bootId 一致判定状态是否仍有效。
+     //
+     // 时机说明:Chrome 的 Application(SplitCompatApplication 的 attachBaseContext)会
+     // 早于 Activity 加载原生库并把 CommandLine 切到 native(FeatureList 初始化);
+-- 
+2.39.5
+
