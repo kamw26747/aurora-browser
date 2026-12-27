@@ -2,7 +2,7 @@
 
 内核级定制 Chromium(Android / arm64)的多环境隐私浏览器:每个环境拥有独立、自洽、可复现的浏览器指纹与完全隔离的存储/网络出口;内核通过 **GitHub 公开仓库 + 免费标准 runner + 分段接力 + ccache/Release 持久化** 自行编译,无常驻服务器成本。
 
-> 当前状态:**`main` 主线已切 `chrome_public_apk`(Aurora Chrome,M2a 单槽);M2 单 APK 路线在 `m/single-apk` 分支推进(内嵌管理台 + 单进程多 Profile),补丁队列已到 71 条(`0001`~`0069`,含 0040~0069 环境引导/换环境握手/标签隔离/多 Profile 控制面与暖聚焦/单 APK 收口/状态健壮性/暖进程 pending 与 registry 守卫/`singleInstancePerTask` 启动模式/`bootId` 读取修复),全部在锁定基线 `b31e66e` 上顺序重放通过。M2 内核侧 0064~0069 与管理台侧 PR #15 已处理暖聚焦 feature 时机、`selfTest` 假阳性、状态 `bootId`/`windowCount`/迁移循环、删除环境 Profile 目录残留、暖进程 `!sAuroraEnvApplied` 丢弃 pending、`launchMode` 门槛与 `bootId` 恒空(0069,模拟器冒烟实测 `/proc/sys/kernel/random/boot_id` 已能读入状态);x64 真构建 run 52050682819 已出包,模拟器冒烟 run 52059296968 为 37 PASS/7 FAIL,其余 FAIL 项待收口。Shell 41 补丁产物(`aurora-core-*`)保留作回退。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
+> 当前状态:**`main` 主线已切 `chrome_public_apk`(Aurora Chrome,M2a 单槽);M2 单 APK 路线在 `m/single-apk` 分支推进(内嵌管理台 + 单进程多 Profile),补丁队列已到 71 条(`0001`~`0069`,含 0040~0069 环境引导/换环境握手/标签隔离/多 Profile 控制面与暖聚焦/单 APK 收口/状态健壮性/暖进程 pending 与 registry 守卫/`singleInstancePerTask` 启动模式/`bootId` 读取修复),全部在锁定基线 `b31e66e` 上顺序重放通过。M2 内核侧 0064~0069 与管理台侧 PR #15 已处理暖聚焦 feature 时机、`selfTest` 假阳性、状态 `bootId`/`windowCount`/迁移循环、删除环境 Profile 目录残留、暖进程 `!sAuroraEnvApplied` 丢弃 pending、`launchMode` 门槛与 `bootId` 恒空(0069,模拟器冒烟实测 `/proc/sys/kernel/random/boot_id` 已能读入状态);x64 真构建 run 52050682819 与 arm64 真构建 run 52074256472 均已出包（arm64 `aurora-chrome-arm64.apk` 399,526,465B，sha256 `52adf2af…`），模拟器冒烟 run 52072720134 为 141 PASS/4 FAIL（4 条为冒烟脚本断言写法问题，暂不修）。Shell 41 补丁产物(`aurora-core-*`)保留作回退。项目整体以 GPL-3.0-or-later 发布,源码与补丁来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。**
 
 ## 文档
 
@@ -111,7 +111,7 @@ Actions → **kernel-relay** → Run workflow:
 1. ~~推到公开 GitHub 跑 Phase 0~~ ✅ 已推送;接力实测值持续回填 docs/03 的 E1~E7。
 2. 写 `0003`(把 15 个开关从全局透传改成按 env 注入渲染进程),随后移植 `002`(UA/UA-CH)与 `018`(时区),在真机上验"渲染进程/Worker/请求头三处一致"。
 3. 批量移植 Canvas / 几何 / WebGL / Audio / 字体 / 硬件,再取 Cromite 补 WebRTC 与 DoH。
-4. ~~M2 切 `chrome_public_apk`~~ ✅ P4 已合主线;M2 单 APK(内嵌管理台 + 单进程多 Profile)补丁 0060~0068 已落在 `m/single-apk` 分支并完成静态校验,待重建 x64 内核与模拟器冒烟验收(暖聚焦仅在目标 Profile 已加载时命中,否则仍冷启);后续再推进 R6 Console 产品化(导入导出/代理池/模板)。
+4. ~~M2 切 `chrome_public_apk`~~ ✅ P4 已合主线;M2 单 APK(内嵌管理台 + 单进程多 Profile)补丁 0060~0069 已落在 `m/single-apk` 分支并完成静态校验,x64(run 52050682819)与 arm64(run 52074256472)内核均已出包,模拟器冒烟 run 52072720134 为 141 PASS/4 FAIL(4 条为冒烟脚本断言写法问题,待另修)(暖聚焦仅在目标 Profile 已加载时命中,否则仍冷启);后续再推进 R6 Console 产品化(导入导出/代理池/模板)。
 
 ## 许可证
 
