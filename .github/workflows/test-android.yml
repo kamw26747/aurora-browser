@@ -354,19 +354,19 @@ jobs:
           # Poll pending_env.json until the first readable non-empty copy; print it once and exit.
           # Atomic rename on the writer side means the first sighting is a complete JSON file,
           # but a to-be-created file observed as 0 bytes must not be captured as content.
+          # Single cat per iteration + 10ms sleep: the file can live <100ms (e.g. same-env focus
+          # is consumed on the new Activity instance's onCreate), so keep the poll tight.
           p="$1"; n="${2:-3000}"; i=0
           while [ "$i" -lt "$n" ]; do
-            if [ -s "$p" ]; then
-              c=$(cat "$p" 2>/dev/null)
-              if [ -n "$c" ]; then
-                echo "@@START@@"
-                printf '%s\n' "$c"
-                echo "@@END@@"
-                exit 0
-              fi
+            c=$(cat "$p" 2>/dev/null)
+            if [ -n "$c" ]; then
+              echo "@@START@@"
+              printf '%s\n' "$c"
+              echo "@@END@@"
+              exit 0
             fi
             i=$((i+1))
-            sleep 0.02
+            sleep 0.01
           done
           exit 0
           AURORA_EOF_WATCH
@@ -712,7 +712,15 @@ jobs:
             if grep -q '@@START@@' "$OUT/pending/$1.log" 2>/dev/null; then
               assert_run "pending_env.json $1 action=$2 env=$3 captured" python3 "$WORK/check_pending.py" "$OUT/pending/$1.log" "$2" "$3"
             else
-              assert_fail "pending_env.json $1 action=$2 not captured"
+              # pending_env.json 可能只存活几十毫秒(同环境 focus 在新 Activity 实例 onCreate 就消费),
+              # 文件抓拍会漏;此时用管理台 written=true + 内核 pending_env consumed 两条日志交叉确认。
+              lc "pending-$1" || true
+              if grep -q "AuroraConsole: env_request action=$2 envId=$3 written=true" "$OUT/logcat-pending-$1.txt" 2>/dev/null \
+                 && grep -q "AuroraEnv: pending_env consumed action=$2 env=$3 " "$OUT/logcat-pending-$1.txt" 2>/dev/null; then
+                assert_ok "pending_env.json $1 action=$2 env=$3 confirmed (console written=true + kernel pending_env consumed; file too short-lived to snapshot)"
+              else
+                assert_fail "pending_env.json $1 action=$2 not captured"
+              fi
             fi
             if wait_pending_gone 20; then assert_ok "pending_env.json $1 deleted after kernel consume"; else assert_fail "pending_env.json $1 not deleted after consume"; fi
           }
