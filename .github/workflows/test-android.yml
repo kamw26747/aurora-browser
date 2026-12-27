@@ -165,7 +165,11 @@ jobs:
 
           def dump():
               for _ in range(3):
-                  adb("shell", "uiautomator", "dump", "/sdcard/aurora_ui.xml", timeout=30)
+                  adb("shell", "rm", "-f", "/sdcard/aurora_ui.xml", timeout=30)
+                  d = adb("shell", "uiautomator", "dump", "/sdcard/aurora_ui.xml", timeout=30)
+                  if "dumped" not in (d.stdout or "").lower():
+                      time.sleep(0.5)
+                      continue
                   r = adb("exec-out", "cat", "/sdcard/aurora_ui.xml", timeout=30)
                   if r.returncode == 0 and r.stdout.lstrip().startswith("<?xml"):
                       return r.stdout
@@ -230,6 +234,18 @@ jobs:
                           return True
               return False
 
+          def ime_shown():
+              ime = adb("shell", "dumpsys", "input_method").stdout or ""
+              return "mInputShown=true" in ime
+
+          def hide_ime():
+              for _ in range(4):
+                  if not ime_shown():
+                      return True
+                  adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                  time.sleep(0.5)
+              return not ime_shown()
+
           def find_visible(target, timeout, direction="down", max_swipes=20):
               end = time.time() + timeout
               w, h = screen_size()
@@ -238,7 +254,9 @@ jobs:
                   xml = dump()
                   if dismiss_anr(xml):
                       continue
-                  n = find(xml, target, True) or find(xml, target, False)
+                  n = find(xml, target, True)
+                  if n is None:
+                      n = find(xml, target, False)
                   if n is not None:
                       pt = center(n)
                       if visible(pt, h):
@@ -249,7 +267,7 @@ jobs:
                       return None, None, xml
                   swipe(direction, w, h)
                   swipes += 1
-                  time.sleep(0.4)
+                  time.sleep(0.8)
 
           def main():
               if len(sys.argv) < 2:
@@ -261,7 +279,7 @@ jobs:
                   open(sys.argv[2], "w", encoding="utf-8").write(xml)
                   print("dumped", sys.argv[2], len(xml), "chars")
                   return 0
-              if cmd in ("has", "tap"):
+              if cmd == "has":
                   target = sys.argv[2]
                   timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 0
                   exact = (len(sys.argv) <= 4 or sys.argv[4] != "contains")
@@ -270,18 +288,34 @@ jobs:
                       xml = dump()
                       if target != "Wait" and dismiss_anr(xml):
                           continue
-                      n = find(xml, target, exact) or find(xml, target, False)
+                      n = find(xml, target, exact)
+                      if n is None:
+                          n = find(xml, target, False)
                       if n is not None:
                           pt = center(n)
                           if pt:
-                              if cmd == "has":
-                                  print("found", repr(target), n.attrib.get("class"), n.attrib.get("bounds")); return 0
-                              print("tap", repr(target), "at", pt, n.attrib.get("bounds"))
-                              adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
-                              return 0
+                              print("found", repr(target), n.attrib.get("class"), n.attrib.get("bounds")); return 0
                       if time.time() >= end:
                           print("not found", repr(target)); return 1
                       time.sleep(0.7)
+              if cmd == "tap":
+                  target = sys.argv[2]
+                  timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 10
+                  n, pt, _ = find_visible(target, timeout, "down", 28)
+                  if n is None or pt is None:
+                      print("tap target not visible", repr(target)); return 1
+                  time.sleep(0.8)
+                  xml = dump()
+                  n = find(xml, target, True)
+                  if n is None:
+                      n = find(xml, target, False)
+                  if n is None:
+                      print("tap target vanished", repr(target)); return 1
+                  pt = center(n)
+                  print("tap", repr(target), "at", pt, n.attrib.get("bounds"))
+                  adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                  time.sleep(0.5)
+                  return 0
               if cmd == "scroll":
                   target = sys.argv[2]
                   timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 20
@@ -307,16 +341,19 @@ jobs:
                   adb("shell", "input", "keyevent", *(["KEYCODE_DEL"] * dels))
                   adb("shell", "input", "text", value)
                   time.sleep(0.6)
-                  ime = adb("shell", "dumpsys", "input_method").stdout or ""
-                  if "mInputShown=true" in ime:
-                      adb("shell", "input", "keyevent", "KEYCODE_BACK")
-                      time.sleep(0.4)
+                  hidden = hide_ime()
+                  print("ime_hidden_after_input=", hidden)
+                  time.sleep(0.4)
                   xml = dump()
                   n2 = find(xml, target, True)
                   got = n2.attrib.get("text", "") if n2 is not None else ""
                   if got == value:
                       print("settext ok", repr(target), "=", repr(got)); return 0
                   print("settext mismatch", repr(target), "expected", repr(value), "got", repr(got)); return 1
+              if cmd == "imehide":
+                  ok = hide_ime()
+                  print("ime_shown=", ime_shown())
+                  return 0 if ok else 1
               if cmd == "statusdesc":
                   target = sys.argv[2]
                   timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 0
@@ -338,12 +375,17 @@ jobs:
                   target = sys.argv[2]
                   want = sys.argv[3].strip().lower() != "false"
                   timeout = float(sys.argv[4]) if len(sys.argv) > 4 else 10
-                  n, pt, _ = find_visible(target, timeout, "down", 28)
-                  if n is not None:
-                      actual = n.attrib.get("checked", "false").strip().lower() == "true"
-                      print("checked", repr(target), actual, "(expected", want, ")", n.attrib.get("class"), n.attrib.get("bounds"))
-                      return 0 if actual == want else 1
-                  print("not found", repr(target)); return 1
+                  last = "not found " + repr(target) + " ime=" + str(ime_shown())
+                  for attempt in range(3):
+                      n, pt, _ = find_visible(target, timeout, "down", 28)
+                      if n is not None:
+                          actual = n.attrib.get("checked", "false").strip().lower() == "true"
+                          last = " ".join(["checked", repr(target), str(actual), "(expected " + str(want) + " )", n.attrib.get("class", ""), n.attrib.get("bounds", ""), "checkable=" + n.attrib.get("checkable", "?"), "ime=" + str(ime_shown())])
+                          if actual == want:
+                              print(last); return 0
+                      if attempt < 2:
+                          time.sleep(1.0)
+                  print(last); return 1
               print("unknown command", cmd); return 2
 
           if __name__ == "__main__":
@@ -1041,13 +1083,22 @@ jobs:
           if grep -q "screen=editor envId=$ENV2" "$OUT/logcat-env2-editor.txt" 2>/dev/null; then assert_ok "console opened editor for env2"; else assert_fail "env2 editor log missing"; fi
           dumpui env2-editor
           if python3 "$WORK/ui.py" scroll "屏幕宽度" 45 down 28 >/dev/null 2>&1; then assert_ok "editor field 屏幕宽度 visible"; else assert_fail "editor field 屏幕宽度 not found"; fi
-          python3 "$WORK/ui.py" settext "屏幕宽度" "1080" 35 2>&1 | tee "$OUT/ui/settext-width.txt"
+          python3 "$WORK/ui.py" settext "屏幕宽度" "1080" 35 2>&1 | tee "$OUT/ui/settext-width.txt" || true
           if grep -q 'settext ok' "$OUT/ui/settext-width.txt"; then assert_ok "set 屏幕宽度=1080 in editor"; else assert_fail "set 屏幕宽度 failed"; fi
-          if python3 "$WORK/ui.py" checked "Canvas 2D 噪声" true 35 >/dev/null 2>&1; then assert_ok "Canvas 2D 噪声 initially enabled"; else assert_fail "Canvas 2D 噪声 not initially enabled"; fi
-          python3 "$WORK/ui.py" tap "Canvas 2D 噪声" 35 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" imehide 2>&1 | tee "$OUT/ui/imehide-width.txt" || true
           sleep 1
-          python3 "$WORK/ui.py" checked "Canvas 2D 噪声" false 35 2>&1 | tee "$OUT/ui/checked-canvas.txt"
-          if grep -q 'checked .* False' "$OUT/ui/checked-canvas.txt" || grep -qi 'checked.*false' "$OUT/ui/checked-canvas.txt"; then assert_ok "Canvas 2D 噪声 toggled off"; else assert_fail "Canvas 2D 噪声 did not toggle off"; fi
+          canvas_init_out=$(python3 "$WORK/ui.py" checked "Canvas 2D 噪声" true 35 2>&1 || true)
+          printf '%s\n' "$canvas_init_out" | tee "$OUT/ui/checked-canvas-initial.txt"
+          if printf '%s\n' "$canvas_init_out" | grep -q "^checked 'Canvas 2D 噪声' True ("; then assert_ok "Canvas 2D 噪声 initially enabled"; else assert_fail "Canvas 2D 噪声 not initially enabled :: $canvas_init_out"; fi
+          canvas_toggle_ok=0
+          for attempt in 1 2 3; do
+            python3 "$WORK/ui.py" tap "Canvas 2D 噪声" 35 2>&1 | tee "$OUT/ui/tap-canvas-$attempt.txt" || true
+            sleep 1
+            canvas_chk_out=$(python3 "$WORK/ui.py" checked "Canvas 2D 噪声" false 35 2>&1 || true)
+            printf '%s\n' "$canvas_chk_out" | tee "$OUT/ui/checked-canvas-attempt-$attempt.txt"
+            if printf '%s\n' "$canvas_chk_out" | grep -q "^checked 'Canvas 2D 噪声' False ("; then canvas_toggle_ok=1; cp "$OUT/ui/checked-canvas-attempt-$attempt.txt" "$OUT/ui/checked-canvas.txt"; break; fi
+          done
+          if [ "$canvas_toggle_ok" = "1" ]; then assert_ok "Canvas 2D 噪声 toggled off"; else python3 "$WORK/ui.py" dump "$OUT/ui/env2-editor-canvas-fail.xml" >/dev/null 2>&1 || true; assert_fail "Canvas 2D 噪声 did not toggle off"; fi
           python3 "$WORK/ui.py" scroll "保存环境" 45 down 40 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "保存环境" 30 >/dev/null 2>&1 || true
           wait_log "editor saved envId=$ENV2" env2-save 20 || true
