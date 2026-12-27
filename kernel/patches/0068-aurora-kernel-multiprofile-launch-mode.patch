@@ -1,0 +1,31 @@
+From bafe0e8fb50a95fbc13cecf5913ea906fbef3e4e Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 02:56:25 +0000
+Subject: [PATCH] Aurora(0068): singleInstancePerTask launch mode for
+ ChromeTabbedActivity
+
+MultiWindowUtils.isMultiInstanceApi31Enabled() only honors the manifest
+launchMode attribute; the android.activity.launch_mode meta-data is not read.
+Set android:launchMode=singleInstancePerTask so warm multi-profile focus
+(tryFocusAuroraProfileWindow) actually reaches
+multi-profile window focused/created.
+---
+ chrome/android/java/AndroidManifest.xml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 8926db9..9887013 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -649,7 +649,7 @@ by a child template that "extends" this file.
+         <activity android:name="org.chromium.chrome.browser.ChromeTabbedActivity"
+             android:theme="@style/Theme.Chromium.TabbedMode"
+             android:exported="false"
+-            android:launchMode="singleTask"
++            android:launchMode="singleInstancePerTask"
+             {% if is_desktop_android == "true" %}
+             android:persistableMode="persistAcrossReboots"
+             {% endif %}
+-- 
+2.39.5
+

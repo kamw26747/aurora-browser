@@ -137,6 +137,41 @@ public final class AuroraEnvFiles {
     }
 
     /**
+     * Aurora(0067): envId 是否仍登记在 <filesDir>/AuroraEnvs/registry.json 的 environments 中。
+     * 应用 pending_env / 私有自启 envId 前先做此校验,防止管理台已删除的环境经 pending
+     * 指向旧 envId 复活 AuroraProfiles/<envId> 目录或迁移旧清单。registry 缺失/不可解析/
+     * 无 environments 数组一律视为未登记(拒绝请求)。
+     */
+    public static boolean isEnvRegistered(File filesDir, String envId) {
+        if (!isStrictEnvId(envId)) return false;
+        Set<String> known = readRegisteredEnvIds(filesDir);
+        return known != null && known.contains(envId);
+    }
+
+    private static Set<String> readRegisteredEnvIds(File filesDir) {
+        File reg = registryFile(filesDir);
+        if (!reg.isFile()) return null;
+        String text = readText(reg, MAX_JSON_BYTES);
+        if (text == null) return null;
+        Set<String> known = new HashSet<>();
+        try {
+            JSONObject root = new JSONObject(text);
+            JSONArray envs = root.optJSONArray("environments");
+            if (envs == null) return null;
+            for (int i = 0; i < envs.length(); i++) {
+                JSONObject meta = envs.optJSONObject(i);
+                if (meta == null) continue;
+                String id = meta.optString("envId", "");
+                if (!id.isEmpty()) known.add(id);
+            }
+            return known;
+        } catch (Exception e) {
+            Log.w(TAG, "registry unreadable: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * 清理已删除环境的遗留数据:以 registry.json 的 environments 为唯一真值,删除不再登记的
      * 严格 envId 对应的 AuroraProfiles 目录、AuroraEnvs 旧目录与 aurora/status 状态文件。
      *
@@ -147,23 +182,10 @@ public final class AuroraEnvFiles {
      * @return 删除的条目数(仅用于日志)
      */
     public static int sweepOrphans(File filesDir) {
-        File reg = registryFile(filesDir);
-        if (!reg.isFile()) return 0;
-        String text = readText(reg, MAX_JSON_BYTES);
-        if (text == null) return 0;
-        Set<String> known = new HashSet<>();
-        try {
-            JSONObject root = new JSONObject(text);
-            JSONArray envs = root.optJSONArray("environments");
-            if (envs == null) return 0;
-            for (int i = 0; i < envs.length(); i++) {
-                JSONObject meta = envs.optJSONObject(i);
-                if (meta == null) continue;
-                String id = meta.optString("envId", "");
-                if (!id.isEmpty()) known.add(id);
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "sweep skipped, registry unreadable: " + e.getMessage());
+        if (!registryFile(filesDir).isFile()) return 0;
+        Set<String> known = readRegisteredEnvIds(filesDir);
+        if (known == null) {
+            Log.w(TAG, "sweep skipped, registry unreadable");
             return 0;
         }
         int removed = 0;
