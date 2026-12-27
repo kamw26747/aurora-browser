@@ -94,22 +94,24 @@ cd console
   (`android:process=":aurora_console"`、`exported=true`),界面由仓库根目录 `console-java/` 编译进内核;
 - 浏览器窗口 `ChromeTabbedActivity` 与别名 `com.google.android.apps.chrome.Main` 均 `exported=false`,
   外部 App / adb 不能带旧 extras 或 `commandLineArgs` 直接启动内核;
-- 管理台写自己的 `profiles/<envId>.json`、`AuroraEnvs/registry.json`、旧路径
-  `AuroraEnvs/<envId>/aurora-env.switches`;打开/聚焦/关闭只通过同包私有通道完成:
+- 管理台写自己的 `profiles/<envId>.json`、`AuroraEnvs/registry.json` 与内核运行期唯一读取的
+  `AuroraProfiles/<envId>/aurora-env.switches`;打开/聚焦/关闭只通过同包私有通道完成:
   1. 原子写 `<filesDir>/aurora/pending_env.json`:
      `{version:1, requestId, action:"open"|"focus"|"close", envId, url?, requestedAt, source:"aurora_console"}`;
      `envId` 必须是 `env_` + 26 位 Crockford Base32(`[0-9A-HJKMNP-TV-Z]`);
   2. 用不带任何 extras 的 `Intent(ACTION_VIEW)` 显式唤醒同包 `ChromeTabbedActivity`;
   3. 内核读后即删 `pending_env.json`,按 `action` 冷启 open / 刷新 focus / 收尾 close;
-- 内核首开环境时把旧路径 `AuroraEnvs/<envId>/aurora-env.switches` 迁移到
-  `<filesDir>/AuroraProfiles/<envId>/aurora-env.switches`,并写
-  `<filesDir>/aurora/status/<envId>.json`(`version/envId/pid/running/state/windowCount/updatedAt/lastError/selfTest`,
-  新内核还会写 `bootId` 与 `selfTest{reported,result}`);
+- 旧路径 `<filesDir>/AuroraEnvs/<envId>/aurora-env.switches` 只在启动前作只读兜底:
+  内核首开环境且新路径不存在时一次性迁移到 `<filesDir>/AuroraProfiles/<envId>/aurora-env.switches`,
+  之后只读新路径、不再比较旧文件;管理台编辑环境也只更新新路径;
+- 内核写 `<filesDir>/aurora/status/<envId>.json`(`version/envId/pid/running/state/windowCount/updatedAt/lastError`,
+  以及 `bootId`、`bootstrap{ok,switchCount,proxyConfigured,at}` 与 `selfTest{reported,result?,ok?,detail?,at?}`);
 - 管理台读状态不只看 `running:true`:校验 `pid` 在 `/proc` 存活且非僵尸,状态带 `bootId` 时校验与本次开机一致;
-  `windowCount` 在单窗口模型下恒为 `running?1:0`;`selfTest.reported==true` 才算自检已回报;
+  `windowCount` 在单窗口模型下恒为 `running?1:0`;只有 `selfTest.reported==true` 才算自检已回报;
 - 删除环境要求先关闭(运行中的卡片会提示先点「关闭」),确认删除后同步清理 registry、profile JSON、
   `AuroraEnvs/<envId>`、`AuroraProfiles/<envId>` 与状态文件;内核冷启时按 registry 再兜底清理孤儿目录/状态。
 
+旧路径 `AuroraEnvs/<envId>/aurora-env.switches` 仅保留给迁移前兼容,管理台不再写入。
 旧双包协议(外部 `com.aurora.console`、`aurora.envId`/`aurora.envSwitches` extras、
 `commandLineArgs`、`org.aurora.action.STOP_ENV`、`org.aurora.action.ENV_SWITCH_KILLED` 广播)已删除,不要再使用。
 

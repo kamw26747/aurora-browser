@@ -27,7 +27,8 @@ import org.json.JSONObject;
  * 真值文件:
  *   - <filesDir>/AuroraEnvs/registry.json:环境列表/名称/颜色/顺序/人格/默认人格/引导标记/上次使用;
  *   - <filesDir>/profiles/<envId>.json:完整 Profile(与外部 Console 同 schema);
- *   - <filesDir>/AuroraEnvs/<envId>/aurora-env.switches:内核读取的环境开关清单(无代理凭据)。
+ *   - <filesDir>/AuroraProfiles/<envId>/aurora-env.switches:内核读取的环境开关清单(无代理凭据);
+ *     <filesDir>/AuroraEnvs/<envId>/aurora-env.switches 是迁移前旧路径,仅在新路径缺失时只读兜底。
  *
  * 不使用 SharedPreferences 保存环境元数据(遵循单 APK 数据布局约束)。同时兼容已有
  * <filesDir>/profiles/*.json(首次同步自动登记到 registry.json)。
@@ -190,7 +191,7 @@ final class AuroraProfileStore {
     }
 
     /**
-     * 编辑已有环境(M2 管理台):同时更新 profiles/<envId>.json、aurora-env.switches 与
+     * 编辑已有环境(M2 管理台):同时更新 profiles/<envId>.json、AuroraProfiles/<envId>/aurora-env.switches 与
      * registry.json 的 name/persona/template/updatedAt/revision。
      *
      * 落盘前先干跑 EnvSwitches.render:字段不合法(如代理缺 host、媒体模式不支持)时直接返回
@@ -355,6 +356,25 @@ final class AuroraProfileStore {
     synchronized String[] switchesFor(EnvRecord rec) {
         JSONObject profile = profileFor(rec);
         try {
+            File newSwitches = AuroraEnvPaths.switchesFile(mFilesDir, rec.envId);
+            if (newSwitches.isFile()) {
+                String existing = readText(newSwitches);
+                String[] args = AuroraEnvSwitches.switchesToArgs(existing);
+                if (args.length > 0) return args;
+                Log.w(TAG, "switches unreadable, regenerating new path envId=" + rec.envId);
+            } else {
+                // 新路径不存在时,仅在首次打开前只读兜底旧路径,不写新路径也不修改旧文件;
+                // 内核读到后会把旧清单一次性迁移到 AuroraProfiles/<envId>/aurora-env.switches。
+                File legacy = AuroraEnvPaths.legacySwitchesFile(mFilesDir, rec.envId);
+                if (legacy.isFile()) {
+                    String legacyText = readText(legacy);
+                    String[] args = AuroraEnvSwitches.switchesToArgs(legacyText);
+                    if (args.length > 0) {
+                        Log.i(TAG, "switches using legacy read-only fallback envId=" + rec.envId);
+                        return args;
+                    }
+                }
+            }
             String text = writeSwitches(rec.envId, profile);
             return AuroraEnvSwitches.switchesToArgs(text);
         } catch (Exception e) {
@@ -372,9 +392,9 @@ final class AuroraProfileStore {
     }
 
     private void writeSwitchesText(String envId, String text) throws Exception {
-        File dir = AuroraEnvPaths.envDir(mFilesDir, envId);
-        makeOwnerOnlyDir(dir);
-        atomicWrite(new File(dir, AuroraEnvPaths.SWITCHES_FILE), text);
+        // 内核 0065 迁移后只认 AuroraProfiles/<envId>/aurora-env.switches;这是唯一写入目标。
+        File target = AuroraEnvPaths.switchesFile(mFilesDir, envId);
+        atomicWrite(target, text);
     }
 
     /** 清掉指向该环境的挂起请求(若有);文件只留给内核消费,这里只在删除后兜底。 */

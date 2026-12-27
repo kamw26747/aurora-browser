@@ -154,6 +154,8 @@ jobs:
                  ui.py has TARGET [timeout_s] [exact]
                  ui.py checked TARGET EXPECTED(true|false) [timeout_s]
                  ui.py statusdesc NAME [timeout_s]
+                 ui.py scroll TARGET [timeout_s] [down|up] [max_swipes]
+                 ui.py settext TARGET VALUE [timeout_s]
           Matching checks @text and @content-desc; default exact, fallback substring.
           """
           import re, subprocess, sys, time, xml.etree.ElementTree as ET
@@ -197,6 +199,58 @@ jobs:
               x1, y1, x2, y2 = map(int, m.groups())
               return ((x1 + x2) // 2, (y1 + y2) // 2)
 
+          def screen_size():
+              r = adb("shell", "wm", "size")
+              ms = re.findall(r"(\d+)x(\d+)", r.stdout or "")
+              if ms:
+                  return int(ms[-1][0]), int(ms[-1][1])
+              return 1080, 2340
+
+          def visible(pt, h):
+              return pt is not None and 40 <= pt[0] <= 2000 and 100 <= pt[1] <= h - 100
+
+          def swipe(direction, w, h):
+              x = w // 2
+              if direction == "up":
+                  y1, y2 = int(h * 0.30), int(h * 0.75)
+              else:
+                  y1, y2 = int(h * 0.75), int(h * 0.30)
+              adb("shell", "input", "swipe", str(x), str(y1), str(x), str(y2), "250")
+
+          def dismiss_anr(xml):
+              for node in iter_nodes(xml):
+                  tx = node.attrib.get("text", "")
+                  if "isn't responding" in tx or "keeps stopping" in tx:
+                      w = find(xml, "Wait", True)
+                      pt = center(w) if w is not None else None
+                      if pt:
+                          print("ANR dialog: tap Wait at", pt, flush=True)
+                          adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                          time.sleep(0.8)
+                          return True
+              return False
+
+          def find_visible(target, timeout, direction="down", max_swipes=20):
+              end = time.time() + timeout
+              w, h = screen_size()
+              swipes = 0
+              while True:
+                  xml = dump()
+                  if dismiss_anr(xml):
+                      continue
+                  n = find(xml, target, True) or find(xml, target, False)
+                  if n is not None:
+                      pt = center(n)
+                      if visible(pt, h):
+                          return n, pt, xml
+                      if pt is not None:
+                          direction = "down" if pt[1] > h else "up"
+                  if time.time() >= end or swipes >= max_swipes:
+                      return None, None, xml
+                  swipe(direction, w, h)
+                  swipes += 1
+                  time.sleep(0.4)
+
           def main():
               if len(sys.argv) < 2:
                   print(__doc__); return 2
@@ -214,22 +268,8 @@ jobs:
                   end = time.time() + timeout
                   while True:
                       xml = dump()
-                      # Android emulator ANR dialogs ("Pixel Launcher isn't responding", "System UI isn't responding")
-                      # are system windows that cover Compose UI; press "Wait" so the app under test stays alive.
-                      if target != "Wait":
-                          anr = False
-                          for node in iter_nodes(xml):
-                              tx = node.attrib.get("text", "")
-                              if "isn't responding" in tx or "keeps stopping" in tx:
-                                  anr = True; break
-                          if anr:
-                              w = find(xml, "Wait", True)
-                              pt = center(w) if w is not None else None
-                              if pt:
-                                  print("ANR dialog: tap Wait at", pt, flush=True)
-                                  adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
-                                  time.sleep(0.8)
-                                  continue
+                      if target != "Wait" and dismiss_anr(xml):
+                          continue
                       n = find(xml, target, exact) or find(xml, target, False)
                       if n is not None:
                           pt = center(n)
@@ -242,6 +282,41 @@ jobs:
                       if time.time() >= end:
                           print("not found", repr(target)); return 1
                       time.sleep(0.7)
+              if cmd == "scroll":
+                  target = sys.argv[2]
+                  timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 20
+                  direction = sys.argv[4] if len(sys.argv) > 4 else "down"
+                  max_swipes = int(sys.argv[5]) if len(sys.argv) > 5 else 20
+                  n, pt, _ = find_visible(target, timeout, direction, max_swipes)
+                  if n is None or pt is None:
+                      print("scroll target not visible", repr(target)); return 1
+                  print("visible", repr(target), "at", pt, n.attrib.get("bounds"))
+                  return 0
+              if cmd == "settext":
+                  target, value = sys.argv[2], sys.argv[3]
+                  timeout = float(sys.argv[4]) if len(sys.argv) > 4 else 25
+                  n, pt, _ = find_visible(target, timeout, "down", 28)
+                  if n is None or pt is None:
+                      print("settext target not visible", repr(target)); return 1
+                  old = n.attrib.get("text", "")
+                  print("settext", repr(target), "old=", repr(old), "at", pt)
+                  adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
+                  time.sleep(0.5)
+                  adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+                  dels = max(1, len(old) + 2)
+                  adb("shell", "input", "keyevent", *(["KEYCODE_DEL"] * dels))
+                  adb("shell", "input", "text", value)
+                  time.sleep(0.6)
+                  ime = adb("shell", "dumpsys", "input_method").stdout or ""
+                  if "mInputShown=true" in ime:
+                      adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                      time.sleep(0.4)
+                  xml = dump()
+                  n2 = find(xml, target, True)
+                  got = n2.attrib.get("text", "") if n2 is not None else ""
+                  if got == value:
+                      print("settext ok", repr(target), "=", repr(got)); return 0
+                  print("settext mismatch", repr(target), "expected", repr(value), "got", repr(got)); return 1
               if cmd == "statusdesc":
                   target = sys.argv[2]
                   timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 0
@@ -249,18 +324,8 @@ jobs:
                   end = time.time() + timeout
                   while True:
                       xml = dump()
-                      anr = False
-                      for node in iter_nodes(xml):
-                          tx = node.attrib.get("text", "")
-                          if "isn't responding" in tx or "keeps stopping" in tx:
-                              anr = True; break
-                      if anr:
-                          w = find(xml, "Wait", True)
-                          pt = center(w) if w is not None else None
-                          if pt:
-                              adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
-                              time.sleep(0.8)
-                              continue
+                      if dismiss_anr(xml):
+                          continue
                       for n in iter_nodes(xml):
                           d = n.attrib.get("content-desc", "")
                           if d.startswith(prefix):
@@ -273,30 +338,12 @@ jobs:
                   target = sys.argv[2]
                   want = sys.argv[3].strip().lower() != "false"
                   timeout = float(sys.argv[4]) if len(sys.argv) > 4 else 10
-                  end = time.time() + timeout
-                  while True:
-                      xml = dump()
-                      anr = False
-                      for node in iter_nodes(xml):
-                          tx = node.attrib.get("text", "")
-                          if "isn't responding" in tx or "keeps stopping" in tx:
-                              anr = True; break
-                      if anr:
-                          w = find(xml, "Wait", True)
-                          pt = center(w) if w is not None else None
-                          if pt:
-                              print("ANR dialog: tap Wait at", pt, flush=True)
-                              adb("shell", "input", "tap", str(pt[0]), str(pt[1]))
-                              time.sleep(0.8)
-                              continue
-                      n = find(xml, target, True) or find(xml, target, False)
-                      if n is not None:
-                          actual = n.attrib.get("checked", "false").strip().lower() == "true"
-                          print("checked", repr(target), actual, "(expected", want, ")", n.attrib.get("class"), n.attrib.get("bounds"))
-                          return 0 if actual == want else 1
-                      if time.time() >= end:
-                          print("not found", repr(target)); return 1
-                      time.sleep(0.7)
+                  n, pt, _ = find_visible(target, timeout, "down", 28)
+                  if n is not None:
+                      actual = n.attrib.get("checked", "false").strip().lower() == "true"
+                      print("checked", repr(target), actual, "(expected", want, ")", n.attrib.get("class"), n.attrib.get("bounds"))
+                      return 0 if actual == want else 1
+                  print("not found", repr(target)); return 1
               print("unknown command", cmd); return 2
 
           if __name__ == "__main__":
@@ -427,6 +474,7 @@ jobs:
           assert (isinstance(boot, dict) and bool(boot)) or (isinstance(boot, bool) and boot) or st.get("bootstrap") is True, \
               "bootstrap missing: %r" % (d,)
           if isinstance(boot, dict):
+              assert boot.get("ok") is True, "bootstrap.ok must be true: %r" % (boot,)
               if "switchCount" in boot:
                   assert isinstance(boot["switchCount"], int) and boot["switchCount"] >= 0, boot
               if "proxyConfigured" in boot:
@@ -447,7 +495,8 @@ jobs:
           if min_upd:
               assert d["updatedAt"] > min_upd, (d["updatedAt"], min_upd)
 
-          if want == "running":
+          if d.get("running") is True:
+              assert d.get("state") == "running" and d.get("windowCount") == 1, d
               pid = d["pid"]
               assert pid > 0, d
               boot_body, _ = sh("cat /proc/sys/kernel/random/boot_id")
@@ -491,7 +540,25 @@ jobs:
               assert eid not in ids, ("duplicate envId", ids)
               ids.append(eid)
               assert isinstance(e.get("name"), str) and e["name"].strip(), e
-              assert e.get("persona") in ("phone", "tablet", "desktop"), e
+              persona = e.get("persona")
+              assert persona in (
+                  "android_phone",
+                  "android_tablet",
+                  "desktop_emulated",
+                  "phone",
+                  "tablet",
+                  "desktop",
+              ), e
+              if "template" in e:
+                  tpl = e.get("template")
+                  assert tpl in ("phone", "tablet", "desktop"), e
+                  expected = {
+                      "android_phone": "phone",
+                      "android_tablet": "tablet",
+                      "desktop_emulated": "desktop",
+                  }.get(persona)
+                  if expected:
+                      assert tpl == expected, ("persona/template mismatch", e)
               assert isinstance(e.get("order"), int), e
               assert isinstance(e.get("createdAt"), int), e
           for spec in specs:
@@ -536,16 +603,16 @@ jobs:
               "windowCount": a.window_count,
               "updatedAt": now,
               "bootstrap": {
+                  "ok": True,
                   "switchCount": a.switch_count,
                   "proxyConfigured": False,
                   "at": now,
               },
-              "selfTest": {"result": a.result},
+              "selfTest": {"reported": bool(a.reported), "result": a.result},
           }
           if a.boot_id:
               doc["bootId"] = a.boot_id
           if a.reported:
-              doc["selfTest"]["reported"] = True
               doc["selfTest"]["result"] = a.result or "pass"
           json.dump(doc, open(a.out, "w", encoding="utf-8"), ensure_ascii=False)
           AURORA_EOF_MS
@@ -556,7 +623,8 @@ jobs:
           set -euo pipefail
           cat > /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN1'
           #!/usr/bin/env bash
-          # Single-APK M2 embedded console smoke: onboarding/open/focus/close/delete + pending_env + lockdown.
+          # Single-APK M2 embedded console smoke: shell-uid external lockdown, onboarding/open/focus,
+          # forced legacy migration -> console edit -> legacy ignored, close/delete/cleanup, orphan sweep.
           set -uo pipefail
           OUT="${OUT:-/tmp/aurora-out}"
           WORK="${WORK:-/tmp/aurora-smoke}"
@@ -577,14 +645,10 @@ jobs:
           : > "$ASSERT_FAIL"; : > "$ASSERT_PASS"
           assert_ok() { echo "PASS  $*" | tee -a "$ASSERT_PASS"; }
           assert_fail() { echo "FAIL  $*" | tee -a "$ASSERT_FAIL"; }
-          assert_run() { # DESC CMD...
+          assert_run() {
             local desc="$1"; shift
             local out
-            if out=$("$@" 2>&1); then
-              echo "$out"; assert_ok "$desc"
-            else
-              echo "$out"; assert_fail "$desc :: $out"
-            fi
+            if out=$("$@" 2>&1); then echo "$out"; assert_ok "$desc"; else echo "$out"; assert_fail "$desc :: $out"; fi
           }
           mark() { echo; echo "===== $(date -u +%FT%TZ) $* ====="; echo "$(date -u +%FT%TZ) $*" >> "$TIMELINE"; }
           snap() { adb exec-out screencap -p > "$OUT/screenshots/$1.png" 2>/dev/null || true; }
@@ -592,9 +656,11 @@ jobs:
           lc() { adb logcat -d -v threadtime > "$OUT/logcat-$1.txt" 2>&1 || true; }
           finish_reports() {
             lc final
+            adb logcat -b crash -d -v threadtime > "$OUT/logcat-crash.txt" 2>&1 || true
             local n_pass n_fail
             n_pass=$(grep -c . "$ASSERT_PASS" 2>/dev/null || true)
             n_fail=$(grep -c . "$ASSERT_FAIL" 2>/dev/null || true)
+            echo "crash_log_bytes=$(wc -c < "$OUT/logcat-crash.txt" 2>/dev/null || echo 0)" | tee -a "$OUT/hardening-assertions.txt"
             echo "ASSERTIONS pass=$n_pass fail=$n_fail" | tee -a "$OUT/hardening-assertions.txt"
             if [ "${n_fail:-0}" != "0" ]; then
               echo "SMOKE RESULT: FAILED ($n_fail assertion(s) failed)" | tee -a "$OUT/hardening-assertions.txt"
@@ -609,7 +675,8 @@ jobs:
           dev_dir() { adb shell "su 0 test -d '$FILES/$1'" >/dev/null 2>&1; }
           pull() { adb exec-out su 0 cat "$FILES/$1" > "$2" 2>"$2.err" || true; }
           browser_pid() { adb shell "su 0 sh /data/local/tmp/aurora-browser-pid.sh '$PKG'" 2>/dev/null | tr -d '\r' | head -n1; }
-          wait_log() { # PATTERN LABEL LIMIT
+          ext_app_pids() { adb shell ps -A 2>/dev/null | tr -d '\r' | awk -v p="$PKG" '$NF == p {print $2}'; }
+          wait_log() {
             local pat="$1" label="$2" lim="${3:-60}" i
             for ((i=0; i<lim; i++)); do
               adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' > "$OUT/logcat-$label.txt" || true
@@ -619,7 +686,7 @@ jobs:
             echo "log TIMEOUT [$pat] after ${lim}s"
             return 1
           }
-          wait_pending_gone() { # LIMIT
+          wait_pending_gone() {
             local lim="${1:-20}" i
             for ((i=0; i<lim; i++)); do
               if ! dev_exists "aurora/pending_env.json"; then echo "pending_env deleted after ${i}s"; return 0; fi
@@ -627,9 +694,8 @@ jobs:
             done
             return 1
           }
-          watch_start() { # NAME ITERATIONS
+          watch_start() {
             local name="$1" n="${2:-3000}"
-            # Never delete a stale pending_env.json here: a leftover request is itself a regression.
             if dev_exists "aurora/pending_env.json"; then echo "WARN stale pending_env.json present before $name"; fi
             adb shell "su 0 sh /data/local/tmp/aurora-pending-watch.sh '$PENDING' '$n'" > "$OUT/pending/$name.log" 2>&1 &
             WPID=$!
@@ -637,7 +703,7 @@ jobs:
           }
           watch_wait() { wait "$WPID" 2>/dev/null || true; }
           open_console() { adb shell am start -W -n "$PKG/$CONSOLE_ACT" >/dev/null 2>&1 || true; }
-          pending_assert() { # NAME ACTION ENV
+          pending_assert() {
             watch_wait
             if grep -q '@@START@@' "$OUT/pending/$1.log" 2>/dev/null; then
               assert_run "pending_env.json $1 action=$2 env=$3 captured" python3 "$WORK/check_pending.py" "$OUT/pending/$1.log" "$2" "$3"
@@ -646,7 +712,7 @@ jobs:
             fi
             if wait_pending_gone 20; then assert_ok "pending_env.json $1 deleted after kernel consume"; else assert_fail "pending_env.json $1 not deleted after consume"; fi
           }
-          status_assert() { # LABEL ENV WANT DUR [MIN_UPDATED_AT]
+          status_assert() {
             local label="$1" env="$2" want="$3" dur="${4:-25}" min="${5:-}" f i out ok=0
             f="$OUT/status-$want-$label.json"
             rm -f "$f"
@@ -658,7 +724,20 @@ jobs:
             echo "$out"
             if [ "$ok" = "1" ]; then assert_ok "status $label env=$env want=$want"; else assert_fail "status $label env=$env want=$want :: $out"; fi
           }
-          registry_assert() { # LABEL SPEC...
+          status_any_assert() { # LABEL ENV: schema valid, and any running=true must have live pid + matching bootId
+            local label="$1" env="$2" f="$OUT/status-any-$1.json" out
+            pull "aurora/status/$env.json" "$f"
+            if out=$(python3 "$WORK/check_status.py" "$f" "$env" 0 "" 2>&1); then echo "$out"; assert_ok "status any $label env=$env valid (no stale running claim)"; else echo "$out"; assert_fail "status any $label env=$env invalid :: $out"; fi
+          }
+          status_fields_assert() { # LABEL ENV FILE SWITCHES REPORTED
+            local label="$1" env="$2" f="$3" sw="$4" reported="$5" out
+            if out=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("envId")==sys.argv[4], d; b=d.get("bootstrap"); assert isinstance(b,dict), b; assert b.get("ok") is True, b; assert b.get("switchCount")==int(sys.argv[2]), b; assert isinstance(b.get("proxyConfigured"),bool), b; assert isinstance(b.get("at"),int) and b["at"]>0, b; st=d.get("selfTest"); assert isinstance(st,dict), st; assert st.get("reported") is (sys.argv[3]=="true"), st; assert d.get("windowCount")==1, d; print("status_fields ok bootstrap=%r selfTest=%r windowCount=%r"%(b,st,d.get("windowCount")))' "$f" "$sw" "$reported" "$env" 2>&1); then
+              echo "$out"; assert_ok "status fields $label env=$env bootstrap.ok/switchCount=$sw reported=$reported"
+            else
+              echo "$out"; assert_fail "status fields $label env=$env :: $out"
+            fi
+          }
+          registry_assert() {
             local label="$1"; shift
             pull "AuroraEnvs/registry.json" "$OUT/registry-$label.json"
             assert_run "registry $label $*" python3 "$WORK/check_registry.py" "$OUT/registry-$label.json" "$@"
@@ -690,16 +769,8 @@ jobs:
             adb shell settings put global "$k" 0 >/dev/null 2>&1 || true
           done
           adb shell settings put global hide_error_dialogs 1 >/dev/null 2>&1 || true
-          adb root >/dev/null 2>&1 || true
-          sleep 2
-          adb wait-for-device || true
-          adb push "$WORK/browser-pid.sh" /data/local/tmp/aurora-browser-pid.sh >/dev/null 2>&1
-          adb push "$WORK/pending-watch.sh" /data/local/tmp/aurora-pending-watch.sh >/dev/null 2>&1
-          ROOT_OK=$(adb shell id 2>/dev/null | grep -c 'uid=0' || true)
-          REAL_BOOT=$(adb shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r\n')
-          if [ -n "$REAL_BOOT" ]; then assert_ok "device boot_id=$REAL_BOOT"; else assert_fail "could not read device boot_id"; fi
 
-          mark "install single APK"
+          mark "install single APK (shell uid, before adb root)"
           {
             echo "--- single apk install"
             adb install -r -g -d "$APK_DIR/aurora-chrome-x64.apk" 2>&1
@@ -716,22 +787,26 @@ jobs:
           } | tee "$OUT/install.txt"
           if grep -q 'legacy_console_installed=no' "$OUT/install.txt"; then assert_ok "no legacy external console package installed"; else assert_fail "legacy com.aurora.console package present"; fi
           if adb shell pm path "$PKG" 2>/dev/null | tr -d '\r' | grep -q '^package:'; then assert_ok "single APK $PKG installed"; else assert_fail "single APK $PKG not installed"; fi
-          if [ "$ROOT_OK" = "1" ]; then assert_ok "adb root available"; else assert_fail "adb root not available"; fi
-          APP_UID=$(adb shell "stat -c %u /data/data/$PKG" 2>/dev/null | tr -d '\r')
-          if echo "$APP_UID" | grep -Eq '^[0-9]+$'; then assert_ok "app uid=$APP_UID"; else assert_fail "could not read app uid"; fi
 
-          mark "external launch lockdown before any env launch"
+          mark "external launch lockdown as non-root shell uid=2000 (before adb root)"
+          EXT_UID=$(adb shell id -u 2>/dev/null | tr -d '\r')
+          if [ "$EXT_UID" = "2000" ]; then assert_ok "external probes run as non-root shell uid=2000"; else assert_fail "external probes uid=$EXT_UID expected 2000 (adb root too early?)"; fi
+          adb logcat -c >/dev/null 2>&1 || true
           EXTERNAL_FAKE_ENV=$(python3 -c 'import secrets; a="0123456789ABCDEFGHJKMNPQRSTVWXYZ"; print("env_"+ "".join(secrets.choice(a) for _ in range(26)))')
           echo "$EXTERNAL_FAKE_ENV" > "$OUT/external-fake-env.txt"
           if is_valid_envid "$EXTERNAL_FAKE_ENV"; then assert_ok "external fake envId is valid 26-char Crockford $EXTERNAL_FAKE_ENV"; else assert_fail "external fake envId invalid"; fi
           {
-            echo "--- dumpsys package evidence (not used alone for exported assertion)"
+            echo "--- shell identity during external probes"
+            adb shell id 2>&1 | tr -d '\r' || true
+            echo "--- dumpsys package evidence (archived; not used alone for exported assertion)"
             adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' > "$OUT/package-dump.txt" || true
             grep -E "AuroraConsoleActivity|$CHROME_ACT|$CHROME_ALIAS|versionName" "$OUT/package-dump.txt" | head -30 || true
             echo "--- query-activities positive control: exported console visible to shell"
             adb shell "cmd package query-activities --brief --components -n $PKG/$CONSOLE_ACT" 2>&1 | tr -d '\r' | tee "$OUT/query-console.txt" || true
             echo "--- query-activities negative: non-exported browser hidden from shell"
             adb shell "cmd package query-activities --brief --components -n $PKG/$CHROME_ACT" 2>&1 | tr -d '\r' | tee "$OUT/query-chrome.txt" || true
+            echo "--- query-activities negative: non-exported alias hidden from shell"
+            adb shell "cmd package query-activities --brief --components -n $PKG/$CHROME_ALIAS" 2>&1 | tr -d '\r' | tee "$OUT/query-alias.txt" || true
             echo "--- external am start with commandLineArgs (must be denied)"
             adb shell "am start -W -n $PKG/$CHROME_ACT --esa commandLineArgs '--user-agent=EvilAuroraTest/1.0,--user-data-dir=/sdcard/aurora-evil'" 2>&1 | tr -d '\r' | tee "$OUT/external-cmdline.txt" || true
             echo "--- external am start with legacy extras (must be denied)"
@@ -744,18 +819,35 @@ jobs:
             adb shell "am start -W -n $PKG/$CHROME_ALIAS -a org.aurora.action.STOP_ENV --es envId '$EXTERNAL_FAKE_ENV'" 2>&1 | tr -d '\r' | tee "$OUT/external-alias-stopenv.txt" || true
           } > "$OUT/lockdown-pre.txt" 2>&1 || true
           for f in external-cmdline external-extras external-stopenv external-alias-cmdline external-alias-stopenv; do
-            if grep -Eiq 'Permission Denial|not exported|SecurityException|Error:' "$OUT/$f.txt"; then assert_ok "external $f rejected by system"; else assert_fail "external $f not rejected"; fi
+            if grep -Eiq 'Permission Denial|not exported|SecurityException|Error type 3|Error:' "$OUT/$f.txt"; then assert_ok "external $f rejected by system as shell uid"; else assert_fail "external $f not rejected"; fi
           done
           if grep -q 'AuroraConsoleActivity' "$OUT/query-console.txt" 2>/dev/null; then assert_ok "query-activities positive control returned exported console"; else assert_fail "query-activities positive control failed"; fi
           if grep -q 'ChromeTabbedActivity' "$OUT/query-chrome.txt" 2>/dev/null; then assert_fail "query-activities exposed non-exported ChromeTabbedActivity to shell"; else assert_ok "query-activities hides non-exported ChromeTabbedActivity from shell"; fi
+          if grep -Eq 'chrome\.Main|com\.google\.android\.apps\.chrome' "$OUT/query-alias.txt" 2>/dev/null; then assert_fail "query-activities exposed non-exported chrome.Main alias to shell"; else assert_ok "query-activities hides non-exported chrome.Main alias from shell"; fi
           sleep 2
-          if [ -z "$(browser_pid)" ]; then assert_ok "external launches did not start browser process"; else assert_fail "external launch started browser process pid=$(browser_pid)"; fi
-          if adb shell "su 0 test -e /sdcard/aurora-evil" >/dev/null 2>&1; then assert_fail "external commandLineArgs created /sdcard/aurora-evil"; else assert_ok "no /sdcard/aurora-evil created on device"; fi
+          EXT_PIDS=$(ext_app_pids | tr '\n' ' ')
+          if [ -z "$EXT_PIDS" ]; then assert_ok "external launches did not start browser process"; else assert_fail "external launch started browser process pid=$EXT_PIDS"; fi
+          if adb shell "test -e /sdcard/aurora-evil" >/dev/null 2>&1; then assert_fail "external commandLineArgs created /sdcard/aurora-evil"; else assert_ok "no /sdcard/aurora-evil created on device"; fi
           lc lockdown
           if ! grep -q 'EvilAuroraTest' "$OUT/logcat-lockdown.txt" 2>/dev/null; then assert_ok "no external commandLineArgs probe accepted in logcat"; else assert_fail "external commandLineArgs probe appeared in logcat"; fi
-          if ! grep -q 'rejected commandLineArgs from untrusted caller' "$OUT/logcat-lockdown.txt" 2>/dev/null; then assert_ok "removed 0056 untrusted-caller log not relied upon/observed"; else echo "note: legacy 0056 log observed"; fi
+          if ! grep -q 'AuroraChrome: env=' "$OUT/logcat-lockdown.txt" 2>/dev/null; then assert_ok "no env startup triggered by external probes"; else assert_fail "external probe triggered Aurora env startup"; fi
 
-          mark "onboarding create env1 -> pending open"
+          mark "adb root + helper push"
+          adb root >/dev/null 2>&1 || true
+          sleep 2
+          adb wait-for-device || true
+          adb push "$WORK/browser-pid.sh" /data/local/tmp/aurora-browser-pid.sh >/dev/null 2>&1
+          adb push "$WORK/pending-watch.sh" /data/local/tmp/aurora-pending-watch.sh >/dev/null 2>&1
+          adb push "$WORK/ui.py" /data/local/tmp/aurora-ui.py >/dev/null 2>&1 || true
+          ROOT_OK=$(adb shell id 2>/dev/null | grep -c 'uid=0' || true)
+          REAL_BOOT=$(adb shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r\n')
+          if [ -n "$REAL_BOOT" ]; then assert_ok "device boot_id=$REAL_BOOT"; else assert_fail "could not read device boot_id"; fi
+          if [ "$ROOT_OK" = "1" ]; then assert_ok "adb root available"; else assert_fail "adb root not available"; fi
+          APP_UID=$(adb shell "stat -c %u /data/data/$PKG" 2>/dev/null | tr -d '\r')
+          if echo "$APP_UID" | grep -Eq '^[0-9]+$'; then assert_ok "app uid=$APP_UID"; else assert_fail "could not read app uid"; fi
+          adb logcat -c >/dev/null 2>&1 || true
+
+          mark "onboarding create env1 -> pending open -> new switches path only"
           open_console
           if python3 "$WORK/ui.py" has "欢迎使用 Polydact" 60 >/dev/null 2>&1; then assert_ok "embedded console onboarding visible"; else assert_fail "embedded console onboarding not visible"; fi
           dumpui onboarding
@@ -771,20 +863,17 @@ jobs:
           pending_assert onboarding open "$ENV1"
           if grep -q 'env_request sent action=open' "$OUT/logcat-onboarding-open.txt" 2>/dev/null; then assert_ok "console logged env_request sent action=open"; else assert_fail "console open request log missing"; fi
           status_assert onboarding "$ENV1" running 30
+          status_fields_assert onboarding-running "$ENV1" "$OUT/status-running-onboarding.json" 22 false
           registry_assert onboarding "+$ENV1" "count=1"
-          # First-open migration: legacy AuroraEnvs/<env>/aurora-env.switches (with # headers) -> AuroraProfiles/<env>/aurora-env.switches (only -- lines).
-          SW_LEG="$FILES/AuroraEnvs/$ENV1/aurora-env.switches"
           SW_NEW="$FILES/AuroraProfiles/$ENV1/aurora-env.switches"
-          if dev_file "AuroraEnvs/$ENV1/aurora-env.switches" && dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 switches exist in legacy AuroraEnvs and migrated AuroraProfiles"; else assert_fail "env1 switches missing legacy or AuroraProfiles"; fi
-          legacy_hash=$(adb shell "su 0 grep -c '^#' '$SW_LEG'" 2>/dev/null | tr -d '\r')
-          legacy_sw=$(adb shell "su 0 grep -c '^--' '$SW_LEG'" 2>/dev/null | tr -d '\r')
+          if dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 console wrote switches to new AuroraProfiles path"; else assert_fail "env1 new switches path missing"; fi
+          if ! dev_file "AuroraEnvs/$ENV1/aurora-env.switches"; then assert_ok "env1 console did not write legacy AuroraEnvs switches path"; else assert_fail "env1 legacy switches path unexpectedly written by console"; fi
           new_sw=$(adb shell "su 0 grep -c '^--' '$SW_NEW'" 2>/dev/null | tr -d '\r')
           new_hash=$(adb shell "su 0 grep -c '^#' '$SW_NEW'" 2>/dev/null | tr -d '\r')
-          if [ "${legacy_hash:-0}" -gt 0 ] && [ "${new_hash:-1}" = "0" ]; then assert_ok "migration dropped legacy comment headers (legacy #=$legacy_hash new #=$new_hash)"; else assert_fail "migration header comparison legacy#=$legacy_hash new#=$new_hash"; fi
-          if [ "$legacy_sw" = "22" ] && [ "$new_sw" = "22" ]; then assert_ok "migration preserved all 22 -- switches"; else assert_fail "switch count legacy=$legacy_sw new=$new_sw expected 22"; fi
-          legacy_lines=$(adb shell "su 0 grep '^--' '$SW_LEG'" 2>/dev/null | tr -d '\r' | sort)
-          new_lines=$(adb shell "su 0 grep '^--' '$SW_NEW'" 2>/dev/null | tr -d '\r' | sort)
-          if [ "$legacy_lines" = "$new_lines" ]; then assert_ok "legacy and migrated switch lines semantically identical"; else assert_fail "legacy and migrated switch lines differ"; fi
+          if [ "$new_sw" = "22" ] && [ "${new_hash:-0}" -ge 1 ]; then assert_ok "env1 new switches has 22 -- lines + comment headers (#=$new_hash)"; else assert_fail "env1 new switches unexpected lines sw=$new_sw headers=$new_hash"; fi
+          pull "AuroraProfiles/$ENV1/aurora-env.switches" "$OUT/seed-switches-env1.txt"
+          seed_sw=$(grep -c '^--' "$OUT/seed-switches-env1.txt" 2>/dev/null || true)
+          if [ "$seed_sw" = "22" ]; then assert_ok "saved 22-switch seed fixture from env1"; else assert_fail "seed fixture switch lines=$seed_sw"; fi
           PID1=$(browser_pid); echo "$PID1" > "$OUT/pid1.txt"
           if [ -n "$PID1" ]; then assert_ok "browser process alive pid=$PID1"; else assert_fail "browser pid missing"; fi
           snap env1-running
@@ -801,6 +890,7 @@ jobs:
           if grep -q 'env_request sent action=focus' "$OUT/logcat-focus.txt" 2>/dev/null; then assert_ok "console logged focus request"; else assert_fail "console focus request log missing"; fi
           pending_assert focus focus "$ENV1"
           status_assert after-focus "$ENV1" running 15 "$BEFORE_UPD"
+          status_fields_assert after-focus "$ENV1" "$OUT/status-running-after-focus.json" 22 false
           NEW_UPD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-after-focus.json" 2>/dev/null || echo 0)
           if [ "$NEW_UPD" -gt "$BEFORE_UPD" ] 2>/dev/null; then assert_ok "focus refreshed status updatedAt ($BEFORE_UPD -> $NEW_UPD)"; else assert_fail "focus updatedAt did not refresh ($BEFORE_UPD -> $NEW_UPD)"; fi
           PID2=$(browser_pid)
@@ -825,61 +915,178 @@ jobs:
           )
           echo "$ENV2" > "$OUT/env2-id.txt"
           if is_valid_envid "$ENV2"; then assert_ok "env2 created with valid 26-char envId=$ENV2"; else assert_fail "env2 envId invalid: '$ENV2'"; finish_reports; fi
-          # Seed AuroraProfiles/<env2> as app-owned marker so console delete can remove it.
           adb shell "su 0 sh -c 'mkdir -p \"$FILES/AuroraProfiles/$ENV2\"; echo marker > \"$FILES/AuroraProfiles/$ENV2/marker\"'; chown -R $APP_UID:$APP_UID '$FILES/AuroraProfiles/$ENV2'; chmod -R 700 '$FILES/AuroraProfiles/$ENV2'" >/dev/null 2>&1 || true
           DEV_PID=$(cat "$OUT/pid1.txt")
-          push_fixture() { # HOST_FILE ENV_ID
+          push_fixture() {
             adb push "$1" /data/local/tmp/aurora-fixture.json >/dev/null 2>&1
             adb shell "su 0 sh -c 'mkdir -p \"$FILES/aurora/status\"; cat /data/local/tmp/aurora-fixture.json > \"$FILES/aurora/status/$2.json\"; chown $APP_UID:$APP_UID \"$FILES/aurora/status/$2.json\"; chmod 600 \"$FILES/aurora/status/$2.json\"'" >/dev/null 2>&1 || true
           }
           python3 "$WORK/make_status.py" "$OUT/status-fixture-mismatch.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "00000000-0000-0000-0000-000000000000" --reported 0
           push_fixture "$OUT/status-fixture-mismatch.json" "$ENV2"
           open_console; sleep 2; dumpui fake-bootid
+          python3 "$WORK/ui.py" scroll "我的环境 2" 15 down 12 >/dev/null 2>&1 || true
           desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
           if echo "$desc" | grep -q '未运行'; then assert_ok "bootId mismatch makes console treat env2 as not running"; else assert_fail "bootId mismatch not reflected: $desc"; fi
           python3 "$WORK/make_status.py" "$OUT/status-fixture-noreported.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "$REAL_BOOT" --reported 0
           push_fixture "$OUT/status-fixture-noreported.json" "$ENV2"
           open_console; sleep 2; dumpui fake-noreported
+          python3 "$WORK/ui.py" scroll "我的环境 2" 15 down 12 >/dev/null 2>&1 || true
           desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
           if echo "$desc" | grep -q "已启动 · pid $DEV_PID"; then assert_ok "live pid + matching bootId shown as running"; else assert_fail "live pid status not shown: $desc"; fi
-          if echo "$desc" | grep -q '自检已回报'; then assert_fail "selfTest without reported wrongly shown as reported: $desc"; else assert_ok "selfTest object without reported is not shown as reported"; fi
+          if echo "$desc" | grep -q '自检已回报'; then assert_fail "selfTest reported=false shown as reported: $desc"; else assert_ok "selfTest reported=false is not shown as reported"; fi
           python3 "$WORK/make_status.py" "$OUT/status-fixture-reported.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "$REAL_BOOT" --reported 1 --result pass
           push_fixture "$OUT/status-fixture-reported.json" "$ENV2"
           open_console; sleep 2; dumpui fake-reported
+          python3 "$WORK/ui.py" scroll "我的环境 2" 15 down 12 >/dev/null 2>&1 || true
           desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
           if echo "$desc" | grep -q '自检已回报'; then assert_ok "selfTest reported=true shown as reported"; else assert_fail "selfTest reported=true not shown: $desc"; fi
 
-          mark "close env1 via console UI"
-          open_console; sleep 1
-          watch_start close 3000
-          python3 "$WORK/ui.py" tap "关闭环境 我的环境 1" 20 >/dev/null 2>&1 || true
-          wait_log "AuroraChrome: pending close, finishing and killing process" close 45 || true
-          if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close.txt" 2>/dev/null; then assert_ok "kernel logged pending close handling"; else assert_fail "kernel pending close log missing"; fi
-          pending_assert close close "$ENV1"
-          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
-          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after close"; else assert_fail "browser still alive after close"; fi
-          status_assert after-close "$ENV1" stopped 20
-
-          mark "delete env2 (stopped) + cleanup checks"
-          # Restore env2 synthetic status to stopped with valid fields so console allows delete.
-          python3 "$WORK/make_status.py" "$OUT/status-fixture-stopped.json" "$ENV2" --pid "$DEV_PID" --running 0 --window-count 0 --boot-id "$REAL_BOOT" --reported 1 --result pass
-          push_fixture "$OUT/status-fixture-stopped.json" "$ENV2"
+          mark "env2 forced legacy fixture + open env2 while env1 running (migration)"
+          adb shell "su 0 rm -f '$FILES/aurora/status/$ENV2.json' '$FILES/AuroraProfiles/$ENV2/aurora-env.switches'" >/dev/null 2>&1 || true
+          {
+            printf '# legacy-migration-sentinel env2\n'
+            printf '# legacy-snapshot=seeded-before-first-open\n'
+            cat "$OUT/seed-switches-env1.txt"
+          } > "$OUT/legacy-env2.seed.txt"
+          echo "legacy seed lines=$(grep -c '^--' "$OUT/legacy-env2.seed.txt" 2>/dev/null || true) headers=$(grep -c '^#' "$OUT/legacy-env2.seed.txt" 2>/dev/null || true)"
+          adb push "$OUT/legacy-env2.seed.txt" /data/local/tmp/aurora-legacy-env2.txt >/dev/null 2>&1
+          adb shell "su 0 sh -c 'mkdir -p \"$FILES/AuroraEnvs/$ENV2\"; cat /data/local/tmp/aurora-legacy-env2.txt > \"$FILES/AuroraEnvs/$ENV2/aurora-env.switches\"; chown -R $APP_UID:$APP_UID \"$FILES/AuroraEnvs/$ENV2\"; chmod 600 \"$FILES/AuroraEnvs/$ENV2/aurora-env.switches\"'" >/dev/null 2>&1 || true
+          if dev_file "AuroraEnvs/$ENV2/aurora-env.switches"; then assert_ok "env2 legacy-only switch fixture seeded"; else assert_fail "env2 legacy fixture missing"; fi
+          if ! dev_file "AuroraProfiles/$ENV2/aurora-env.switches"; then assert_ok "env2 new switches absent before migration open"; else assert_fail "env2 new switches unexpectedly present before migration"; fi
+          if dev_exists "AuroraProfiles/$ENV2/marker"; then assert_ok "env2 AuroraProfiles marker present before delete test"; else assert_fail "env2 marker missing before delete test"; fi
+          if ! dev_file "aurora/status/$ENV2.json"; then assert_ok "env2 synthetic status cleared so console sends open"; else assert_fail "env2 synthetic status still present"; fi
+          pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/legacy-env2-before.txt"
+          if cmp -s "$OUT/legacy-env2-before.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "env2 legacy seed bytes match local fixture"; else assert_fail "env2 legacy seed bytes differ from local fixture"; fi
+          if [ -n "$(browser_pid)" ]; then assert_ok "env1 browser still running before env2 open pid=$(browser_pid)"; else assert_fail "env1 browser not running before env2 open"; fi
+          adb logcat -c >/dev/null 2>&1 || true
           open_console; sleep 2
-          python3 "$WORK/ui.py" tap "删除环境 我的环境 2" 15 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" scroll "启动环境 我的环境 2" 15 down 12 >/dev/null 2>&1 || true
+          watch_start env2-open 3000
+          python3 "$WORK/ui.py" tap "启动环境 我的环境 2" 20 >/dev/null 2>&1 || true
+          wait_log "env_request sent action=open envId=$ENV2 switches=22" env2-open-console 20 || true
+          if grep -q "env_request sent action=open envId=$ENV2 switches=22" "$OUT/logcat-env2-open-console.txt" 2>/dev/null; then assert_ok "console sent open env2 while env1 running"; else assert_fail "console open env2 request missing"; fi
+          if grep -q "switches using legacy read-only fallback envId=$ENV2" "$OUT/logcat-env2-open-console.txt" 2>/dev/null; then assert_ok "console read legacy switches only as read-only fallback before migration"; else assert_fail "console legacy fallback log missing"; fi
+          pending_assert env2-open open "$ENV2"
+          wait_log "AuroraEnv: migrated legacy switches env=$ENV2" env2-migrate 60 || true
+          if grep -q "AuroraEnv: migrated legacy switches env=$ENV2" "$OUT/logcat-env2-migrate.txt" 2>/dev/null; then assert_ok "kernel migrated env2 legacy switches to new path once"; else assert_fail "kernel migration log missing"; fi
+          wait_log "AuroraChrome: env=$ENV2 switches=22" env2-cold 90 || true
+          if grep -q "AuroraChrome: env=$ENV2 switches=22" "$OUT/logcat-env2-cold.txt" 2>/dev/null; then assert_ok "kernel opened env2 with 22 switches after migration"; else assert_fail "kernel env2 cold open log missing"; fi
+          status_assert env2-migrate-open "$ENV2" running 30
+          status_fields_assert env2-migrate-open "$ENV2" "$OUT/status-running-env2-migrate-open.json" 22 false
+          pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-migrated.txt"
+          pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-migrated.txt"
+          if cmp -s "$OUT/sw-env2-new-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "migrated new switches byte-equal legacy fixture (headers + 22 switches preserved)"; else assert_fail "migrated new switches differ from legacy fixture"; fi
+          if cmp -s "$OUT/sw-env2-legacy-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "legacy switches retained unchanged after migration"; else assert_fail "legacy switches changed after migration"; fi
+          if grep -q 'legacy-migration-sentinel env2' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "22" ]; then assert_ok "new migrated file retains sentinel header and 22 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
+          PID_ENV2=$(browser_pid); echo "$PID_ENV2" > "$OUT/pid-env2.txt"
+          if [ -n "$PID_ENV2" ]; then assert_ok "env2 browser process alive pid=$PID_ENV2"; else assert_fail "env2 browser pid missing"; fi
+          status_any_assert env1-after-env2-open "$ENV1"
+          snap env2-running
+
+          mark "post-migration console edit env2 -> new path updated, legacy stale"
+          open_console; sleep 2
+          python3 "$WORK/ui.py" scroll "编辑环境 我的环境 2" 20 down 14 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" tap "编辑环境 我的环境 2" 20 >/dev/null 2>&1 || true
+          wait_log "screen=editor envId=$ENV2" env2-editor 20 || true
+          if grep -q "screen=editor envId=$ENV2" "$OUT/logcat-env2-editor.txt" 2>/dev/null; then assert_ok "console opened editor for env2"; else assert_fail "env2 editor log missing"; fi
+          dumpui env2-editor
+          if python3 "$WORK/ui.py" scroll "屏幕宽度" 45 down 28 >/dev/null 2>&1; then assert_ok "editor field 屏幕宽度 visible"; else assert_fail "editor field 屏幕宽度 not found"; fi
+          python3 "$WORK/ui.py" settext "屏幕宽度" "1080" 35 2>&1 | tee "$OUT/ui/settext-width.txt"
+          if grep -q 'settext ok' "$OUT/ui/settext-width.txt"; then assert_ok "set 屏幕宽度=1080 in editor"; else assert_fail "set 屏幕宽度 failed"; fi
+          if python3 "$WORK/ui.py" checked "Canvas 2D 噪声" true 35 >/dev/null 2>&1; then assert_ok "Canvas 2D 噪声 initially enabled"; else assert_fail "Canvas 2D 噪声 not initially enabled"; fi
+          python3 "$WORK/ui.py" tap "Canvas 2D 噪声" 35 >/dev/null 2>&1 || true
+          sleep 1
+          python3 "$WORK/ui.py" checked "Canvas 2D 噪声" false 35 2>&1 | tee "$OUT/ui/checked-canvas.txt"
+          if grep -q 'checked .* False' "$OUT/ui/checked-canvas.txt" || grep -qi 'checked.*false' "$OUT/ui/checked-canvas.txt"; then assert_ok "Canvas 2D 噪声 toggled off"; else assert_fail "Canvas 2D 噪声 did not toggle off"; fi
+          python3 "$WORK/ui.py" scroll "保存环境" 45 down 40 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" tap "保存环境" 30 >/dev/null 2>&1 || true
+          wait_log "editor saved envId=$ENV2" env2-save 20 || true
+          if grep -q "editor saved envId=$ENV2" "$OUT/logcat-env2-save.txt" 2>/dev/null; then assert_ok "console saved edited env2"; else assert_fail "env2 editor save log missing"; fi
+          if grep -q "save failed envId=$ENV2\|save rejected envId=$ENV2" "$OUT/logcat-env2-save.txt" 2>/dev/null; then assert_fail "console logged env2 save failure"; else assert_ok "console logged no env2 save failure"; fi
+          pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-edited.txt"
+          pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-edited.txt"
+          if grep -q '^--fingerprint-screen-width=360$' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches render 1080/3 -> --fingerprint-screen-width=360"; else assert_fail "edited new switches missing --fingerprint-screen-width=360"; fi
+          if grep -q '^--disable-spoofing=canvas$' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches add --disable-spoofing=canvas"; else assert_fail "edited new switches missing --disable-spoofing=canvas"; fi
+          if ! grep -q 'fingerprinting-canvas-image-data-noise' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches drop canvas noise flag"; else assert_fail "edited new switches still contain canvas noise flag"; fi
+          edit_sw=$(grep -c '^--' "$OUT/sw-env2-new-edited.txt" 2>/dev/null || true)
+          if [ "$edit_sw" = "22" ]; then assert_ok "edited new switches still 22 -- lines"; else assert_fail "edited new switches count=$edit_sw expected 22"; fi
+          if cmp -s "$OUT/sw-env2-legacy-edited.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "console edit did not touch legacy switches (stale copy retained)"; else assert_fail "console edit modified legacy switches"; fi
+          if ! cmp -s "$OUT/sw-env2-new-edited.txt" "$OUT/sw-env2-legacy-edited.txt"; then assert_ok "edited new switches differ from stale legacy copy"; else assert_fail "edited new switches equal stale legacy copy"; fi
+          snap env2-edited
+
+          mark "close env2 via console UI"
+          open_console; sleep 1
+          python3 "$WORK/ui.py" scroll "关闭环境 我的环境 2" 20 down 12 >/dev/null 2>&1 || true
+          watch_start close-env2 3000
+          python3 "$WORK/ui.py" tap "关闭环境 我的环境 2" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: pending close, finishing and killing process" close-env2 45 || true
+          if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close-env2.txt" 2>/dev/null; then assert_ok "kernel handled pending close for env2"; else assert_fail "kernel pending close log for env2 missing"; fi
+          pending_assert close-env2 close "$ENV2"
+          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
+          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after env2 close"; else assert_fail "browser still alive after env2 close"; fi
+          status_assert after-close-env2 "$ENV2" stopped 20
+          status_any_assert env1-after-close-env2 "$ENV1"
+
+          mark "legacy ignored after migration: mutate legacy + cold reopen env2"
+          {
+            printf '# decoy-legacy-after-migration\n'
+            printf '%s\n' '--fingerprint-platform=windows'
+            printf '%s\n' '--fingerprint-screen-width=1234'
+          } > "$OUT/legacy-env2.decoy.txt"
+          adb push "$OUT/legacy-env2.decoy.txt" /data/local/tmp/aurora-legacy-env2-decoy.txt >/dev/null 2>&1
+          adb shell "su 0 sh -c 'cat /data/local/tmp/aurora-legacy-env2-decoy.txt > \"$FILES/AuroraEnvs/$ENV2/aurora-env.switches\"; chown $APP_UID:$APP_UID \"$FILES/AuroraEnvs/$ENV2/aurora-env.switches\"; chmod 600 \"$FILES/AuroraEnvs/$ENV2/aurora-env.switches\"'" >/dev/null 2>&1 || true
+          adb logcat -c >/dev/null 2>&1 || true
+          open_console; sleep 2
+          python3 "$WORK/ui.py" scroll "打开环境 我的环境 2" 20 down 12 >/dev/null 2>&1 || true
+          watch_start reopen-env2 3000
+          python3 "$WORK/ui.py" tap "打开环境 我的环境 2" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: env=$ENV2 switches=22" env2-reopen 90 || true
+          if grep -q "AuroraChrome: env=$ENV2 switches=22" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel cold reopened env2 using new path only (switches=22)"; else assert_fail "kernel env2 reopen log missing"; fi
+          if ! grep -q "migrated legacy switches env=$ENV2" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel did not re-migrate legacy after new path exists"; else assert_fail "kernel re-migrated legacy on reopen"; fi
+          if ! grep -q "switches using legacy read-only fallback envId=$ENV2" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "console did not fall back to legacy after new path exists"; else assert_fail "console fell back to legacy after new path exists"; fi
+          if ! grep -q 'fingerprint-platform=windows\|fingerprint-screen-width=1234' "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "decoy legacy switches never applied/logged"; else assert_fail "decoy legacy switches observed in log"; fi
+          pending_assert reopen-env2 open "$ENV2"
+          status_assert env2-reopen "$ENV2" running 30
+          status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 22 false
+          pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-after-reopen.txt"
+          pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-after-reopen.txt"
+          if cmp -s "$OUT/sw-env2-new-after-reopen.txt" "$OUT/sw-env2-new-edited.txt"; then assert_ok "new switches unchanged by legacy decoy after reopen"; else assert_fail "new switches changed after legacy decoy"; fi
+          if cmp -s "$OUT/sw-env2-legacy-after-reopen.txt" "$OUT/legacy-env2.decoy.txt"; then assert_ok "legacy decoy file left untouched by reopen"; else assert_fail "legacy decoy file changed"; fi
+          if grep -q '^--fingerprint-screen-width=360$' "$OUT/sw-env2-new-after-reopen.txt" && ! grep -q 'fingerprint-platform=windows' "$OUT/sw-env2-new-after-reopen.txt"; then assert_ok "new switches still carry edited values, not decoy"; else assert_fail "new switches not using edited values"; fi
+          snap env2-reopened
+
+          mark "close env2 again + delete env2 with AuroraProfiles cleanup"
+          open_console; sleep 1
+          python3 "$WORK/ui.py" scroll "关闭环境 我的环境 2" 20 down 12 >/dev/null 2>&1 || true
+          watch_start close-env2-b 3000
+          python3 "$WORK/ui.py" tap "关闭环境 我的环境 2" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: pending close, finishing and killing process" close-env2-b 45 || true
+          pending_assert close-env2-b close "$ENV2"
+          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
+          if [ -z "$(browser_pid)" ]; then assert_ok "browser stopped before env2 delete"; else assert_fail "browser alive before env2 delete"; fi
+          status_assert before-delete-env2 "$ENV2" stopped 20
+          open_console; sleep 2
+          python3 "$WORK/ui.py" scroll "删除环境 我的环境 2" 20 down 14 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" tap "删除环境 我的环境 2" 20 >/dev/null 2>&1 || true
           if python3 "$WORK/ui.py" has "确定删除「我的环境 2」吗？" 10 >/dev/null 2>&1; then assert_ok "delete env2 confirmation shown"; else assert_fail "delete env2 confirmation missing"; fi
           dumpui delete-env2-dialog
           python3 "$WORK/ui.py" tap "确认删除" 15 >/dev/null 2>&1 || true
+          wait_log "kernel profile deleted envId=$ENV2" delete-env2 15 || true
+          if grep -q "kernel profile deleted envId=$ENV2" "$OUT/logcat-delete-env2.txt" 2>/dev/null; then assert_ok "console delete synchronously removed AuroraProfiles/<env2>"; else assert_fail "console delete AuroraProfiles cleanup log missing"; fi
           sleep 2
           registry_assert after-delete-env2 "+$ENV1" "-$ENV2" "count=1"
           if ! dev_dir "AuroraProfiles/$ENV2" && ! dev_dir "AuroraEnvs/$ENV2" && ! dev_exists "profiles/$ENV2.json" && ! dev_exists "aurora/status/$ENV2.json"; then assert_ok "console delete removed env2 AuroraProfiles/AuroraEnvs/profile/status"; else assert_fail "console delete left env2 data behind"; fi
+          if ! dev_exists "AuroraProfiles/$ENV2/marker"; then assert_ok "env2 marker under AuroraProfiles removed"; else assert_fail "env2 marker still present"; fi
 
           mark "seed orphan data and cold-open env1 for orphan cleanup"
           adb shell "su 0 sh -c 'mkdir -p \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"; echo orphan > \"$FILES/AuroraProfiles/$ENV_B/marker\"; echo orphan > \"$FILES/AuroraEnvs/$ENV_B/aurora-env.switches\"; chown -R $APP_UID:$APP_UID \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"; chmod -R 700 \"$FILES/AuroraProfiles/$ENV_B\" \"$FILES/AuroraEnvs/$ENV_B\"'" >/dev/null 2>&1 || true
           python3 "$WORK/make_status.py" "$OUT/status-fixture-orphan.json" "$ENV_B" --pid 0 --running 0 --window-count 0 --reported 0
           push_fixture "$OUT/status-fixture-orphan.json" "$ENV_B"
+          adb logcat -c >/dev/null 2>&1 || true
           open_console; sleep 1
+          python3 "$WORK/ui.py" scroll "启动环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
           watch_start open-cold 3000
-          python3 "$WORK/ui.py" tap "打开环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" tap "启动环境 我的环境 1" 20 >/dev/null 2>&1 || true
           wait_log "AuroraChrome: env=$ENV1 switches=22" open-cold 90 || true
           if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-open-cold.txt" 2>/dev/null; then assert_ok "kernel cold-opened env1 after orphan seeding"; else assert_fail "kernel cold open env1 log missing"; fi
           pending_assert open-cold open "$ENV1"
@@ -890,11 +1097,13 @@ jobs:
           if [ -n "$SWEPT_N" ] && [ "$SWEPT_N" -ge 3 ] 2>/dev/null; then assert_ok "kernel orphan sweep reported entries=$SWEPT_N (>=3)"; else assert_fail "kernel orphan sweep log missing or entries<3: '${SWEPT_LINE:-missing}'"; fi
           if ! dev_dir "AuroraProfiles/$ENV_B" && ! dev_dir "AuroraEnvs/$ENV_B" && ! dev_exists "aurora/status/$ENV_B.json"; then assert_ok "orphan AuroraProfiles/AuroraEnvs/status cleaned"; else assert_fail "orphan cleanup incomplete"; fi
           status_assert after-cold-open "$ENV1" running 20
+          status_fields_assert after-cold-open "$ENV1" "$OUT/status-running-after-cold-open.json" 22 false
           PID3=$(browser_pid)
           if [ -n "$PID3" ]; then assert_ok "cold open browser pid=$PID3"; else assert_fail "cold open browser pid missing"; fi
 
           mark "delete running refusal + final close/delete env1"
           open_console; sleep 1
+          python3 "$WORK/ui.py" scroll "删除环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "删除环境 我的环境 1" 15 >/dev/null 2>&1 || true
           if python3 "$WORK/ui.py" has "请先在卡片上点「关闭」" 10 >/dev/null 2>&1; then assert_ok "delete on running env refused with close-first message"; else assert_fail "delete-running refusal message missing"; fi
           dumpui delete-running-refused
@@ -902,14 +1111,17 @@ jobs:
           sleep 1
           if dev_dir "AuroraProfiles/$ENV1"; then assert_ok "running env data preserved after refused delete"; else assert_fail "running env data deleted despite refusal"; fi
           open_console; sleep 1
-          watch_start close2 3000
+          python3 "$WORK/ui.py" scroll "关闭环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
+          watch_start close1 3000
           python3 "$WORK/ui.py" tap "关闭环境 我的环境 1" 20 >/dev/null 2>&1 || true
-          wait_log "AuroraChrome: pending close, finishing and killing process" close2 45 || true
-          pending_assert close2 close "$ENV1"
+          wait_log "AuroraChrome: pending close, finishing and killing process" close1 45 || true
+          if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close1.txt" 2>/dev/null; then assert_ok "kernel handled final pending close for env1"; else assert_fail "kernel final pending close log missing"; fi
+          pending_assert close1 close "$ENV1"
           for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
-          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after second close"; else assert_fail "browser still alive after second close"; fi
+          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after final close"; else assert_fail "browser still alive after final close"; fi
           status_assert before-final-delete "$ENV1" stopped 20
           open_console; sleep 2
+          python3 "$WORK/ui.py" scroll "删除环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "删除环境 我的环境 1" 15 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "确认删除" 15 >/dev/null 2>&1 || true
           sleep 2
