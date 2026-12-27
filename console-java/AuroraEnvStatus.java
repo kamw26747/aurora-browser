@@ -5,6 +5,8 @@
 package org.chromium.chrome.browser.aurora;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -33,6 +35,7 @@ import org.json.JSONObject;
  */
 final class AuroraEnvStatus {
     private static final long MAX_STATUS_BYTES = 256 * 1024;
+    private static final int MAX_BOOT_ID_BYTES = 256;
     private static final int MAX_TITLES = 3;
 
     private AuroraEnvStatus() {}
@@ -207,11 +210,24 @@ final class AuroraEnvStatus {
         return current.isEmpty() || statusBootId.isEmpty() || current.equals(statusBootId);
     }
 
+    /**
+     * 读取内核 boot_id。procfs 文件的 st_size 恒为 0,不能用 File.length()/isFile 大小判空;
+     * 按上限读到 EOF,去除首尾空白;读不到或超长(异常内容)时返回空串,不参与 bootId 比对。
+     */
     private static String currentBootId() {
         File f = new File("/proc/sys/kernel/random/boot_id");
-        try {
-            if (!f.isFile() || f.length() <= 0 || f.length() > 256) return "";
-            return AuroraProfileStore.readText(f).trim();
+        if (!f.isFile()) return "";
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[MAX_BOOT_ID_BYTES + 1];
+            int total = 0;
+            while (total < buf.length) {
+                int n = in.read(buf, total, buf.length - total);
+                if (n < 0) break;
+                if (n == 0) break;
+                total += n;
+            }
+            if (total == 0 || total > MAX_BOOT_ID_BYTES) return "";
+            return new String(buf, 0, total, StandardCharsets.UTF_8).trim();
         } catch (Exception e) {
             return "";
         }

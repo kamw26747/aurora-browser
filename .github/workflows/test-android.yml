@@ -624,7 +624,8 @@ jobs:
           cat > /tmp/aurora-smoke/run-smoke.sh <<'AURORA_EOF_RUN1'
           #!/usr/bin/env bash
           # Single-APK M2 embedded console smoke: shell-uid external lockdown, onboarding/open/focus,
-          # forced legacy migration -> console edit -> legacy ignored, close/delete/cleanup, orphan sweep.
+          # forced legacy migration -> console edit -> legacy ignored, warm-unapplied 0067 guard,
+          # close/delete/cleanup, orphan sweep, selfTest/bootstrap status schema.
           set -uo pipefail
           OUT="${OUT:-/tmp/aurora-out}"
           WORK="${WORK:-/tmp/aurora-smoke}"
@@ -658,8 +659,8 @@ jobs:
             lc final
             adb logcat -b crash -d -v threadtime > "$OUT/logcat-crash.txt" 2>&1 || true
             local n_pass n_fail
-            n_pass=$(grep -c . "$ASSERT_PASS" 2>/dev/null || true)
-            n_fail=$(grep -c . "$ASSERT_FAIL" 2>/dev/null || true)
+            n_pass=$(grep -c '^PASS' "$ASSERT_PASS" 2>/dev/null || true)
+            n_fail=$(grep -c '^FAIL' "$ASSERT_FAIL" 2>/dev/null || true)
             echo "crash_log_bytes=$(wc -c < "$OUT/logcat-crash.txt" 2>/dev/null || echo 0)" | tee -a "$OUT/hardening-assertions.txt"
             echo "ASSERTIONS pass=$n_pass fail=$n_fail" | tee -a "$OUT/hardening-assertions.txt"
             if [ "${n_fail:-0}" != "0" ]; then
@@ -801,12 +802,14 @@ jobs:
             echo "--- dumpsys package evidence (archived; not used alone for exported assertion)"
             adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' > "$OUT/package-dump.txt" || true
             grep -E "AuroraConsoleActivity|$CHROME_ACT|$CHROME_ALIAS|versionName" "$OUT/package-dump.txt" | head -30 || true
-            echo "--- query-activities positive control: exported console visible to shell"
+            echo "--- query-activities -n command sanity: console component resolves for shell"
+            # 注意:query-activities -n 直接按组件返回,不做 exported 过滤,不能用它被判未导出;
+            # 未导出的主证是下面 uid 2000 的 am start 全部被系统 SecurityException 拒绝。
             adb shell "cmd package query-activities --brief --components -n $PKG/$CONSOLE_ACT" 2>&1 | tr -d '\r' | tee "$OUT/query-console.txt" || true
-            echo "--- query-activities negative: non-exported browser hidden from shell"
-            adb shell "cmd package query-activities --brief --components -n $PKG/$CHROME_ACT" 2>&1 | tr -d '\r' | tee "$OUT/query-chrome.txt" || true
-            echo "--- query-activities negative: non-exported alias hidden from shell"
-            adb shell "cmd package query-activities --brief --components -n $PKG/$CHROME_ALIAS" 2>&1 | tr -d '\r' | tee "$OUT/query-alias.txt" || true
+            echo "--- query-activities implicit VIEW/BROWSABLE https intent (no -n; evidence only)"
+            adb shell "cmd package query-activities --brief --components -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com" 2>&1 | tr -d '\r' | tee "$OUT/query-implicit-https.txt" || true
+            echo "--- query-activities implicit browser components for this package (evidence only)"
+            grep -E "$PKG/" "$OUT/query-implicit-https.txt" 2>/dev/null | tee "$OUT/query-implicit-$PKG.txt" || true
             echo "--- external am start with commandLineArgs (must be denied)"
             adb shell "am start -W -n $PKG/$CHROME_ACT --esa commandLineArgs '--user-agent=EvilAuroraTest/1.0,--user-data-dir=/sdcard/aurora-evil'" 2>&1 | tr -d '\r' | tee "$OUT/external-cmdline.txt" || true
             echo "--- external am start with legacy extras (must be denied)"
@@ -821,9 +824,14 @@ jobs:
           for f in external-cmdline external-extras external-stopenv external-alias-cmdline external-alias-stopenv; do
             if grep -Eiq 'Permission Denial|not exported|SecurityException|Error type 3|Error:' "$OUT/$f.txt"; then assert_ok "external $f rejected by system as shell uid"; else assert_fail "external $f not rejected"; fi
           done
-          if grep -q 'AuroraConsoleActivity' "$OUT/query-console.txt" 2>/dev/null; then assert_ok "query-activities positive control returned exported console"; else assert_fail "query-activities positive control failed"; fi
-          if grep -q 'ChromeTabbedActivity' "$OUT/query-chrome.txt" 2>/dev/null; then assert_fail "query-activities exposed non-exported ChromeTabbedActivity to shell"; else assert_ok "query-activities hides non-exported ChromeTabbedActivity from shell"; fi
-          if grep -Eq 'chrome\.Main|com\.google\.android\.apps\.chrome' "$OUT/query-alias.txt" 2>/dev/null; then assert_fail "query-activities exposed non-exported chrome.Main alias to shell"; else assert_ok "query-activities hides non-exported chrome.Main alias from shell"; fi
+          if grep -q 'AuroraConsoleActivity' "$OUT/query-console.txt" 2>/dev/null; then assert_ok "query-activities command sanity resolves console component"; else assert_fail "query-activities command sanity failed for console"; fi
+          # query-activities 对未导出组件的结果只作辅助取证,不作失败断言;锁定主证为上面 5 条 uid 2000 am start 被拒。
+          if grep -Eq "$PKG/.*(ChromeTabbedActivity|com\.google\.android\.apps\.chrome\.Main)" "$OUT/query-implicit-https.txt" 2>/dev/null; then
+            echo "note: implicit query-activities listed browser component(s) for shell (archived evidence only; am start denials are primary proof)"
+            assert_ok "implicit query-activities evidence archived (browser components listed)"
+          else
+            assert_ok "implicit query-activities evidence archived (browser components not listed)"
+          fi
           sleep 2
           EXT_PIDS=$(ext_app_pids | tr '\n' ' ')
           if [ -z "$EXT_PIDS" ]; then assert_ok "external launches did not start browser process"; else assert_fail "external launch started browser process pid=$EXT_PIDS"; fi
@@ -898,6 +906,10 @@ jobs:
           snap env1-focus
 
           mark "create env2 + synthetic status/selfTest/liveness checks"
+          # focus 会把 Chrome 带到前台;必须先切回管理台,否则「＋ 新建环境」点击会落到 Chrome NTP。
+          open_console; sleep 2
+          dumpui envlist-before-create
+          if python3 "$WORK/ui.py" has "＋ 新建环境" 20 >/dev/null 2>&1; then assert_ok "console list visible before creating env2"; else assert_fail "console list not visible before creating env2"; fi
           python3 "$WORK/ui.py" tap "＋ 新建环境" 20 >/dev/null 2>&1 || true
           if python3 "$WORK/ui.py" has "新建环境" 10 >/dev/null 2>&1; then assert_ok "new environment dialog opened"; else assert_fail "new environment dialog missing"; fi
           dumpui newenv-dialog
@@ -1101,7 +1113,7 @@ jobs:
           PID3=$(browser_pid)
           if [ -n "$PID3" ]; then assert_ok "cold open browser pid=$PID3"; else assert_fail "cold open browser pid missing"; fi
 
-          mark "delete running refusal + final close/delete env1"
+          mark "delete running refusal + final close env1"
           open_console; sleep 1
           python3 "$WORK/ui.py" scroll "删除环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "删除环境 我的环境 1" 15 >/dev/null 2>&1 || true
@@ -1120,6 +1132,55 @@ jobs:
           for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
           if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after final close"; else assert_fail "browser still alive after final close"; fi
           status_assert before-final-delete "$ENV1" stopped 20
+
+          mark "warm normal Chrome process with !sAuroraEnvApplied -> console open env1 must pass registry gate and relaunch/apply (0067 guard)"
+          if ! dev_exists "aurora/pending_env.json"; then assert_ok "no pending_env before warm normal Chrome launch"; else assert_fail "stale pending_env before warm normal Chrome launch"; fi
+          if [ -z "$(browser_pid)" ]; then assert_ok "no browser process before warm normal Chrome launch"; else assert_fail "browser unexpectedly alive before warm normal Chrome launch"; fi
+          adb logcat -c >/dev/null 2>&1 || true
+          WARM_START_OUT=$(adb shell "am start -W -n $PKG/$CHROME_ACT" 2>&1 | tr -d '\r' || true)
+          printf '%s\n' "$WARM_START_OUT" | tee "$OUT/warm-normal-launch.txt"
+          WARM_PID=""
+          for i in $(seq 1 30); do WARM_PID=$(browser_pid); if [ -n "$WARM_PID" ]; then break; fi; sleep 1; done
+          if [ -n "$WARM_PID" ]; then assert_ok "normal entry launched warm Chrome without env pid=$WARM_PID"; else assert_fail "normal entry failed to launch warm Chrome: $WARM_START_OUT"; fi
+          sleep 3
+          lc warm-normal
+          if ! grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-normal.txt" 2>/dev/null; then assert_ok "warm normal Chrome has no applied env (sAuroraEnvApplied=false)"; else assert_fail "warm normal Chrome unexpectedly applied env1"; fi
+          if dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 switches on disk before warm pending open"; else assert_fail "env1 switches missing before warm pending open"; fi
+          adb logcat -c >/dev/null 2>&1 || true
+          open_console; sleep 2
+          dumpui envlist-before-warm-open
+          python3 "$WORK/ui.py" scroll "打开环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
+          WARM_REQ_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          watch_start warm-unapplied 3000
+          python3 "$WORK/ui.py" tap "打开环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          wait_log "pending env in warm process not applied" warm-guard 45 || true
+          if grep -q "pending env in warm process not applied.*relaunching env=$ENV1" "$OUT/logcat-warm-guard.txt" 2>/dev/null; then assert_ok "0067 warm guard detected unapplied pending and dispatched relaunch"; else assert_fail "0067 warm guard log missing"; fi
+          if grep -q "env not registered\|pending env not registered" "$OUT/logcat-warm-guard.txt" 2>/dev/null; then assert_fail "registered env1 wrongly rejected by registry gate"; else assert_ok "registry gate accepted registered env1"; fi
+          if grep -q "env_request sent action=open envId=$ENV1 switches=22" "$OUT/logcat-warm-guard.txt" 2>/dev/null; then assert_ok "console sent open env1 while warm Chrome process existed"; else assert_fail "console warm open request log missing"; fi
+          wait_log "AuroraChrome: env=$ENV1 switches=22" warm-applied 90 || true
+          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "kernel cold relaunch applied env1 switches=22 after warm guard"; else assert_fail "kernel warm relaunch apply log missing"; fi
+          if ! grep -q "failed to apply env launch" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "no env launch failure after warm pending"; else assert_fail "env launch failure logged after warm pending"; fi
+          pending_assert warm-unapplied open "$ENV1"
+          status_assert warm-unapplied "$ENV1" running 30 "$WARM_REQ_MS"
+          status_fields_assert warm-unapplied "$ENV1" "$OUT/status-running-warm-unapplied.json" 22 false
+          if dev_exists "aurora/status/$ENV1.json"; then assert_ok "aurora/status/$ENV1.json written after warm pending open"; else assert_fail "aurora/status/$ENV1.json missing after warm pending open"; fi
+          WARM_PID2=$(browser_pid)
+          if [ -n "$WARM_PID2" ] && [ "$WARM_PID2" != "$WARM_PID" ]; then assert_ok "warm guard replaced browser process pid $WARM_PID -> $WARM_PID2"; elif [ -n "$WARM_PID2" ]; then assert_fail "warm guard kept same browser pid=$WARM_PID2 (silent warm drop?)"; else assert_fail "no browser pid after warm pending open"; fi
+          snap warm-unapplied-applied
+
+          mark "close env1 after warm-unapplied test"
+          open_console; sleep 1
+          python3 "$WORK/ui.py" scroll "关闭环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
+          watch_start close1b 3000
+          python3 "$WORK/ui.py" tap "关闭环境 我的环境 1" 20 >/dev/null 2>&1 || true
+          wait_log "AuroraChrome: pending close, finishing and killing process" close1b 45 || true
+          if grep -q 'pending close, finishing and killing process' "$OUT/logcat-close1b.txt" 2>/dev/null; then assert_ok "kernel handled pending close for env1 after warm test"; else assert_fail "kernel pending close log missing after warm test"; fi
+          pending_assert close1b close "$ENV1"
+          for i in $(seq 1 30); do if [ -z "$(browser_pid)" ]; then break; fi; sleep 1; done
+          if [ -z "$(browser_pid)" ]; then assert_ok "browser process stopped after warm-test close"; else assert_fail "browser still alive after warm-test close"; fi
+          status_assert after-warm-close "$ENV1" stopped 20
+
+          mark "final delete env1"
           open_console; sleep 2
           python3 "$WORK/ui.py" scroll "删除环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
           python3 "$WORK/ui.py" tap "删除环境 我的环境 1" 15 >/dev/null 2>&1 || true
