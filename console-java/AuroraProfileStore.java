@@ -25,7 +25,9 @@ import org.json.JSONObject;
  * 内嵌管理台(路线 A)的环境存储。
  *
  * 真值文件:
- *   - <filesDir>/AuroraEnvs/registry.json:环境列表/名称/颜色/顺序/人格/默认人格/引导标记/上次使用;
+ *   - <filesDir>/AuroraEnvs/registry.json:环境列表/名称/颜色/顺序/人格/默认人格/引导标记/上次使用/
+ *     并行槽 slot(0/1,0076 双槽:每个槽一个 Chromium 浏览器进程,最多两个槽同时运行,
+ *     建第三个环境时替换最近最少使用且非上次使用的环境所占槽);
  *   - <filesDir>/profiles/<envId>.json:完整 Profile(与外部 Console 同 schema);
  *   - <filesDir>/AuroraProfiles/<envId>/aurora-env.switches:内核读取的环境开关清单(无代理凭据);
  *     <filesDir>/AuroraEnvs/<envId>/aurora-env.switches 是迁移前旧路径,仅在新路径缺失时只读兜底。
@@ -63,6 +65,8 @@ final class AuroraProfileStore {
         final String persona;
         final long createdAt;
         final long updatedAt;
+        /** M2b(0076): 并行槽 0/1(registry.json 的 slot,缺省按 0 兼容旧数据)。 */
+        final int slot;
         JSONObject profile;
 
         EnvRecord(
@@ -73,7 +77,8 @@ final class AuroraProfileStore {
                 String template,
                 String persona,
                 long createdAt,
-                long updatedAt) {
+                long updatedAt,
+                int slot) {
             this.envId = envId;
             this.name = name;
             this.color = color;
@@ -82,6 +87,7 @@ final class AuroraProfileStore {
             this.persona = persona;
             this.createdAt = createdAt;
             this.updatedAt = updatedAt;
+            this.slot = AuroraEnvPaths.normalizeSlot(slot);
         }
     }
 
@@ -107,7 +113,7 @@ final class AuroraProfileStore {
             long updated = meta.optLong("updatedAt", created);
             out.add(new EnvRecord(
                     envId, name, color, meta.optInt("order", i), template, persona,
-                    created, updated));
+                    created, updated, meta.optInt("slot", 0)));
         }
         Collections.sort(out, (a, b) -> {
             int c = Integer.compare(a.order, b.order);
@@ -147,12 +153,14 @@ final class AuroraProfileStore {
         }
         int order = maxOrder + 1;
         String color = COLORS[order % COLORS.length];
+        int slot = allocateSlot(envs, root);
         try {
-            JSONObject profile = templateProfile(template, envId, name);
+            JSONObject profile = templateProfile(template, envId, name, slot);
             saveProfileFile(envId, profile);
             writeSwitches(envId, profile);
             JSONObject meta = new JSONObject();
             meta.put("envId", envId);
+            meta.put("slot", slot);
             meta.put("name", name);
             meta.put("color", color);
             meta.put("order", order);
@@ -166,7 +174,8 @@ final class AuroraProfileStore {
             root.put("onboarded", true);
             root.put("default_persona", persona);
             saveRegistry(root);
-            Log.i(TAG, "create envId=" + envId + " template=" + template + " persona=" + persona);
+            Log.i(TAG, "create envId=" + envId + " template=" + template + " persona=" + persona
+                    + " slot=" + slot);
             return envId;
         } catch (Exception e) {
             Log.e(TAG, "create failed envId=" + envId + ": " + e.getMessage());
@@ -211,6 +220,7 @@ final class AuroraProfileStore {
         try {
             JSONObject p = new JSONObject(profile.toString());
             p.put("env_id", envId);
+            p.put("env_slot", AuroraEnvPaths.normalizeSlot(meta.optInt("slot", 0)));
             String name = sanitizeName(rawName);
             if (name.isEmpty()) name = sanitizeName(meta.optString("name", ""));
             if (name.isEmpty()) return UpdateResult.fail("环境名称不能为空");
@@ -315,10 +325,79 @@ final class AuroraProfileStore {
         if (value.equals(root.optString("last_active_env", ""))) return;
         try {
             root.put("last_active_env", value);
+            // M2b(0076): 记录使用时间供两槽已满时的替换策略挑选最久未用的槽。
+            JSONArray envs = root.optJSONArray("environments");
+            JSONObject meta = envs == null ? null : envs.optJSONObject(findMeta(envs, value));
+            if (!value.isEmpty() && meta != null) {
+                meta.put("last_used_at", System.currentTimeMillis());
+            }
             saveRegistry(root);
         } catch (Exception e) {
             Log.w(TAG, "setLastActive failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * M2b(0076): 读取 registry.json 里某环境的并行槽(0/1);envId 非法/未登记/registry 不可读
+     * 一律回退 0(与内核 AuroraEnvFiles.slotForEnv 的旧数据容忍口径一致,未登记环境由内核拒启)。
+     */
+    static int slotForEnv(File filesDir, String envId) {
+        if (!AuroraEnvPaths.isValidEnvId(envId)) return 0;
+        File reg = AuroraEnvPaths.registryFile(filesDir);
+        if (!reg.isFile()) return 0;
+        try {
+            JSONObject root = new JSONObject(readText(reg));
+            JSONArray envs = root.optJSONArray("environments");
+            if (envs == null) return 0;
+            for (int i = 0; i < envs.length(); i++) {
+                JSONObject meta = envs.optJSONObject(i);
+                if (meta == null) continue;
+                if (envId.equals(meta.optString("envId", ""))) {
+                    return AuroraEnvPaths.normalizeSlot(meta.optInt("slot", 0));
+                }
+            }
+        } catch (Exception ignored) {
+            // 解析失败按槽 0 容错。
+        }
+        return 0;
+    }
+
+    /**
+     * M2b(0076): 为新环境分配并行槽:优先空闲槽(0 再 1);两槽都占用时按旧壳替换策略,
+     * 替换"最近最少使用且不是 last_active_env"的环境所占的槽(用 last_used_at,缺失回退
+     * updatedAt/createdAt)。被替换环境保留其 slot 记录,之后再打开它时内核会在同槽内冷启
+     * 替换当前占用者(同槽换环境)。
+     */
+    private int allocateSlot(JSONArray envs, JSONObject root) {
+        boolean[] used = new boolean[AuroraEnvPaths.SLOT_COUNT];
+        for (int i = 0; i < envs.length(); i++) {
+            JSONObject meta = envs.optJSONObject(i);
+            if (meta == null) continue;
+            used[AuroraEnvPaths.normalizeSlot(meta.optInt("slot", 0))] = true;
+        }
+        for (int s = 0; s < AuroraEnvPaths.SLOT_COUNT; s++) {
+            if (!used[s]) return s;
+        }
+        String lastActive = root.optString("last_active_env", "");
+        int victimSlot = 0;
+        String victimEnv = "";
+        long victimUsedAt = Long.MAX_VALUE;
+        for (int i = 0; i < envs.length(); i++) {
+            JSONObject meta = envs.optJSONObject(i);
+            if (meta == null) continue;
+            String id = meta.optString("envId", "");
+            if (id.equals(lastActive)) continue;
+            long usedAt = meta.optLong("last_used_at",
+                    meta.optLong("updatedAt", meta.optLong("createdAt", 0L)));
+            if (usedAt < victimUsedAt) {
+                victimUsedAt = usedAt;
+                victimSlot = AuroraEnvPaths.normalizeSlot(meta.optInt("slot", 0));
+                victimEnv = id;
+            }
+        }
+        Log.i(TAG, "slot pool full, replace victim envId=" + victimEnv + " slot=" + victimSlot
+                + " (lastActive=" + lastActive + ")");
+        return victimSlot;
     }
 
     synchronized JSONObject profileFor(EnvRecord rec) {
@@ -332,7 +411,7 @@ final class AuroraProfileStore {
             }
         }
         if (profile == null) {
-            profile = templateProfile(rec.template, rec.envId, rec.name);
+            profile = templateProfile(rec.template, rec.envId, rec.name, rec.slot);
             try {
                 saveProfileFile(rec.envId, profile);
             } catch (Exception e) {
@@ -346,6 +425,9 @@ final class AuroraProfileStore {
             }
             if (!rec.name.equals(profile.optString("name", ""))) {
                 profile.put("name", rec.name);
+            }
+            if (profile.optInt("env_slot", -1) != rec.slot) {
+                profile.put("env_slot", rec.slot);
             }
         } catch (Exception ignored) {
             // JSONObject.put 仅在 key 为 null 时抛异常。
@@ -397,21 +479,30 @@ final class AuroraProfileStore {
         atomicWrite(target, text);
     }
 
-    /** 清掉指向该环境的挂起请求(若有);文件只留给内核消费,这里只在删除后兜底。 */
+    /**
+     * 清掉指向该环境的挂起请求(若有):M2b(0076) 起请求按槽写在 pending_env_0/1.json,
+     * 旧全局 pending_env.json 也在清理范围内。文件只留给内核消费,这里只在删除后兜底。
+     */
     private void clearPendingRequestFor(String envId) {
-        File pf = AuroraEnvPaths.pendingEnvFile(mFilesDir);
-        if (!pf.isFile()) return;
-        try {
-            JSONObject req = new JSONObject(readText(pf));
-            if (envId.equals(req.optString("envId", ""))) {
-                if (pf.delete()) {
-                    Log.i(TAG, "pending request cleared envId=" + envId);
-                } else {
-                    Log.w(TAG, "pending request delete failed: " + pf);
+        File[] candidates = {
+            AuroraEnvPaths.pendingEnvFile(mFilesDir),
+            AuroraEnvPaths.pendingEnvFile(mFilesDir, 0),
+            AuroraEnvPaths.pendingEnvFile(mFilesDir, 1),
+        };
+        for (File pf : candidates) {
+            if (!pf.isFile()) continue;
+            try {
+                JSONObject req = new JSONObject(readText(pf));
+                if (envId.equals(req.optString("envId", ""))) {
+                    if (pf.delete()) {
+                        Log.i(TAG, "pending request cleared envId=" + envId + " file=" + pf.getName());
+                    } else {
+                        Log.w(TAG, "pending request delete failed: " + pf);
+                    }
                 }
+            } catch (Exception e) {
+                Log.w(TAG, "pending request unreadable, left for kernel: " + e.getMessage());
             }
-        } catch (Exception e) {
-            Log.w(TAG, "pending request unreadable, left for kernel: " + e.getMessage());
         }
     }
 
@@ -461,6 +552,7 @@ final class AuroraProfileStore {
                 changed = true;
             }
             if (syncExistingProfiles(root)) changed = true;
+            if (normalizeSlots(root)) changed = true;
             if (root.optJSONArray("environments").length() > 0
                     && !root.optBoolean("onboarded", false)) {
                 root.put("onboarded", true);
@@ -519,6 +611,49 @@ final class AuroraProfileStore {
                 changed = true;
             } catch (Exception e) {
                 Log.w(TAG, "sync profile meta failed: " + e.getMessage());
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * M2b(0076): 给 registry.json 的旧环境补齐 slot:已有合法 slot(0/1)保持原值(包含两槽
+     * 已满后新建环境与被替换环境共用同一槽的情况,这是替换策略的稳定结果);缺失/非法的
+     * 按顺序优先分空闲槽,两槽都已出现则归槽 0。
+     *
+     * @return 是否有字段被改写
+     */
+    private static boolean normalizeSlots(JSONObject root) {
+        JSONArray envs = root.optJSONArray("environments");
+        if (envs == null) return false;
+        boolean changed = false;
+        boolean[] used = new boolean[AuroraEnvPaths.SLOT_COUNT];
+        for (int i = 0; i < envs.length(); i++) {
+            JSONObject meta = envs.optJSONObject(i);
+            if (meta == null) continue;
+            int slot = meta.has("slot") ? meta.optInt("slot", -1) : -1;
+            if (slot >= 0 && slot < AuroraEnvPaths.SLOT_COUNT) {
+                used[slot] = true;
+            }
+        }
+        for (int i = 0; i < envs.length(); i++) {
+            JSONObject meta = envs.optJSONObject(i);
+            if (meta == null) continue;
+            int slot = meta.has("slot") ? meta.optInt("slot", -1) : -1;
+            if (slot >= 0 && slot < AuroraEnvPaths.SLOT_COUNT) continue;
+            int assigned = 0;
+            for (int s = 0; s < AuroraEnvPaths.SLOT_COUNT; s++) {
+                if (!used[s]) {
+                    assigned = s;
+                    used[s] = true;
+                    break;
+                }
+            }
+            try {
+                meta.put("slot", assigned);
+                changed = true;
+            } catch (Exception ignored) {
+                // JSONObject.put 固定 key/value 不会失败。
             }
         }
         return changed;
@@ -600,6 +735,10 @@ final class AuroraProfileStore {
     }
 
     static JSONObject templateProfile(String template, String envId, String name) {
+        return templateProfile(template, envId, name, 0);
+    }
+
+    static JSONObject templateProfile(String template, String envId, String name, int slot) {
         String t = normalizeTemplate(template);
         if (t.isEmpty()) t = "phone";
         try {
@@ -675,7 +814,7 @@ final class AuroraProfileStore {
             profile.put("schema_version", 1);
             profile.put("env_id", envId);
             profile.put("name", name);
-            profile.put("env_slot", 0);
+            profile.put("env_slot", AuroraEnvPaths.normalizeSlot(slot));
             profile.put("tags", new JSONArray());
             profile.put("persona", persona);
             profile.put("noise", noise);

@@ -323,6 +323,8 @@ public class AuroraConsoleActivity extends Activity {
                     .append('|')
                     .append(st.windowCount)
                     .append('|')
+                    .append(st.slot)
+                    .append('|')
                     .append(st.selfTestReported)
                     .append('|')
                     .append(st.lastError)
@@ -701,9 +703,11 @@ public class AuroraConsoleActivity extends Activity {
             Toast.makeText(this, "环境清单生成失败，请检查 Profile", Toast.LENGTH_SHORT).show();
             return false;
         }
-        // M2 单 APK:只写 pending_env.json 再同包私有唤醒内核;switchesFor 先落盘
+        // M2 单 APK / M2b 双槽:按 registry.json 的 slot 写 pending_env_<slot>.json 再唤醒该槽
+        // Activity(AuroraEnv0Activity/AuroraEnv1Activity);switchesFor 先落盘
         // AuroraProfiles/<envId>/aurora-env.switches(旧 AuroraEnvs 路径仅迁移前只读兜底)。
         // 不再随唤醒 Intent 携带 aurora.envId / aurora.envSwitches 旧 extras。
+        // 切到另一槽只聚焦/唤醒目标槽,不触碰旧槽进程;同槽换环境由内核冷启替换。
         AuroraEnvBridge.Result result = state.running
                 ? AuroraEnvBridge.requestFocus(this, rec.envId)
                 : AuroraEnvBridge.requestOpen(this, rec.envId, null);
@@ -718,7 +722,8 @@ public class AuroraConsoleActivity extends Activity {
         // 等内核写 running(updatedAt >= 本次请求时间)后再切 last_active_env。
         long requestedAt = System.currentTimeMillis();
         Log.i(TAG, "env_request sent action=" + action + " envId=" + rec.envId
-                + " switches=" + switches.length + " wake=" + result.wakeStarted);
+                + " switches=" + switches.length + " wake=" + result.wakeStarted
+                + " slot=" + result.slot);
         if (!result.wakeStarted) {
             Toast.makeText(this, "已登记请求，但无法唤醒浏览器，请稍后重试", Toast.LENGTH_LONG).show();
         } else if (state.running) {
@@ -770,7 +775,7 @@ public class AuroraConsoleActivity extends Activity {
                     mWatchingEnvId = "";
                     mStore.setLastActive(envId);
                     Log.i(TAG, "env_ready envId=" + envId + " action=" + action
-                            + " pid=" + st.pid);
+                            + " slot=" + st.slot + " pid=" + st.pid);
                     Toast.makeText(AuroraConsoleActivity.this,
                             "已切换到「" + name + "」", Toast.LENGTH_SHORT).show();
                     render();
@@ -811,7 +816,8 @@ public class AuroraConsoleActivity extends Activity {
             Toast.makeText(this, "关闭失败：" + result.error, Toast.LENGTH_SHORT).show();
             return;
         }
-        Log.i(TAG, "close requested envId=" + rec.envId + " wake=" + result.wakeStarted);
+        Log.i(TAG, "close requested envId=" + rec.envId + " slot=" + result.slot
+                + " wake=" + result.wakeStarted);
         if (!result.wakeStarted) {
             Toast.makeText(this, "已登记关闭请求，等待内核处理", Toast.LENGTH_LONG).show();
         } else {
