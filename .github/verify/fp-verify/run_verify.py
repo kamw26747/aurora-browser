@@ -156,6 +156,7 @@ SCENARIOS = [
 ]
 
 ALLOW_TEXTS = (
+    "Allow while visiting the site", "Allow this time",
     "Allow", "ALLOW", "While using the app", "Only this time",
     "Allow all", "Allow on every visit",
     "\u5141\u8bb8", "\u4ec5\u5728\u4f7f\u7528\u8be5\u5e94\u7528\u65f6\u5141\u8bb8", "\u4ec5\u9650\u8fd9\u4e00\u6b21",
