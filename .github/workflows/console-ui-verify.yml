@@ -1,0 +1,135 @@
+name: Console UI PR24 Device Verify
+
+# Standalone verification workflow for the Console UI (PR #24) release APK.
+# Runs on a GitHub-hosted ubuntu-latest runner with KVM (this IS the assigned machine).
+# Does NOT touch checks.yml, does NOT trigger any kernel build, does NOT merge PRs.
+
+on:
+  push:
+    branches:
+      - m/console-ui-verify
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: console-ui-verify-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APK_TAG: aurora-b31e66e88d4469faff21e27111387f2879f31d89
+  APK_SHA256: 4168e3486958b0baefaf8a7b265f8c5c7e286e413fb13e49910bb88e5f9f4320
+  APK_SIZE: "413485505"
+  BUILD_RUN_ID: "52263802609"
+
+jobs:
+  console-ui-verify:
+    name: API 34 x86_64 emulator Console UI verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout branch under test
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Host-side audit assertions (console_ui_audit_asserts.sh)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/aurora-out
+          bash tools/console-smoke/console_ui_audit_asserts.sh 2>&1 | tee /tmp/aurora-out/audit-asserts-console.txt
+          cp /tmp/aurora-out/console-ui-audit/assertions.txt /tmp/aurora-out/assertions.txt
+          tail -1 /tmp/aurora-out/assertions.txt
+
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          if [ ! -c /dev/kvm ]; then
+            echo "/dev/kvm is missing on this runner"
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Download release APK and verify sha256 / size / build-info
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/aurora-apk /tmp/aurora-out
+          BASE="https://github.com/kamw26747/aurora-browser/releases/download/${APK_TAG}"
+          for f in aurora-chrome-x64.apk aurora-chrome-x64.apk.sha256 aurora-build-info-chrome-x64.txt; do
+            echo "downloading $f"
+            curl --proto '=https' --tlsv1.2 -fL --retry 5 --retry-all-errors --retry-delay 4 --connect-timeout 30 -C - -o "/tmp/aurora-apk/$f" "$BASE/$f"
+          done
+          size=$(stat -c %s /tmp/aurora-apk/aurora-chrome-x64.apk)
+          act=$(sha256sum /tmp/aurora-apk/aurora-chrome-x64.apk | awk '{print $1}')
+          exp_file=$(grep -oE '[0-9a-fA-F]{64}' /tmp/aurora-apk/aurora-chrome-x64.apk.sha256 | head -1 | tr 'A-F' 'a-f')
+          {
+            echo "tag=$APK_TAG"
+            echo "size=$size expected_size=$APK_SIZE"
+            echo "sha256=$act"
+            echo "sha256_sidecar=$exp_file"
+            echo "sha256_expected=$APK_SHA256"
+            echo "--- aurora-build-info-chrome-x64.txt"
+            cat /tmp/aurora-apk/aurora-build-info-chrome-x64.txt
+          } | tee /tmp/aurora-out/downloads.txt
+          cp /tmp/aurora-apk/aurora-build-info-chrome-x64.txt /tmp/aurora-out/
+          test "$size" = "$APK_SIZE"
+          test "$act" = "$APK_SHA256"
+          test "$exp_file" = "$APK_SHA256"
+          grep -q "^run_id=${BUILD_RUN_ID}$" /tmp/aurora-apk/aurora-build-info-chrome-x64.txt
+          echo "APK_VERIFY_OK size=$size sha256=$act run_id=$BUILD_RUN_ID"
+
+      - name: Drive Console UI on API 34 emulator
+        id: emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 45
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 4
+          ram-size: 4096
+          disable-animations: true
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          script: bash tools/console-smoke/cu_verify/run_cu_verify.sh
+
+      - name: Publish summary
+        if: always()
+        env:
+          WF_SHA: ${{ github.sha }}
+          WF_RUN_ID: ${{ github.run_id }}
+          EMU_OUTCOME: ${{ steps.emulator.outcome }}
+        run: |
+          {
+            echo "### Console UI verification (API 34, google_apis, x86_64, pixel_5)"
+            echo "- workflow sha: ${WF_SHA:-unknown}, run: ${WF_RUN_ID:-unknown}"
+            echo "- emulator step outcome: ${EMU_OUTCOME:-unknown}"
+            echo ""
+            echo "#### Downloads"
+            echo '```'
+            cat /tmp/aurora-out/downloads.txt 2>/dev/null || echo "(downloads.txt missing)"
+            echo '```'
+            echo "#### Host-side audit assertions"
+            echo '```'
+            tail -5 /tmp/aurora-out/audit-asserts-console.txt 2>/dev/null || echo "(missing)"
+            echo '```'
+            echo "#### Device driver summary"
+            echo '```'
+            grep -E "^\[(PASS|FAIL|INFO)\]|^SUMMARY|^driver exit" /tmp/aurora-out/cu/verify.log 2>/dev/null | tail -120 || echo "(verify.log missing)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-ui-verify-run${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: /tmp/aurora-out
+          if-no-files-found: warn
+          retention-days: 14
