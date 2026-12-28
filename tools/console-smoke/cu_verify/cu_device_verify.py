@@ -1355,49 +1355,62 @@ def stage_k_launch_callback():
     if not env1 or not name_xy or not blank:
         add("K0", "启动回调测试前置数据缺失", "FAIL", "name_xy=%s env1=%s blank=%s" % (name_xy, env1, blank))
         return
-    s = ensure_list("50_pre_launch")
-    # 1) 校准 env1 编辑按钮: 从顶部做固定小滑(1500ms 慢速, 不触发 fling), 记录滑动次数与坐标
-    _scroll_top()
-    edit_c = None
-    nsw = 0
-    for i in range(1, 5):
-        adb_shell("input swipe %d %d %d %d 1300" % (W // 2, int(H * 0.72), W // 2, int(H * 0.645)), timeout=20)
-        time.sleep(0.5)
-        nsw = i
-        sc = snap("50_k_calib_edit_%d" % i)
+    global W, H
+    orig_w, orig_h = W, H
+    # 把逻辑屏临时加高(不改密度/宽度), 让列表顶部的 env1「编辑」按钮无需慢滑即可见,
+    # 从而把 launch tap -> 回到 Console -> 打开编辑器 -> 输入 Z 压进 0.8s 启动回调窗内。
+    adb_shell("wm size %dx%d" % (orig_w, 2800))
+    time.sleep(0.9)
+    W, H = orig_w, 2800
+    try:
+        s = ensure_list("50_pre_launch")
+        _scroll_top()
+        sc = snap("50_k_top_tall")
         en = sc.find("编辑环境 " + nm, True, cls="Button")
-        if en and en.get("_c") and sc.visible(en):
-            edit_c = en["_c"]
-            break
-    if edit_c is None:
-        add("K0", "校准: 小滑后未看到 env1 编辑按钮", "FAIL", "nsw=%d texts=%s" % (nsw, sc.texts()[:15]))
-        return
-    ex, ey = edit_c
-    log("calibrated edit after %d swipes: (%d,%d)" % (nsw, ex, ey))
-    # 2) 找到 cu-blank 启动按钮当前坐标
-    ln = None
-    for t in ("启动环境 cu-blank", "打开环境 cu-blank", "切换环境 cu-blank"):
-        ln, s = find_scroll(t, True, timeout=25, start_dir="down", cls="Button")
-        if ln and ln.get("_c") and s.visible(ln):
-            break
+        if en is None or not en.get("_c") or not sc.visible(en):
+            add("K0", "加高屏幕后列表顶部未看到 env1 编辑按钮", "FAIL", "texts=%s" % sc.texts()[:15])
+            return
+        edit_c = en["_c"]
+        ex, ey = edit_c
+        log("edit button visible at top without swipe: (%d,%d)" % (ex, ey))
+        # 2) 找到 cu-blank 启动按钮当前坐标
         ln = None
-    if ln is None:
-        add("K0", "找不到 cu-blank 启动按钮", "FAIL", "texts=" + str(s.texts()[:15]))
-        return
-    ctx["launch_target_label"] = ln.get("content-desc")
-    lx, ly = ln["_c"]
-    nx, ny = name_xy
-    log("K chain: launch(%d,%d) -> am start Console -> %d slow swipes -> edit(%d,%d) -> name(%d,%d) -> Z" % (lx, ly, nsw, ex, ey, nx, ny))
-    parts = ["input tap %d %d" % (lx, ly), "sleep 0.25",
-             "am start -n %s >/dev/null 2>&1" % CONSOLE, "sleep 0.6"]
-    for _ in range(nsw):
-        parts += ["input swipe %d %d %d %d 1300" % (W // 2, int(H * 0.72), W // 2, int(H * 0.645)), "sleep 0.15"]
-    parts += ["input tap %d %d" % (ex, ey), "sleep 0.85",
-              "input tap %d %d" % (nx, ny), "sleep 0.25",
-              "input keyevent KEYCODE_MOVE_END", "sleep 0.1", "input text Z"]
-    adb_cmd("logcat", "-c")
-    adb_shell("; ".join(parts), timeout=90)
-    time.sleep(0.3)
+        for t in ("启动环境 cu-blank", "打开环境 cu-blank", "切换环境 cu-blank"):
+            ln, s = find_scroll(t, True, timeout=25, start_dir="down", cls="Button")
+            if ln and ln.get("_c") and s.visible(ln):
+                break
+            ln = None
+        if ln is None:
+            add("K0", "找不到 cu-blank 启动按钮", "FAIL", "texts=" + str(s.texts()[:15]))
+            return
+        ctx["launch_target_label"] = ln.get("content-desc")
+        lx, ly = ln["_c"]
+        nx, ny = name_xy
+        # 点 EditText 右侧让光标落在文末, 省去 KEYCODE_MOVE_END 的一次 input 进程启动
+        nx_end = 940
+        log("K chain(tall H=%d): launch(%d,%d) -> am start Console -> sleep -> edit(%d,%d) -> sleep -> name_right(%d,%d) -> Z" % (H, lx, ly, ex, ey, nx_end, ny))
+        parts = [
+            "log -t CUCHAIN t0_launch_tap",
+            "input tap %d %d" % (lx, ly),
+            "log -t CUCHAIN t1_am_start",
+            "am start -n %s >/dev/null 2>&1" % CONSOLE,
+            "sleep 0.34",
+            "log -t CUCHAIN t2_edit_tap",
+            "input tap %d %d" % (ex, ey),
+            "sleep 0.19",
+            "log -t CUCHAIN t3_name_tap",
+            "input tap %d %d" % (nx_end, ny),
+            "log -t CUCHAIN t4_text_z",
+            "input text Z",
+            "log -t CUCHAIN t5_done",
+        ]
+        adb_cmd("logcat", "-c")
+        adb_shell("; ".join(parts), timeout=90)
+        time.sleep(0.5)
+    finally:
+        adb_shell("wm size reset")
+        time.sleep(0.9)
+        W, H = orig_w, orig_h
     s = snap("51_after_chain")
     opened = bool(s.find("覆盖统计", True))
     if not opened:
