@@ -13,7 +13,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -29,6 +31,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -72,6 +76,13 @@ public class AuroraConsoleActivity extends Activity {
     private String mLastStatusSig = "";
     private EditorState mEditing;
     private Runnable mLaunchWatch;
+    // 列表搜索/筛选(Console UI 第一批):默认全部显示,筛选只影响卡片区。
+    private String mSearchQuery = "";
+    private String mFilter = "all";
+    private LinearLayout mListCards;
+    private TextView mSummaryView;
+    private final List<TextView> mChipViews = new ArrayList<>();
+    private final List<String> mChipKeys = new ArrayList<>();
 
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPollRunnable = new Runnable() {
@@ -145,6 +156,19 @@ public class AuroraConsoleActivity extends Activity {
 
     private void stopPolling() {
         mMainHandler.removeCallbacks(mPollRunnable);
+    }
+
+    /**
+     * 异步回调(启动监视 / 状态轮询)触发刷新时的保护:编辑器打开期间绝不替换根视图,
+     * 否则未保存的表单输入会被列表页直接冲掉(丢数据 bug)。
+     */
+    private void renderUnlessEditing(String reason) {
+        if (mEditing != null) {
+            Log.i(TAG, "render skipped: editor active envId=" + mEditing.rec.envId
+                    + " reason=" + reason);
+            return;
+        }
+        render();
     }
 
     private void render() {
@@ -280,9 +304,10 @@ public class AuroraConsoleActivity extends Activity {
         lead.setLineSpacing(dp(2), 1f);
         root.addView(lead, lp(0, dp(6), 0, dp(10)));
 
-        TextView summary = text("共 " + records.size() + " 个环境 · 运行中 " + runningCount + " 个",
+        mSummaryView = text(summaryText(records.size(), runningCount, -1),
                 13, runningCount > 0 ? ACCENT : MUTED, Typeface.BOLD);
-        root.addView(summary, lp(0, 0, 0, dp(14)));
+        mSummaryView.setContentDescription("环境统计");
+        root.addView(mSummaryView, lp(0, 0, 0, dp(14)));
 
         Button newBtn = primaryButton("＋ 新建环境");
         newBtn.setOnClickListener(v -> showNewDialog());
@@ -292,14 +317,72 @@ public class AuroraConsoleActivity extends Activity {
                 "默认人格：" + AuroraProfileStore.personaTitle(mStore.defaultPersona())
                         + "（新建时可更改）",
                 12, MUTED, Typeface.NORMAL);
-        root.addView(defaultInfo, lp(0, 0, 0, dp(16)));
+        root.addView(defaultInfo, lp(0, 0, 0, dp(10)));
 
-        for (int i = 0; i < records.size(); i++) {
-            AuroraProfileStore.EnvRecord rec = records.get(i);
-            boolean active = rec.envId.equals(lastActive);
-            root.addView(buildEnvCard(rec, active, states.get(i)),
-                    lp(0, 0, 0, dp(12)));
+        // 搜索框(按名称/envId/人格/Profile 内容子串,不区分大小写)
+        EditText search = new EditText(this);
+        search.setHint("搜索环境（名称 / ID / 系统 / 机型 / 时区）");
+        search.setContentDescription("搜索环境");
+        search.setText(mSearchQuery);
+        search.setSingleLine(true);
+        search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        search.setTextColor(TEXT);
+        search.setHintTextColor(Color.rgb(150, 154, 160));
+        search.setInputType(InputType.TYPE_CLASS_TEXT);
+        search.setPadding(dp(12), dp(10), dp(12), dp(10));
+        search.setBackground(rounded(CARD, BORDER, 1, 10));
+        root.addView(search, lp(0, 0, 0, dp(8)));
+        search.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                mSearchQuery = s == null ? "" : s.toString().trim();
+                refreshListCards();
+            }
+        });
+
+        // 筛选 chips:全部 / 手机 / 平板 / 桌面 / 运行中
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        mChipViews.clear();
+        mChipKeys.clear();
+        String[][] filters = {
+            {"all", "全部"},
+            {"phone", "手机"},
+            {"tablet", "平板"},
+            {"desktop", "桌面"},
+            {"running", "运行中"},
+        };
+        for (int i = 0; i < filters.length; i++) {
+            final String key = filters[i][0];
+            TextView chip = text(filters[i][1], 12, TEXT, Typeface.BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(10), dp(6), dp(10), dp(6));
+            chip.setContentDescription("筛选 " + filters[i][1]);
+            chip.setOnClickListener(v -> {
+                mFilter = key;
+                updateChipStyles();
+                refreshListCards();
+            });
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) chipLp.leftMargin = dp(6);
+            chips.addView(chip, chipLp);
+            mChipViews.add(chip);
+            mChipKeys.add(key);
         }
+        updateChipStyles();
+        root.addView(chips, lp(0, 0, 0, dp(12)));
+
+        mListCards = new LinearLayout(this);
+        mListCards.setOrientation(LinearLayout.VERTICAL);
+        root.addView(mListCards);
+        refreshListCards();
 
         TextView footer = text("删除环境会同时清除该环境的 Profile 与本地数据，操作不可恢复。", 12,
                 MUTED, Typeface.NORMAL);
@@ -308,6 +391,115 @@ public class AuroraConsoleActivity extends Activity {
         root.addView(footer);
 
         setRoot(root);
+    }
+
+    private String summaryText(int total, int running, int matched) {
+        String text = "共 " + total + " 个环境 · 运行中 " + running + " 个";
+        if (matched >= 0 && (matched != total || isFilterActive())) {
+            text += " · 匹配 " + matched + " 个";
+        }
+        return text;
+    }
+
+    private boolean isFilterActive() {
+        return !mSearchQuery.trim().isEmpty() || !"all".equals(mFilter);
+    }
+
+    private void updateChipStyles() {
+        for (int i = 0; i < mChipViews.size(); i++) {
+            boolean selected = mChipKeys.get(i).equals(mFilter);
+            TextView chip = mChipViews.get(i);
+            chip.setTextColor(selected ? Color.WHITE : TEXT);
+            chip.setBackground(rounded(selected ? ACCENT : CARD,
+                    selected ? Color.TRANSPARENT : BORDER, selected ? 0 : 1, 14));
+        }
+    }
+
+    private boolean matchesFilter(
+            AuroraProfileStore.EnvRecord rec, JSONObject profile, AuroraEnvStatus.State st) {
+        if (!"all".equals(mFilter)) {
+            if ("running".equals(mFilter)) {
+                if (!st.running) return false;
+            } else if ("phone".equals(mFilter)) {
+                if (!AuroraProfileStore.PERSONA_PHONE.equals(rec.persona)) return false;
+            } else if ("tablet".equals(mFilter)) {
+                if (!AuroraProfileStore.PERSONA_TABLET.equals(rec.persona)) return false;
+            } else if ("desktop".equals(mFilter)) {
+                if (!AuroraProfileStore.PERSONA_DESKTOP.equals(rec.persona)) return false;
+            }
+        }
+        String q = mSearchQuery.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return true;
+        StringBuilder hay = new StringBuilder();
+        hay.append(rec.name).append(' ')
+                .append(rec.envId).append(' ')
+                .append(rec.persona).append(' ')
+                .append(AuroraProfileStore.personaTitle(rec.persona)).append(' ')
+                .append(rec.template);
+        if (profile != null) {
+            hay.append(' ').append(profile.toString());
+            JSONObject persona = profile.optJSONObject("persona");
+            if (persona != null) {
+                JSONObject os = persona.optJSONObject("os");
+                if (os != null) {
+                    hay.append(' ').append(os.optString("name", ""))
+                            .append(' ').append(os.optString("version", ""));
+                }
+                JSONObject device = persona.optJSONObject("device");
+                if (device != null) {
+                    hay.append(' ').append(device.optString("brand", ""))
+                            .append(' ').append(device.optString("model", ""));
+                }
+                JSONObject screen = persona.optJSONObject("screen");
+                if (screen != null) {
+                    hay.append(' ').append(screen.optInt("width", 0)).append('x')
+                            .append(screen.optInt("height", 0));
+                }
+                hay.append(' ').append(persona.optString("timezone", ""));
+                JSONObject locale = persona.optJSONObject("locale");
+                if (locale != null) hay.append(' ').append(locale.optString("default", ""));
+            }
+        }
+        return hay.toString().toLowerCase(Locale.ROOT).contains(q);
+    }
+
+    /** 重建卡片区(搜索/筛选/状态变化时调用);顶部统计与卡片同源刷新。 */
+    private void refreshListCards() {
+        if (mListCards == null) return;
+        List<AuroraProfileStore.EnvRecord> records = mStore.list();
+        String lastActive = mStore.lastActiveEnv();
+        int runningCount = 0;
+        List<AuroraProfileStore.EnvRecord> shown = new ArrayList<>();
+        List<AuroraEnvStatus.State> shownStates = new ArrayList<>();
+        for (AuroraProfileStore.EnvRecord rec : records) {
+            AuroraEnvStatus.State st = AuroraEnvStatus.read(getFilesDir(), rec.envId);
+            if (st.running) runningCount++;
+            JSONObject profile = mStore.profileFor(rec);
+            if (matchesFilter(rec, profile, st)) {
+                shown.add(rec);
+                shownStates.add(st);
+            }
+        }
+        mLastStatusSig = statusSignature(records);
+        if (mSummaryView != null) {
+            mSummaryView.setText(summaryText(records.size(), runningCount, shown.size()));
+            mSummaryView.setTextColor(runningCount > 0 ? ACCENT : MUTED);
+        }
+        mListCards.removeAllViews();
+        if (shown.isEmpty()) {
+            TextView empty = text("没有匹配的环境，试试清空搜索或切回「全部」。", 13, MUTED,
+                    Typeface.NORMAL);
+            empty.setPadding(dp(4), dp(16), dp(4), dp(16));
+            empty.setContentDescription("无匹配环境");
+            mListCards.addView(empty);
+            return;
+        }
+        for (int i = 0; i < shown.size(); i++) {
+            AuroraProfileStore.EnvRecord rec = shown.get(i);
+            boolean active = rec.envId.equals(lastActive);
+            mListCards.addView(buildEnvCard(rec, active, shownStates.get(i)),
+                    lp(0, 0, 0, dp(12)));
+        }
     }
 
     private String statusSignature(List<AuroraProfileStore.EnvRecord> records) {
@@ -550,12 +742,26 @@ public class AuroraConsoleActivity extends Activity {
         addPersonaOption(group, radios, AuroraProfileStore.PERSONA_DESKTOP, defaultPersona);
         content.addView(group);
 
+        Button templateBtn = new Button(this);
+        templateBtn.setAllCaps(false);
+        templateBtn.setText("从模板或空白新建…");
+        templateBtn.setContentDescription("从模板或空白新建…");
+        templateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        templateBtn.setTextColor(ACCENT);
+        templateBtn.setBackground(rounded(CARD, BORDER, 1, 10));
+        templateBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        content.addView(templateBtn, lp(0, dp(12), 0, 0));
+
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("新建环境")
                 .setView(content)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("创建", null)
                 .create();
+        templateBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            showTemplateNewDialog();
+        });
         dialog.setOnShowListener(d -> {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 String name = nameInput.getText().toString();
@@ -570,6 +776,178 @@ public class AuroraConsoleActivity extends Activity {
                 dialog.dismiss();
                 Toast.makeText(this, "已创建环境", Toast.LENGTH_SHORT).show();
                 render();
+            });
+        });
+        dialog.show();
+    }
+
+    /**
+     * 二级新建对话框:从已保存的自定义模板或「空白」起点新建环境。老「新建环境」入口保持不变:
+     * 默认 persona 名称点「创建」的既有流程完全不受影响。
+     */
+    private void showTemplateNewDialog() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(8), dp(20), dp(4));
+
+        EditText nameInput = new EditText(this);
+        nameInput.setHint("环境名称");
+        nameInput.setContentDescription("模板新建环境名称");
+        nameInput.setText("我的环境 " + (mStore.list().size() + 1));
+        nameInput.setSingleLine(true);
+        nameInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        nameInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        content.addView(nameInput, lp(0, 0, 0, dp(12)));
+
+        TextView label = text("起点（空白 = 手机模板骨架，噪声全关、媒体设备归零、代理直连）",
+                13, TEXT, Typeface.BOLD);
+        content.addView(label, lp(0, 0, 0, dp(4)));
+
+        final List<RadioButton> radios = new ArrayList<>();
+        final List<JSONObject> templates = new ArrayList<>();
+        RadioGroup group = new RadioGroup(this);
+        group.setOrientation(RadioGroup.VERTICAL);
+        // 第 0 项:空白
+        RadioButton blankRadio = new RadioButton(this);
+        blankRadio.setId(View.generateViewId());
+        blankRadio.setText("空白（无指纹噪声）");
+        blankRadio.setTag("blank");
+        blankRadio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        blankRadio.setChecked(true);
+        group.addView(blankRadio);
+        radios.add(blankRadio);
+        templates.add(null);
+
+        JSONArray custom = mStore.customTemplates();
+        for (int i = 0; i < custom.length(); i++) {
+            JSONObject item = custom.optJSONObject(i);
+            if (item == null) continue;
+            String tplName = item.optString("name", "").trim();
+            if (tplName.isEmpty()) continue;
+            String persona = AuroraProfileStore.personaForTemplate(
+                    AuroraProfileStore.normalizeTemplate(item.optString("persona", "")));
+            RadioButton radio = new RadioButton(this);
+            radio.setId(View.generateViewId());
+            radio.setText("自定义模板：" + tplName + " · "
+                    + AuroraProfileStore.personaTitle(persona));
+            radio.setTag("custom:" + (templates.size() - 1));
+            radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            group.addView(radio);
+            radios.add(radio);
+            templates.add(item);
+        }
+        content.addView(group);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("从模板新建环境")
+                .setView(content)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("创建", null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String name = nameInput.getText().toString();
+                RadioButton chosen = null;
+                for (RadioButton r : radios) {
+                    if (r.isChecked()) {
+                        chosen = r;
+                        break;
+                    }
+                }
+                int index = radios.indexOf(chosen);
+                if (index <= 0) {
+                    String envId = mStore.createFromTemplate(
+                            name, AuroraProfileStore.PERSONA_PHONE, null, true);
+                    finishTemplateCreate(dialog, envId, false);
+                } else {
+                    JSONObject item = templates.get(index);
+                    JSONObject tpl = item.optJSONObject("profile");
+                    String persona = AuroraProfileStore.normalizePersona(
+                            item.optString("persona", ""));
+                    if (tpl == null) {
+                        Toast.makeText(this, "模板内容损坏，无法创建", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String envId = mStore.createFromTemplate(name, persona, tpl, false);
+                    finishTemplateCreate(dialog, envId, true);
+                }
+            });
+        });
+        dialog.show();
+    }
+
+    private void finishTemplateCreate(AlertDialog dialog, String envId, boolean fromCustom) {
+        if (envId == null) {
+            Toast.makeText(this, "创建环境失败，请重试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Log.i(TAG, "dialog created envId=" + envId + " fromCustomTemplate=" + fromCustom);
+        dialog.dismiss();
+        Toast.makeText(this, fromCustom ? "已从自定义模板创建环境" : "已创建空白起点环境",
+                Toast.LENGTH_SHORT).show();
+        render();
+    }
+
+    /** 编辑器内「另存为模板」:收集 → 校验 → sanitize → 写自定义模板(不进 registry/schema)。 */
+    private void showSaveAsTemplateDialog(AuroraEnvEditor editor) {
+        EditText nameInput = new EditText(this);
+        nameInput.setHint("模板名称（同名覆盖）");
+        nameInput.setContentDescription("模板名称");
+        nameInput.setSingleLine(true);
+        nameInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        nameInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        nameInput.setText(editor.editedName().isEmpty() ? "我的模板" : editor.editedName());
+        int pad = dp(16);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(pad, dp(8), pad, dp(4));
+        wrap.addView(nameInput, lp(0, 0, 0, 0));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("另存为模板")
+                .setMessage("把当前表单内容保存为自定义模板（不含环境 ID / 名称 / 槽位等实例字段）。")
+                .setView(wrap)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存模板", null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String tplName = nameInput.getText().toString().trim();
+                JSONObject collected;
+                try {
+                    collected = editor.collectProfile();
+                } catch (Exception e) {
+                    String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    Toast.makeText(this, "无法保存模板：" + msg, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                List<AuroraConsistencyValidator.Violation> violations =
+                        AuroraConsistencyValidator.validate(collected);
+                String errors = AuroraConsistencyValidator.firstErrorBlock(violations);
+                if (errors != null) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("无法保存模板：配置不一致")
+                            .setMessage(errors)
+                            .setPositiveButton("返回修改", null)
+                            .show();
+                    return;
+                }
+                AuroraConsistencyValidator.sanitize(collected);
+                JSONObject personaObj = collected.optJSONObject("persona");
+                String persona = AuroraProfileStore.normalizePersona(
+                        personaObj == null ? "" : personaObj.optString("class", ""));
+                String err = mStore.saveCustomTemplate(tplName, persona, collected);
+                if (err != null) {
+                    new AlertDialog.Builder(this)
+                            .setTitle("保存模板失败")
+                            .setMessage(err)
+                            .setPositiveButton("知道了", null)
+                            .show();
+                    return;
+                }
+                Log.i(TAG, "custom template saved name=" + tplName + " persona=" + persona);
+                dialog.dismiss();
+                Toast.makeText(this, "已保存模板：" + tplName, Toast.LENGTH_SHORT).show();
             });
         });
         dialog.show();
@@ -597,6 +975,11 @@ public class AuroraConsoleActivity extends Activity {
                         Log.i(TAG, "editor cancelled envId=" + rec.envId);
                         mEditing = null;
                         render();
+                    }
+
+                    @Override
+                    public void onSaveAsTemplateRequested(AuroraEnvEditor ed) {
+                        showSaveAsTemplateDialog(ed);
                     }
                 });
         mEditing = new EditorState(rec, editor);
@@ -732,7 +1115,7 @@ public class AuroraConsoleActivity extends Activity {
             Toast.makeText(this, "正在打开「" + rec.name + "」…", Toast.LENGTH_SHORT).show();
         }
         watchLaunchResult(rec.envId, rec.name, action, requestedAt);
-        render();
+        renderUnlessEditing("launch-request");
         return true;
     }
 
@@ -778,7 +1161,7 @@ public class AuroraConsoleActivity extends Activity {
                             + " slot=" + st.slot + " pid=" + st.pid);
                     Toast.makeText(AuroraConsoleActivity.this,
                             "已切换到「" + name + "」", Toast.LENGTH_SHORT).show();
-                    render();
+                    renderUnlessEditing("launch-ready");
                     return;
                 }
                 if (st.statusKnown && !st.running && fresh && !st.lastError.isEmpty()
@@ -789,7 +1172,7 @@ public class AuroraConsoleActivity extends Activity {
                             + " lastError=" + st.lastError);
                     Toast.makeText(AuroraConsoleActivity.this,
                             "打开「" + name + "」失败：" + st.lastError, Toast.LENGTH_LONG).show();
-                    render();
+                    renderUnlessEditing("launch-failed");
                     return;
                 }
                 if (now - requestedAt >= LAUNCH_TIMEOUT_MS) {
@@ -798,7 +1181,7 @@ public class AuroraConsoleActivity extends Activity {
                     Log.w(TAG, "env_wait_timeout envId=" + envId + " action=" + action);
                     Toast.makeText(AuroraConsoleActivity.this,
                             "等待「" + name + "」启动超时，请稍后重试", Toast.LENGTH_LONG).show();
-                    render();
+                    renderUnlessEditing("launch-timeout");
                     return;
                 }
                 mMainHandler.postDelayed(this, LAUNCH_POLL_INTERVAL_MS);

@@ -21,6 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       # 用 actionlint 校验工作流:表达式上下文(job 级 if 拿不到 matrix、Actions 无算术运算符)都靠它兜住
       - name: Lint workflows
         run: |
@@ -42,6 +48,19 @@ jobs:
 
       - name: Run ccache relay tests
         run: python3 -m unittest discover -s tools/tests -v
+
+      # AuroraFieldSpecs 纯 JVM 单测(注册表完整性 / 0027 accept_language 派生 / 归一化等),
+      # 不依赖 Android SDK 与设备;失败即非 0 退出。
+      - name: FieldSpecCheck (AuroraFieldSpecs JVM unit test)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/fieldspec/out
+          curl -fsSL --retry 3 -o /tmp/fieldspec/json.jar \
+            https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          javac -encoding UTF-8 -cp /tmp/fieldspec/json.jar -d /tmp/fieldspec/out \
+            console-java/AuroraFieldSpecs.java tools/console-smoke/FieldSpecCheck.java
+          java -cp /tmp/fieldspec/out:/tmp/fieldspec/json.jar \
+            org.chromium.chrome.browser.aurora.FieldSpecCheck
 
       - name: Validate schemas & sample profiles
         run: |
