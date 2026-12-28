@@ -418,16 +418,55 @@ def _scroll_top():
         swipe_content("up")
 
 
+def is_editor_snap(s):
+    """用编辑器锚点判断当前是否在环境编辑器(不依赖顶部「覆盖统计」是否在视口内)。"""
+    if s is None:
+        return False
+    if s.find("覆盖统计", True) or s.find("重置为模板", True) or s.find("另存为模板", True):
+        return True
+    if s.find("编辑环境", True, cls="TextView"):
+        return True
+    if s.find("取消编辑", True, cls="Button"):
+        return True
+    for n in s.nodes:
+        d = n.get("content-desc", "")
+        if d.startswith(("字段状态 ", "字段说明 ", "字段提示 ", "恢复默认 ")):
+            return True
+    return False
+
+
+def tap_cancel_editor(timeout=25):
+    """在编辑器内向下滚直到看到「取消编辑」并点击(按钮可能贴近底边,不用 find_scroll 的 93% 视口限制)。"""
+    hide_ime()
+    end = time.time() + timeout
+    prev = None
+    same = 0
+    while True:
+        s = Snap(raw_dump())
+        dismiss_anr(s)
+        n = s.find("取消编辑", True, cls="Button")
+        if n is not None and s.visible(n):
+            tap_node(n, 1.0)
+            return True
+        if time.time() > end:
+            return False
+        if s.xml == prev:
+            same += 1
+            if same >= 3:
+                return False
+        else:
+            same = 0
+            prev = s.xml
+        swipe_content("down")
+
+
 def ensure_list(tag="_state"):
     """把 Console 拉回环境列表页(必要时取消编辑器/关闭对话框/回顶部)。"""
     for i in range(6):
         s = snap("%s_%d" % (tag, i))
         dismiss_anr(s)
-        if s.find("覆盖统计", True):
-            n, s2 = find_scroll("取消编辑", cls="Button", start_dir="down", timeout=20)
-            if n:
-                tap_node(n, 1.0)
-            else:
+        if is_editor_snap(s):
+            if not tap_cancel_editor():
                 adb_shell("input keyevent KEYCODE_BACK")
                 time.sleep(0.8)
             continue
@@ -923,12 +962,27 @@ def stage_g_editor_inspect():
     ctx["languages_initial_shown"] = lang_txt
     check("G10", "语言列表 EditText 显示可编辑格式 en-SG,en-US,zh-CN(非 JSON 数组字面)", lang_txt == EXPECT_LANGS_DEFAULT_TEXT,
           "语言列表=" + str(lang_txt), "期望 %r 实际 %r (JSON 数组字面量泄漏到输入框)" % (EXPECT_LANGS_DEFAULT_TEXT, lang_txt))
-    # 色深 只读 24
-    color_view = agg_find(nodes, desc="色深", cls="TextView")
+    # 色深 只读 24(STORED 紧凑只读行: 值节点 desc=色深 可能为空文本, 值 24 也可能只出现在「固定 24…」说明/标签中)
+    color_views = [n for n in nodes if n.get("content-desc") == "色深" and "TextView" in n.get("class", "")]
+    color_view = next((n for n in color_views if (n.get("text") or "").strip()), None)
     color_edit = agg_find(nodes, desc="色深", cls="EditText")
     note_color = note_text(nodes, "色深")
-    check("G11", "color_depth(色深) 只读=24, 无输入框, 注明仅记录", color_view is not None and color_view.get("text") == "24" and color_edit is None and (note_color or "").startswith("仅记录："),
-          "text=24 note=" + str(note_color)[:40], "view=%s edit=%s note=%r" % (color_view.get("text") if color_view else None, bool(color_edit), note_color))
+    color_label = next((n.get("text", "") for n in nodes if (n.get("text", "") or "").startswith("色深 ")), "")
+    color_shown, color_src = "", ""
+    if color_view is not None:
+        color_shown, color_src = color_view.get("text", "").strip(), "value节点"
+    if not color_shown:
+        m = re.search(r"固定\s*(\d+)", note_color or "")
+        if m:
+            color_shown, color_src = m.group(1), "说明固定值"
+    if not color_shown:
+        m = re.search(r"\b(\d+)\b", color_label)
+        if m:
+            color_shown, color_src = m.group(1), "标签"
+    check("G11", "color_depth(色深) 只读=24, 无输入框, 注明仅记录",
+          color_shown == "24" and color_edit is None and (note_color or "").startswith("仅记录：") and (bool(color_views) or bool(color_label)),
+          "只读值=%s(来源:%s) note=%s" % (color_shown, color_src, str(note_color)[:40]),
+          "values=%s label=%r edit=%s note=%r" % ([n.get("text") for n in color_views], color_label, bool(color_edit), note_color))
     # 未生效字段灰显 + 原因
     gpu_v = agg_find(nodes, desc="GPU 厂商", cls="TextView")
     gpu_v_e = agg_find(nodes, desc="GPU 厂商", cls="EditText")
@@ -1086,9 +1140,7 @@ def stage_h_override_restore_reset():
               "Accept-Language=" + str(acc_txt), "期望 %r 实际 %r" % (EXPECT_ACCEPT_DEFAULT, acc_txt))
         shot("28_after_reset_lang")
     # 5) 取消(不保存)
-    n, s = find_scroll("取消编辑", cls="Button", start_dir="down")
-    if n:
-        tap_node(n, 0.9)
+    tap_cancel_editor()
     s = wait_for("Aurora 环境", timeout=10)
     s = snap("29_after_cancel")
     p = get_profile(ctx["env1"]) or {}
@@ -1229,9 +1281,7 @@ def stage_i_save_tpl_and_r5():
         check("I15", "重开编辑器: 语言列表显示 en-SG,zh,en 且 Accept-Language 正确", lt == "en-SG,zh,en" and at == EXPECT_SAVED_ACCEPT,
               "语言列表=%r accept=%r" % (lt, at), "期望 语言列表 'en-SG,zh,en' / accept %r; 实际 %r / %r" % (EXPECT_SAVED_ACCEPT, lt, at))
     shot("36_editor_after_save_lang")
-    n, s = find_scroll("取消编辑", cls="Button", start_dir="down")
-    if n:
-        tap_node(n, 0.9)
+    tap_cancel_editor()
     wait_for("Aurora 环境", timeout=10)
 
 
@@ -1408,10 +1458,12 @@ def stage_k_launch_callback():
     shot("52_editor_after_launch_callback")
     ne = s.find("环境名称", True, cls="EditText")
     cov = (s.find_pred(lambda x: x.get("content-desc") == "覆盖统计") or {}).get("text", "")
-    check("K5", "UI 仍停在编辑器(未被列表覆盖)且未保存输入保留(环境名称=%r, 覆盖统计=%s)" % (nm + "Z", cov),
-          bool(s.find("覆盖统计", True)) and ne is not None and ne.get("text") == nm + "Z" and cov == "模板：手机 · 已覆盖 2 项",
+    check("K5", "UI 仍停在编辑器(未被列表覆盖)且未保存输入保留(环境名称=%r)" % (nm + "Z"),
+          is_editor_snap(s) and ne is not None and ne.get("text") == nm + "Z",
           "name=%r cov=%r" % (ne.get("text") if ne else None, cov),
-          "name=%r cov=%r texts=%s" % (ne.get("text") if ne else None, cov, s.texts()[:12]))
+          "editor=%s name=%r cov=%r texts=%s" % (is_editor_snap(s), ne.get("text") if ne else None, cov, s.texts()[:12]))
+    check("K5B", "编辑器覆盖统计仍为 模板：手机 · 已覆盖 2 项(宽度+语言)", cov == "模板：手机 · 已覆盖 2 项",
+          cov, "cov=%r (当前 APK 未含 3c163853 时因代理端口误报可能为 3 项)" % cov)
     lines = logcat_save("launch-callback")
     full = logcat_all().splitlines()
     aur = [l for l in full if "AuroraConsole" in l]
@@ -1427,9 +1479,7 @@ def stage_k_launch_callback():
           "after skip lines=%d, env_list=0; 末尾=%s" % (len(after), str([x[-70:] for x in after[-3:]])),
           "idx_skip=%s env_list=%s" % (idx_skip, lst[-3:]))
     # 取消编辑器, 确认未保存的名称未落盘
-    n, s = find_scroll("取消编辑", cls="Button", start_dir="down")
-    if n:
-        tap_node(n, 0.9)
+    tap_cancel_editor()
     s = wait_for("Aurora 环境", timeout=12)
     s = snap("53_after_cancel")
     reg = load_reg() or {}
