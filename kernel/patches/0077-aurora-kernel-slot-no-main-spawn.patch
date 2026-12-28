@@ -1,0 +1,68 @@
+From 2baefd550b959a99c72621d86ae33ff489e724bf Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 05:20:00 +0000
+Subject: [PATCH] Aurora(0077): don't start the main browser process from slot
+ processes
+
+M2b dual-slot follow-up. ChromeDragAndDropBrowserDelegate calls
+updateClearCachedDataInterval() from its constructor (reached from
+ChromeTabbedActivity.onCreate) which goes through
+DropDataProviderUtils.setClearCachedDataIntervalMs() ->
+ContentResolver.call() on the app-level DropDataContentProvider. That
+provider is declared without android:process, so it is hosted in the
+default main process; from the slot browser processes (:env0/:env1)
+this cross-process call cold-starts the whole main Chromium browser
+process just to host one provider. Opening any environment therefore
+spawned an extra idle main browser process (full native lib + browser
+init), doubling browser memory and turning normal Chrome launch into a
+warm start (caught by dual-slot smoke: no browser process before warm
+normal Chrome launch).
+
+Skip the startup interval-config call when the caller is an Aurora env
+slot process (SplitCompatApplication.isAuroraEnvSlotProcess); the main
+process sets it itself when it starts, and on-demand drag image cache
+calls (cacheImageData/getCachedImage) from a slot still reach the
+provider when a drag actually happens.
+---
+ .../dragdrop/ChromeDragAndDropBrowserDelegate.java   | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeDragAndDropBrowserDelegate.java b/chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeDragAndDropBrowserDelegate.java
+index 485bd5d..f14bb29 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeDragAndDropBrowserDelegate.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/dragdrop/ChromeDragAndDropBrowserDelegate.java
+@@ -19,12 +19,14 @@ import android.view.View;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import org.chromium.base.ApiCompatibilityUtils;
++import org.chromium.base.ContextUtils;
+ import org.chromium.base.DeviceInfo;
+ import org.chromium.base.Log;
+ import org.chromium.base.ResettersForTesting;
+ import org.chromium.base.ThreadUtils;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.build.annotations.Nullable;
++import org.chromium.chrome.browser.base.SplitCompatApplication;
+ import org.chromium.chrome.browser.flags.ChromeFeatureList;
+ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+ import org.chromium.chrome.browser.tabwindow.TabWindowManager;
+@@ -205,6 +207,16 @@ public class ChromeDragAndDropBrowserDelegate implements DragAndDropBrowserDeleg
+     }
+ 
+     private static void updateClearCachedDataInterval() {
++        // Aurora(0077): 槽进程不在启动期跨进程唤醒主进程托管 provider。ChromeTabbedActivity
++        // 创建本 delegate 时会走到这里,经 DropDataProviderUtils -> ContentResolver.call()
++        // 访问 app 级 DropDataContentProvider;该 provider 未声明 android:process,默认宿主
++        // 是主进程,于是槽进程(:env0/:env1)每冷启一次环境 Activity 都会按需拉起整个主
++        // Chromium 浏览器进程(只挂一个 provider 却跑完整浏览器初始化并常驻),打开任一环境
++        // 就多出一份浏览器进程内存,普通 Chrome 也被动变成暖启动(双槽冒烟断言
++        // "no browser process before warm normal Chrome launch" 抓到的产品缺陷)。
++        // 这条调用只是设置拖拽缓存清理间隔,主进程自己启动时会设置;槽内真发生图片拖拽时
++        // cacheImageData/getCachedImage 仍按需经 provider 唤主进程,不在启动期白拉。
++        if (SplitCompatApplication.isAuroraEnvSlotProcess(ContextUtils.getProcessName())) return;
+         if (!UiAndroidFeatureList.sClankStartupOptimizationsUiAndroid.isEnabled()) {
+             DropDataProviderUtils.setClearCachedDataIntervalMs(getClearCachedDataIntervalMs());
+             return;
+-- 
+2.39.5
+
