@@ -1,0 +1,114 @@
+From d640b65882497d611b3dbcb4708c1bbdc6e29d17 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:02:01 +0000
+Subject: [PATCH] Aurora(0085): desktop screen avail/outer/viewport heights
+
+Desktop personas now report Windows-like vertical chrome instead of a
+full-screen viewport:
+- screen.cc: GetRect(available=true) subtracts a 48 CSS px taskbar on
+  desktop (mobile/tablet unchanged).
+- local_dom_window.cc: AuroraDesktopOuterSize() outerHeight subtracts the
+  same 48 px taskbar (maximized window stops at the taskbar).
+- web_frame_widget_impl.cc (0018c): desktop view_size subtracts 48 px
+  taskbar + 100 px browser chrome, so innerHeight < outerHeight == availHeight
+  < screen.height.
+---
+ .../renderer/core/frame/local_dom_window.cc   |  6 ++++
+ .../blink/renderer/core/frame/screen.cc       | 29 +++++++++++++++++++
+ .../core/frame/web_frame_widget_impl.cc       | 12 +++++++-
+ 3 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index 3b1f90a..dc1e536 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -1762,6 +1762,12 @@ int LocalDOMWindow::outerHeight() const {
+   int aurora_width = 0;
+   int aurora_height = 0;
+   if (AuroraDesktopOuterSize(&aurora_width, &aurora_height)) {
++    // Aurora(0085): a maximized desktop window stops at the taskbar, so
++    // outerHeight matches screen.availHeight (height - 48), not screen.height.
++    constexpr int kDesktopTaskbarHeightCss = 48;
++    if (aurora_height > kDesktopTaskbarHeightCss) {
++      aurora_height -= kDesktopTaskbarHeightCss;
++    }
+     return aurora_height;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index d52d337..70e5d8f 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -80,6 +80,29 @@ bool GetFingerprintScreenSize(int* width, int* height) {
+   return true;
+ }
+ 
++// Aurora(0085): desktop personas have a bottom taskbar, so availHeight is the
++// screen height minus 48 CSS px (availWidth stays full width). Mobile/tablet
++// keep the 0018 behaviour (avail == full screen, no taskbar offset).
++constexpr int kDesktopTaskbarHeightCss = 48;
++
++bool IsDesktopFingerprintPersona(const base::CommandLine* command_line) {
++  bool desktop = false;
++  if (command_line->HasSwitch(::switches::kFingerprintFormFactors)) {
++    desktop = command_line->GetSwitchValueASCII(
++                  ::switches::kFingerprintFormFactors) == "desktop";
++  }
++  if (command_line->HasSwitch(::switches::kFingerprintPlatform)) {
++    const std::string platform =
++        command_line->GetSwitchValueASCII(::switches::kFingerprintPlatform);
++    if (platform == "windows" || platform == "macos" || platform == "linux") {
++      desktop = true;
++    } else if (platform == "android") {
++      desktop = false;
++    }
++  }
++  return desktop;
++}
++
+ }  // namespace
+ 
+ Screen::Screen(LocalDOMWindow* window, int64_t display_id)
+@@ -220,6 +243,12 @@ gfx::Rect Screen::GetRect(bool available) const {
+     int width = 0;
+     int height = 0;
+     if (GetFingerprintScreenSize(&width, &height)) {
++      // Aurora(0085): available rect on desktop excludes the taskbar; the
++      // full-screen rect below is still returned for screen.width/height.
++      if (available && height > kDesktopTaskbarHeightCss &&
++          IsDesktopFingerprintPersona(base::CommandLine::ForCurrentProcess())) {
++        height -= kDesktopTaskbarHeightCss;
++      }
+       return gfx::Rect(0, 0, width, height);
+     }
+   }
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index 43c8484..eeb965e 100644
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -2436,11 +2436,21 @@ void WebFrameWidgetImpl::ApplyVisualPropertiesSizing(
+         // visualViewport.height are always below screen.height (matching a
+         // real device instead of exposing a viewport that covers the whole
+         // screen, which creepjs flags as hasVvpScreenRes). The page still
+-        // fits inside the real window; desktop personas keep the full height.
++        // fits inside the real window. Aurora(0085): desktop personas get the
++        // same treatment with a Windows-like bottom taskbar (48 CSS px) plus
++        // browser chrome (tabs + address bar, ~100 CSS px), so innerHeight is
++        // below outerHeight (height - 48) and screen.availHeight.
+         static constexpr int kMobileBrowserUiHeightCss = 84;
++        static constexpr int kDesktopTaskbarHeightCss = 48;
++        static constexpr int kDesktopBrowserChromeHeightCss = 100;
+         int view_height = emulated_height;
+         if (!is_desktop && emulated_height > kMobileBrowserUiHeightCss + 120) {
+           view_height = emulated_height - kMobileBrowserUiHeightCss;
++        } else if (is_desktop &&
++                   emulated_height > kDesktopTaskbarHeightCss +
++                                          kDesktopBrowserChromeHeightCss + 120) {
++          view_height = emulated_height - kDesktopTaskbarHeightCss -
++                        kDesktopBrowserChromeHeightCss;
+         }
+         params.view_size = gfx::Size(emulated_width, view_height);
+         params.screen_size = gfx::Size(emulated_width, emulated_height);
+-- 
+2.39.5
+

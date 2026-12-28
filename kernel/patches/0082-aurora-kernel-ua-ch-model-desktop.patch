@@ -1,0 +1,46 @@
+From ebaee08ace49474bf7f3554cf7a77fe6f513b6e5 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:59:40 +0000
+Subject: [PATCH] Aurora(0082): skip UA-CH model override on desktop platforms
+
+Windows/macOS/Linux UA-CH has no model; the platform block already
+clears metadata->model, but the trailing --fingerprint-device-model
+write put 'Desktop PC' back. Skip that write when the fingerprint
+platform is windows/macos/linux so Sec-CH-UA-Model and the high-entropy
+model value stay empty like real desktop Chrome. Android behavior is
+unchanged. (The desktop RTX 4060 Laptop GPU renderer wording is handled
+separately by the WebGL renderer patch.)
+---
+ .../common/user_agent/user_agent_metadata.cc     | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/blink/common/user_agent/user_agent_metadata.cc b/third_party/blink/common/user_agent/user_agent_metadata.cc
+index d63fb8d..8e8466f 100644
+--- a/third_party/blink/common/user_agent/user_agent_metadata.cc
++++ b/third_party/blink/common/user_agent/user_agent_metadata.cc
+@@ -489,7 +489,21 @@ void UpdateUserAgentMetadataFingerprint(UserAgentMetadata* metadata) {
+     }
+   }
+ 
+-  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintDeviceModel)) {
++  // Aurora(0082): Windows/macOS/Linux desktop UA-CH has no model (real desktop
++  // Chrome returns an empty Sec-CH-UA-Model / high-entropy model). Emitting
++  // "Desktop PC" here from --fingerprint-device-model is a giveaway; keep the
++  // platform block's cleared model on those platforms and only write the
++  // switch value on Android (or when no desktop platform is selected).
++  bool desktop_platform = false;
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
++    const std::string platform_value = base::ToLowerASCII(
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintPlatform));
++    desktop_platform = platform_value == "windows" ||
++                       platform_value == "macos" ||
++                       platform_value == "linux";
++  }
++  if (!desktop_platform &&
++      ungoogled::HasFingerprintSwitch(switches::kFingerprintDeviceModel)) {
+     metadata->model =
+         ungoogled::GetFingerprintSwitchValue(switches::kFingerprintDeviceModel);
+   }
+-- 
+2.39.5
+

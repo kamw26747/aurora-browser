@@ -49,7 +49,7 @@
       "ja-JP",
       "en-US"
     ],
-    "accept_language": "ja-JP,en-US;q=0.8",
+    "accept_language": "ja-JP,en-US;q=0.9,ja;q=0.8,en;q=0.7",
     "locale": {
       "default": "ja-JP",
       "calendar": "gregory",

@@ -1,0 +1,56 @@
+From d9187c2c89a443ec8ef411b29a74319f104626c6 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:59:59 +0000
+Subject: [PATCH] Aurora(0083): gate sensor spoofing to mobile/tablet personas
+
+Desktop personas still emitted spoofed accelerometer/gyroscope/
+orientation events because 0022's SpoofingActive() only checked
+--fingerprint-sensors and --disable-spoofing. Require mobile/tablet
+form-factors (explicit form-factors wins; when absent infer from
+--fingerprint-platform=android) so desktop personas do not expose
+sensor events.
+---
+ components/ungoogled/aurora_sensor_spoof.h | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/components/ungoogled/aurora_sensor_spoof.h b/components/ungoogled/aurora_sensor_spoof.h
+index 56f6835..910ce62 100644
+--- a/components/ungoogled/aurora_sensor_spoof.h
++++ b/components/ungoogled/aurora_sensor_spoof.h
+@@ -28,6 +28,7 @@
+ #include <string>
+ 
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "base/time/time.h"
+ #include "components/ungoogled/aurora_fingerprint_bridge.h"
+ #include "components/ungoogled/ungoogled_switches.h"
+@@ -119,7 +120,24 @@ inline bool SpoofingActive() {
+               .find("sensors") != std::string::npos) {
+     return false;
+   }
+-  return ungoogled::HasFingerprintSwitch(switches::kFingerprintSensors);
++  if (!ungoogled::HasFingerprintSwitch(switches::kFingerprintSensors)) {
++    return false;
++  }
++  // Aurora(0083): 只有 mobile/tablet 人格才有传感器;desktop 人格跑在
++  // Android 宿主上时不能继续伪造加速度/陀螺仪/方向事件(桌面浏览器不发
++  // DeviceOrientation/DeviceMotion/Generic Sensor 事件)。显式
++  // --fingerprint-form-factors 优先(form-factors=desktop 直接关闭);缺省
++  // 时按 --fingerprint-platform=android 判定,避免旧 profile 无形态开关。
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintFormFactors)) {
++    const std::string form_factors = base::ToLowerASCII(
++        ungoogled::GetFingerprintSwitchValue(switches::kFingerprintFormFactors));
++    return form_factors == "mobile" || form_factors == "tablet";
++  }
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
++    return base::ToLowerASCII(ungoogled::GetFingerprintSwitchValue(
++               switches::kFingerprintPlatform)) == "android";
++  }
++  return false;
+ }
+ 
+ // 传感器子密钥(64 hex;未启用时返回空串)。调用方缓存一次即可,
+-- 
+2.39.5
+

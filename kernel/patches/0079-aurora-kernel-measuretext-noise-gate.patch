@@ -1,0 +1,62 @@
+From f509360d1336baba08e6331c625105f4ae671907 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:56:01 +0000
+Subject: [PATCH] Aurora(0079): gate measureText noise on its own switch
+
+Patch 0014 applied the deterministic measureText scale factor whenever
+canvas image data noise was on (StaticBitmapImage::
+IsCanvasFingerprintNoiseEnabled()), so text_metrics.enabled in the
+Console was a fake switch: --fingerprinting-canvas-measuretext-noise
+was emitted but never read. Gate measureText() on kFingerprint +
+kFingerprintingCanvasMeasureTextNoise (and --disable-spoofing=canvas),
+leaving canvas image data noise to its own switch.
+---
+ .../canvas2d/base_rendering_context_2d.cc      | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 21b03f9..1bdabf5 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -17,6 +17,7 @@
+ #include "base/byte_size.h"
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+@@ -47,6 +48,7 @@
+ #include "cc/paint/record_paint_canvas.h"
+ #include "cc/paint/skia_paint_canvas.h"
+ #include "components/ungoogled/fingerprint_seed.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #include "components/viz/common/resources/transferable_resource.h"
+@@ -2383,8 +2385,20 @@ TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
+   // measureText() of the same text is stable, and an attacker cannot average
+   // the noise out by measuring many strings (which a per-string hash would
+   // allow). Empty text keeps exact zeros.
+-  if (text.length() > 0 &&
+-      StaticBitmapImage::IsCanvasFingerprintNoiseEnabled()) {
++  // Aurora(0079): gate measureText() on its own switch
++  // (--fingerprinting-canvas-measuretext-noise) instead of the canvas image
++  // data noise switch, so the Console text_metrics.enabled toggle is real.
++  // --disable-spoofing=canvas still turns the whole canvas surface off.
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  const bool measure_text_noise_enabled =
++      command_line->HasSwitch(switches::kFingerprint) &&
++      command_line->HasSwitch(
++          switches::kFingerprintingCanvasMeasureTextNoise) &&
++      !(command_line->HasSwitch(switches::kDisableSpoofing) &&
++        command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
++                .find("canvas") != std::string::npos);
++  if (text.length() > 0 && measure_text_noise_enabled) {
+     const uint32_t step =
+         ungoogled::fingerprint::SeedSelect("canvas:measuretext", 1000001u);
+     const double factor =
+-- 
+2.39.5
+

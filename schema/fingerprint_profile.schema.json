@@ -200,7 +200,13 @@
       "properties": {
         "camera": { "type": "string", "enum": ["none", "virtual:file", "virtual:pattern"] },
         "microphone": { "type": "string", "enum": ["none", "virtual:silence", "virtual:file"] },
-        "device_count": { "type": "integer", "minimum": 0, "maximum": 8 }
+        "device_count": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "audio_output_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8,
+          "description": "Aurora(0081): 扬声器上限(0036),缺省跟随 device_count"
+        }
       }
     },
     "network": {

@@ -1,0 +1,112 @@
+From 6a9b3fe120ed2cccbaa7c8b86957cdf424c53650 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 07:01:18 +0000
+Subject: [PATCH] Aurora(0084): wire persona.gpu.renderer via
+ --fingerprint-webgl-renderer
+
+Add --fingerprint-webgl-renderer to the ungoogled switch component and allow
+it through the renderer forwarding list and per-env whitelist (0001/0002/
+0003/0004b whitelists synced). GetActiveWebGLConfig() now exact-matches the
+switch value against UNMASKED_RENDERER_WEBGL in the active platform pool
+after the Pixel 8 / SM-X110 model pins, falling back to the seed pick when
+no entry matches. Windows pool already carries the RTX 4060 Laptop entry
+[11]; the Console desktop template and schema now use that pool string
+verbatim and Console render() emits persona.gpu.renderer.
+---
+ components/ungoogled/ungoogled_switches.cc    |  3 +++
+ components/ungoogled/ungoogled_switches.h     |  5 +++++
+ .../renderer_host/aurora_env_switches.cc      |  2 ++
+ .../renderer_host/render_process_host_impl.cc |  2 ++
+ .../modules/webgl/webgl_fingerprint.cc        | 20 +++++++++++++++++++
+ 5 files changed, 32 insertions(+)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index d35ed06..12cf060 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -98,6 +98,9 @@ const char kFingerprintBrandVersion[] = "fingerprint-brand-version";
+ // Specify the device model
+ const char kFingerprintDeviceModel[] = "fingerprint-device-model";
+ 
++// Aurora(0084): exact WebGL UNMASKED_RENDERER_WEBGL pool selector.
++const char kFingerprintWebglRenderer[] = "fingerprint-webgl-renderer";
++
+ // Specify the form factors (mobile | tablet | desktop): drives UA-CH
+ // Sec-CH-UA-Form-Factors and the Sec-CH-UA-Mobile flag.
+ const char kFingerprintFormFactors[] = "fingerprint-form-factors";
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 664f898..cf7dab2 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -42,6 +42,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintBrandVersion[];
+ // Specify the device model (UA-CH Sec-CH-UA-Model / navigator.userAgentData.model)
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceModel[];
+ 
++// Aurora(0084): exact UNMASKED_RENDERER_WEBGL to pick from the active
++// platform WebGL pool (e.g. a Windows ANGLE renderer string from
++// persona.gpu.renderer). Unmatched values fall back to the seed pick.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglRenderer[];
++
+ // Specify the form factors (UA-CH Sec-CH-UA-Form-Factors / navigator.userAgentData
+ // high-entropy "formFactors"): mobile | tablet | desktop. Omitted = keep native.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFormFactors[];
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 15abaf1..2c500a2 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -32,6 +32,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintBrand,
+     switches::kFingerprintBrandVersion,
+     switches::kFingerprintDeviceModel,
++    // Aurora(0084): WebGL renderer 精确选择(渲染进程消费)。
++    switches::kFingerprintWebglRenderer,
+     switches::kFingerprintFormFactors,
+     switches::kFingerprintDeviceScaleFactor,
+     switches::kFingerprintHardwareConcurrency,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index cfc0538..b77accd 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4083,6 +4083,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintBrand,
+       switches::kFingerprintBrandVersion,
+       switches::kFingerprintDeviceModel,
++      // Aurora(0084): WebGL renderer selector (renderer process consumes).
++      switches::kFingerprintWebglRenderer,
+       switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+index 294ab38..4a282de 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+@@ -79,6 +79,26 @@ const WebGLConfig* GetActiveWebGLConfig() {
+     }
+   }
+ 
++  // Aurora(0084): exact UNMASKED_RENDERER_WEBGL match against the active
++  // platform pool, driven by --fingerprint-webgl-renderer (Console
++  // persona.gpu.renderer). Keeps the declared GPU and WebGL parameters in
++  // lockstep instead of letting the seed pick a different card. Runs after
++  // the Pixel 8 / SM-X110 model pins above so those stay untouched; a value
++  // that matches no pool entry falls back to the seed pick below.
++  if (command_line->HasSwitch(::switches::kFingerprintWebglRenderer)) {
++    const std::string renderer = command_line->GetSwitchValueASCII(
++        ::switches::kFingerprintWebglRenderer);
++    if (!renderer.empty()) {
++      for (const WebGLConfig& config : configs) {
++        for (const auto& entry : config.gl1.str) {
++          if (entry.pname == 0x9246 && renderer == entry.value) {
++            return &config;
++          }
++        }
++      }
++    }
++  }
++
+   // Aurora: the seed is a hex string derived by the Console, not a decimal
+   // int. Upstream's StringToUint64() would yield 0 and always pick config[0].
+   // SeedSelect() folds (label, seed) into the pool index, domain-separated
+-- 
+2.39.5
+

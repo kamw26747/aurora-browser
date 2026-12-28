@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -80,6 +81,10 @@ final class AuroraEnvSwitches {
             deviceModel = clean(deviceModel);
             if (!deviceModel.isEmpty()) lines.add("--fingerprint-device-model=" + deviceModel);
         }
+        String gpuRenderer = clean(gpu.optString("renderer", ""));
+        if (!gpuRenderer.isEmpty()) {
+            lines.add("--fingerprint-webgl-renderer=" + gpuRenderer);
+        }
         lines.add("--fingerprint-screen-width=" + cssPixels(screenWidth, dpr));
         lines.add("--fingerprint-screen-height=" + cssPixels(screenHeight, dpr));
         lines.add("--fingerprint-device-scale-factor=" + formatDecimal(dpr));
@@ -103,12 +108,22 @@ final class AuroraEnvSwitches {
                 if (!v.isEmpty()) languages.add(v);
             }
         }
+        String localeDefault = clean(locale.optString("default", ""));
         if (!languages.isEmpty()) {
             lines.add("--fingerprint-language=" + String.join(",", languages));
-        } else {
-            String localeDefault = clean(locale.optString("default", ""));
-            if (!localeDefault.isEmpty()) {
-                lines.add("--fingerprint-language=" + localeDefault);
+        } else if (!localeDefault.isEmpty()) {
+            lines.add("--fingerprint-language=" + localeDefault);
+        }
+        // Kernel 0027 derives Accept-Language from --fingerprint-language with
+        // its own deterministic q ladder; persona.accept_language is a derived
+        // display/validation field, so keep it in lockstep with that algorithm.
+        String acceptLanguage = acceptLanguageOf(languages, localeDefault);
+        if (!acceptLanguage.isEmpty()) {
+            try {
+                persona.put("accept_language", acceptLanguage);
+            } catch (JSONException e) {
+                // acceptLanguage is a non-null String, so this cannot happen.
+                throw new IllegalArgumentException("写入 accept_language 失败", e);
             }
         }
 
@@ -127,7 +142,8 @@ final class AuroraEnvSwitches {
         int[] counts = mediaCountsOf(media, deviceCount);
         lines.add("--fingerprint-media-video-count=" + counts[0]);
         lines.add("--fingerprint-media-audio-count=" + counts[1]);
-        lines.add("--fingerprint-media-audio-output-count=" + mediaOutputCountOf(deviceCount));
+        lines.add("--fingerprint-media-audio-output-count="
+                + mediaOutputCountOf(media, deviceCount));
 
         JSONObject noise = optObject(profile, "noise");
         JSONObject canvas = optObject(noise, "canvas2d");
@@ -195,11 +211,74 @@ final class AuroraEnvSwitches {
         return new int[] {videoCap, audioCap};
     }
 
-    private static int mediaOutputCountOf(int deviceCount) {
+    /**
+     * 0036 扬声器数量上限:可通过 media.audio_output_count 独立指定,缺省仍跟随
+     * device_count(向后兼容旧 profile)。
+     */
+    private static int mediaOutputCountOf(JSONObject media, int deviceCount) {
         if (deviceCount < 0 || deviceCount > 8) {
             throw new IllegalArgumentException("device_count 超出范围 0..8: " + deviceCount);
         }
-        return deviceCount;
+        if (!media.has("audio_output_count") || media.isNull("audio_output_count")) {
+            return deviceCount;
+        }
+        int outputCount = media.optInt("audio_output_count", -1);
+        if (outputCount < 0 || outputCount > 8) {
+            throw new IllegalArgumentException(
+                    "audio_output_count 超出范围 0..8: " + media.opt("audio_output_count"));
+        }
+        return outputCount;
+    }
+
+
+    /**
+     * Derives the Accept-Language header value from languages using the exact
+     * same deterministic q ladder as kernel patch 0027
+     * (BuildAuroraAcceptLanguageHeader): at most 4 tags, first tag bare,
+     * subsequent tags/base languages/q=0.9... step down to 0.2, then en-US/en
+     * fallbacks, deduplicated in order.
+     */
+    static String acceptLanguageOf(List<String> languages, String localeDefault) {
+        List<String> tags = new ArrayList<>(4);
+        if (languages != null) {
+            for (String raw : languages) {
+                String tag = clean(raw);
+                if (!tag.isEmpty() && tags.size() < 4) tags.add(tag);
+            }
+        }
+        if (tags.isEmpty()) {
+            String fallback = clean(localeDefault);
+            if (!fallback.isEmpty()) tags.add(fallback);
+        }
+        if (tags.isEmpty()) return "";
+        List<String> seen = new ArrayList<>();
+        StringBuilder header = new StringBuilder();
+        int qTenths = 9;
+        for (String tag : tags) {
+            qTenths = appendAcceptLanguageToken(header, seen, tag, qTenths);
+        }
+        for (String tag : tags) {
+            int dash = tag.indexOf('-');
+            if (dash > 0) {
+                qTenths = appendAcceptLanguageToken(
+                        header, seen, tag.substring(0, dash), qTenths);
+            }
+        }
+        qTenths = appendAcceptLanguageToken(header, seen, "en-US", qTenths);
+        appendAcceptLanguageToken(header, seen, "en", qTenths);
+        return header.toString();
+    }
+
+    private static int appendAcceptLanguageToken(
+            StringBuilder header, List<String> seen, String tag, int qTenths) {
+        if (seen.contains(tag)) return qTenths;
+        seen.add(tag);
+        if (header.length() == 0) {
+            header.append(tag);
+            return qTenths;
+        }
+        header.append(',').append(tag).append(";q=0.").append(qTenths);
+        return qTenths > 2 ? qTenths - 1 : qTenths;
     }
 
     static String formFactorsOf(String personaClass) {
