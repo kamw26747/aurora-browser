@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.environ.get("FP_OUT", "/tmp/fp-verify-out")
@@ -145,7 +146,48 @@ SCENARIOS = [
     ("S6", dict(MOBILE, model="SM-X110", screen_w=800, screen_h=1280, dpr="1.5"), {}),
     ("S7", dict(MOBILE, model="Pixel 7", screen_w=412, screen_h=915, dpr="2.625"), {}),
     ("S8", dict(video=0, audio=0, audio_out=1), {}),
+    ("S9", dict(screen_w=2560, screen_h=1440, dpr="1.25"), {}),
 ]
+
+ALLOW_TEXTS = (
+    "Allow", "ALLOW", "While using the app", "Only this time",
+    "Allow all", "Allow on every visit",
+    "\u5141\u8bb8", "\u4ec5\u5728\u4f7f\u7528\u8be5\u5e94\u7528\u65f6\u5141\u8bb8", "\u4ec5\u9650\u8fd9\u4e00\u6b21",
+)
+
+
+def accept_permission():
+    """Dump the current UI and tap an Allow-style button if a permission dialog is up."""
+    d = sh("uiautomator dump /sdcard/fp_ui.xml >/dev/null 2>&1; cat /sdcard/fp_ui.xml 2>/dev/null", timeout=45).stdout
+    if not d or "<node" not in d:
+        return ("", None, None, [])
+    i = d.find("<?xml")
+    if i < 0:
+        i = d.find("<hierarchy")
+    try:
+        root = ET.fromstring(d[i:])
+    except Exception:
+        return ("", None, None, [])
+    texts = []
+    cand = None
+    for n in root.iter("node"):
+        t = (n.get("text") or "").strip()
+        rid = n.get("resource-id") or ""
+        if t:
+            texts.append(t)
+        if cand is None and t in ALLOW_TEXTS:
+            cand = (t, n)
+        elif cand is None and "permission_allow" in rid:
+            cand = (rid, n)
+    if cand is None:
+        return ("", None, None, texts)
+    m = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", cand[1].get("bounds") or "")
+    if not m:
+        return ("", None, None, texts)
+    x = (int(m.group(1)) + int(m.group(3))) // 2
+    y = (int(m.group(2)) + int(m.group(4))) // 2
+    sh("input tap %d %d" % (x, y))
+    return (cand[0], x, y, texts)
 
 
 def write_dev(rel_remote, content, uid, mode="600"):
@@ -301,13 +343,41 @@ def run_one(name, opts, extra, uid):
 
     t0 = time.time()
     got = False
-    while time.time() - t0 < 150:
+    tapped = 0
+    shot = False
+    last_tap = 0.0
+    while time.time() - t0 < 170:
         if os.path.exists(res_path) and os.path.getsize(res_path) > 100:
             time.sleep(0.5)
             got = True
             break
-        time.sleep(2)
-    log("result %s after %.1fs" % ("OK" if got else "MISSING", time.time() - t0))
+        elapsed = time.time() - t0
+        if extra.get("gum") and time.time() - last_tap > 1.6:
+            try:
+                hit = accept_permission()
+            except Exception as e:
+                hit = ("err:%r" % e, None, None, [])
+            if hit and hit[1] is not None:
+                tapped += 1
+                last_tap = time.time()
+                log("tap#%d button=%r at (%d,%d) t=%.1fs texts=%s" % (
+                    tapped, hit[0], hit[1], hit[2], elapsed,
+                    json.dumps(hit[3][:15], ensure_ascii=False)))
+                time.sleep(1.0)
+                continue
+            if elapsed > 5 and not shot:
+                shot = True
+                try:
+                    sp = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=40)
+                    if sp.returncode == 0 and len(sp.stdout) > 1000:
+                        with open(os.path.join(OUT, "screen_%s.png" % name), "wb") as f:
+                            f.write(sp.stdout)
+                    log("screenshot bytes=%d ui_texts=%s" % (
+                        len(sp.stdout), json.dumps((hit[3] if hit else [])[:30], ensure_ascii=False)))
+                except Exception as e:
+                    log("screenshot failed %r" % e)
+        time.sleep(1.2)
+    log("result %s after %.1fs (taps=%d)" % ("OK" if got else "MISSING", time.time() - t0, tapped))
 
     try:
         lc = adb("logcat", "-d", "-v", "time", "-t", "4000", timeout=60).stdout
@@ -387,6 +457,12 @@ def write_summary():
             "canvasImageHash": tm.get("canvasImageHash"),
             "sensor_events": se.get("events"), "sensor_generic": se.get("generic"),
             "sensor_supported": se.get("supported"),
+            "fonts_fallback": fm.get("fallback"), "fonts_nz": fm.get("nz"),
+            "fonts_render_baseline": fm.get("renderBaseline"),
+            "perms_after_audio": r.get("permissionsAfterAudio"),
+            "perms_after_video": r.get("permissionsAfterVideo"),
+            "media_devices_after": (md.get("enumerateAfter") or {}).get("devices"),
+            "media_devices_final": (md.get("enumerateFinal") or {}).get("devices"),
         }
         summary["scenarios"][name] = entry
         lines.append("\n[%s]" % name)
@@ -410,6 +486,14 @@ def write_summary():
         lines.append("  fonts baseline=%s" % json.dumps(fm.get("baseline")))
         lines.append("  text sum=%r widths=%s img=%s" % (tm.get("sum"), json.dumps(tm.get("widths")), tm.get("canvasImageHash")))
         lines.append("  sensors events=%s generic=%s" % (json.dumps(se.get("events")), json.dumps(se.get("generic"))))
+        fb = fm.get("fallback") or {}
+        lines.append("  fonts detected=%s" % json.dumps(sorted([k for k, v in fb.items() if isinstance(v, dict) and v.get("detected")])))
+        lines.append("  fonts fallback=%s" % json.dumps(fb))
+        lines.append("  fonts render=%s nz=%s renderBaseline=%s" % (json.dumps(fm.get("render")), json.dumps(fm.get("nz")), json.dumps(fm.get("renderBaseline"))))
+        if md.get("gumAudio") is not None:
+            lines.append("  perms afterAudio=%s afterVideo=%s" % (json.dumps(r.get("permissionsAfterAudio")), json.dumps(r.get("permissionsAfterVideo"))))
+            lines.append("  media devices after=%s" % json.dumps([(d.get("kind"), d.get("label"), d.get("deviceIdLen")) for d in ((md.get("enumerateAfter") or {}).get("devices") or [])]))
+            lines.append("  media devices final=%s" % json.dumps([(d.get("kind"), d.get("label"), d.get("deviceIdLen")) for d in ((md.get("enumerateFinal") or {}).get("devices") or [])]))
     with open(os.path.join(OUT, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     with open(os.path.join(OUT, "verify_summary.txt"), "w") as f:

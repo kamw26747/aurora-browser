@@ -193,7 +193,11 @@
   }
 
   function fontProbe() {
-    var out = { check: {}, width: {}, render: {}, baseline: {} };
+    // fp-verify-2: a family "exists" only if `"Fam", generic` changes the measured width
+    // relative to the generic baseline (CreepJS-style missing-font baseline). Raw
+    // single-family widths can't tell Roboto from the default sans; document.fonts.check
+    // returns true for any unknown family, so it is recorded for reference only.
+    var out = { check: {}, width: {}, fallback: {}, render: {}, nz: {}, baseline: {}, renderBaseline: {} };
     var c = document.createElement('canvas');
     c.width = 480; c.height = 72;
     var ctx = c.getContext('2d');
@@ -201,22 +205,39 @@
     ctx.font = '40px sans-serif'; out.baseline.sans = ctx.measureText(text).width;
     ctx.font = '40px serif'; out.baseline.serif = ctx.measureText(text).width;
     ctx.font = '40px monospace'; out.baseline.monospace = ctx.measureText(text).width;
+    function renderOf(fontSpec) {
+      ctx.clearRect(0, 0, 480, 72);
+      ctx.fillStyle = '#2a6fb0';
+      ctx.textBaseline = 'alphabetic';
+      try { ctx.font = fontSpec; ctx.fillText('Aurora 0123 mmmWWQ @#%', 4, 54); } catch (e) { return { hash: 'err:' + errStr(e), nz: -1 }; }
+      var d = null;
+      try { d = ctx.getImageData(0, 0, 480, 72).data; } catch (e) { return { hash: null, nz: -1 }; }
+      var nz = 0;
+      for (var k = 3; k < d.length; k += 4) { if (d[k] !== 0) nz++; }
+      return { hash: hashPixels(d), nz: nz };
+    }
+    out.renderBaseline.sans = renderOf('40px sans-serif');
+    out.renderBaseline.serif = renderOf('40px serif');
+    out.renderBaseline.monospace = renderOf('40px monospace');
     for (var i = 0; i < FONT_CANDIDATES.length; i++) {
       var fam = FONT_CANDIDATES[i];
       try { out.check[fam] = document.fonts.check('16px "' + fam + '"'); }
       catch (e) { out.check[fam] = 'err:' + errStr(e); }
-      ctx.clearRect(0, 0, 480, 72);
-      var w = null;
-      try { ctx.font = '40px "' + fam + '"'; w = ctx.measureText(text).width; }
-      catch (e) { w = -1; }
-      out.width[fam] = w;
-      ctx.clearRect(0, 0, 480, 72);
-      ctx.fillStyle = '#000';
-      ctx.textBaseline = 'alphabetic';
-      try { ctx.font = '40px "' + fam + '"'; ctx.fillText('Aurora 0123 mmmWWQ', 4, 54); } catch (e) {}
-      var px = null;
-      try { px = ctx.getImageData(0, 0, 480, 72).data; } catch (e) {}
-      out.render[fam] = px ? hashPixels(px) : null;
+      var fb = {};
+      var spec = '40px "' + fam + '"';
+      try {
+        ctx.font = spec; out.width[fam] = ctx.measureText(text).width;
+        ctx.font = '40px "' + fam + '", monospace'; fb.mono = ctx.measureText(text).width;
+        ctx.font = '40px "' + fam + '", sans-serif'; fb.sans = ctx.measureText(text).width;
+        ctx.font = '40px "' + fam + '", serif'; fb.serif = ctx.measureText(text).width;
+        fb.monoDiff = Math.abs(fb.mono - out.baseline.monospace);
+        fb.sansDiff = Math.abs(fb.sans - out.baseline.sans);
+        fb.serifDiff = Math.abs(fb.serif - out.baseline.serif);
+        fb.detected = (fb.monoDiff > 0.05) || (fb.sansDiff > 0.05) || (fb.serifDiff > 0.05);
+      } catch (e) { fb.error = errStr(e); }
+      out.fallback[fam] = fb;
+      var rr = renderOf(spec);
+      out.render[fam] = rr.hash; out.nz[fam] = rr.nz;
     }
     return out;
   }
@@ -254,7 +275,11 @@
 
   async function probeSensors(ms) {
     var r = {
-      events: { deviceorientation: 0, devicemotion: 0, deviceorientationabsolute: 0 },
+      events: {
+        deviceorientation: { count: 0, nonNull: 0, first: null },
+        devicemotion: { count: 0, nonNull: 0, first: null },
+        deviceorientationabsolute: { count: 0, nonNull: 0, first: null }
+      },
       generic: {}, supported: {},
       requestPermission: {
         DeviceOrientationEvent: (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'),
@@ -283,9 +308,30 @@
         live.push({ n: n, s: s, acc: acc });
       } catch (e) { r.generic[n] = { start_error: errStr(e) }; }
     }
-    var ono = function () { r.events.deviceorientation++; };
-    var onm = function () { r.events.devicemotion++; };
-    var ona = function () { r.events.deviceorientationabsolute++; };
+    var ono = function (e) {
+      var d = r.events.deviceorientation; d.count++;
+      if (e.alpha !== null || e.beta !== null || e.gamma !== null) d.nonNull++;
+      if (d.first === null) d.first = { alpha: e.alpha, beta: e.beta, gamma: e.gamma, absolute: e.absolute, isTrusted: e.isTrusted };
+    };
+    var onm = function (e) {
+      var d = r.events.devicemotion; d.count++;
+      var a = e.acceleration, g = e.accelerationIncludingGravity, rr = e.rotationRate;
+      var has = !!(a && (a.x !== null || a.y !== null || a.z !== null)) ||
+                !!(g && (g.x !== null || g.y !== null || g.z !== null)) ||
+                !!(rr && (rr.alpha !== null || rr.beta !== null || rr.gamma !== null));
+      if (has) d.nonNull++;
+      if (d.first === null) d.first = {
+        acceleration: a ? { x: a.x, y: a.y, z: a.z } : null,
+        gravity: g ? { x: g.x, y: g.y, z: g.z } : null,
+        rotationRate: rr ? { alpha: rr.alpha, beta: rr.beta, gamma: rr.gamma } : null,
+        interval: e.interval, isTrusted: e.isTrusted
+      };
+    };
+    var ona = function (e) {
+      var d = r.events.deviceorientationabsolute; d.count++;
+      if (e.alpha !== null || e.beta !== null || e.gamma !== null) d.nonNull++;
+      if (d.first === null) d.first = { alpha: e.alpha, beta: e.beta, gamma: e.gamma, absolute: e.absolute, isTrusted: e.isTrusted };
+    };
     window.addEventListener('deviceorientation', ono);
     window.addEventListener('devicemotion', onm);
     window.addEventListener('deviceorientationabsolute', ona);
@@ -309,7 +355,7 @@
   }
 
   async function main() {
-    var r = { scenario: NAME, startedAt: new Date().toISOString(), probeVersion: 'fp-verify-1' };
+    var r = { scenario: NAME, startedAt: new Date().toISOString(), probeVersion: 'fp-verify-2' };
     r.basics = unwrap(await safe(collectBasics));
     r.uach = unwrap(await safe(collectUACH));
     r.screen = unwrap(await safe(screenInfo));
@@ -317,9 +363,12 @@
     r.media = {};
     r.media.enumerate = unwrap(await safe(enumerate));
     if (DO_GUM) {
-      r.media.gumAudio = await safe(function () { return withTimeout(gumAudio(), 15000, 'gumAudio'); });
+      r.media.gumAudio = await safe(function () { return withTimeout(gumAudio(), 20000, 'gumAudio'); });
       r.media.enumerateAfter = unwrap(await safe(enumerate));
-      r.media.gumVideo = await safe(function () { return withTimeout(gumVideo(), 12000, 'gumVideo'); });
+      r.permissionsAfterAudio = await safe(permStates);
+      r.media.gumVideo = await safe(function () { return withTimeout(gumVideo(), 18000, 'gumVideo'); });
+      r.media.enumerateFinal = unwrap(await safe(enumerate));
+      r.permissionsAfterVideo = await safe(permStates);
     }
     r.webgl = unwrap(await safe(webglInfo));
     r.fonts = unwrap(await safe(fontProbe));

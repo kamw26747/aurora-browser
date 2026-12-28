@@ -85,7 +85,7 @@ jobs:
           node --check .github/verify/fp-verify/probe.js
           echo "syntax OK"
 
-      - name: Run emulator + probe scenarios S0~S8
+      - name: Run emulator + probe scenarios S0~S9
         id: emulator
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: 38
