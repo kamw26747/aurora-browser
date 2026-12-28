@@ -473,6 +473,18 @@ final class AuroraEnvEditor {
 
     private static String displayValue(AuroraFieldSpecs.Spec spec, Object v) {
         if (v == null || v == JSONObject.NULL) return "";
+        // 语言列表等数组字段在输入框中显示为逗号分隔串(避免 JSONArray.toString 把 ["en-SG","en-US"] 字面量泄漏进 EditText)。
+        if (v instanceof JSONArray) {
+            JSONArray arr = (JSONArray) v;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < arr.length(); i++) {
+                String item = arr.optString(i, "").trim();
+                if (item.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(',');
+                sb.append(item);
+            }
+            return sb.toString();
+        }
         if (spec.path.equals("network.proxy.port")) {
             double d = asDouble(v, 0);
             return d > 0 ? String.valueOf((long) d) : "";
@@ -517,7 +529,10 @@ final class AuroraEnvEditor {
 
     private boolean isOverridden(FieldUi ui) {
         if (!ui.spec.templateTracked) return false;
-        String def = AuroraFieldSpecs.normalizeForCompare(ui.spec, defaultValue(ui.spec));
+        // 默认值经 displayValue 转成与输入框一致的展示串(如 languages JSONArray→"a,b,c")再比较,
+        // 否则干净模板的数组默认值会被 String.valueOf(JSONArray) 误判为覆盖。
+        String def = AuroraFieldSpecs.normalizeForCompare(
+                ui.spec, displayValue(ui.spec, defaultValue(ui.spec)));
         String cur = currentValueForCompare(ui);
         return !def.equals(cur);
     }

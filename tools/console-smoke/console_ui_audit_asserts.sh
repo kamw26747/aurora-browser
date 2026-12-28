@@ -119,6 +119,14 @@ require_anchors "editor: 整页重置为模板(跳过未生效字段)" "$F_EDITO
   'reset.setOnClickListener(v -> resetToTemplate())' \
   'private void resetToTemplate()'
 
+require_anchors "editor: 语言列表显示值 JSONArray→逗号拼接(displayValue)" "$F_EDITOR" \
+  'if (v instanceof JSONArray)' \
+  "if (sb.length() > 0) sb.append(',');" \
+  'String item = arr.optString(i, "").trim();'
+
+require_anchors "editor: 覆盖判定默认值按展示串比较(与输入框回读一致)" "$F_EDITOR" \
+  'ui.spec, displayValue(ui.spec, defaultValue(ui.spec)));'
+
 # ---------------------------------------------------------------- 只读 / 灰显
 require_anchors "registry: accept_language 为 DERIVED 只读派生" "$F_SPECS" \
   'derived("persona.accept_language",' \
