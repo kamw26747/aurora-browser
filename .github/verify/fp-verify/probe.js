@@ -242,6 +242,22 @@
     return out;
   }
 
+  async function localFontCheck() {
+    // fp-verify-3: `new FontFace(name, 'local("Fam")')` resolves through the same
+    // platform font lookup as CSS font-family, but rejects when the family is absent,
+    // so unlike measureText fallback it can tell "family resolved" from "fell back".
+    var out = {};
+    for (var i = 0; i < FONT_CANDIDATES.length; i++) {
+      var fam = FONT_CANDIDATES[i];
+      try {
+        var ff = new FontFace('fp-local-' + i, 'local("' + fam.replace(/"/g, '') + '")');
+        await ff.load();
+        out[fam] = { status: ff.status, family: ff.family };
+      } catch (e) { out[fam] = { status: 'error', error: errStr(e) }; }
+    }
+    return out;
+  }
+
   function textMetricProbe() {
     var c = document.createElement('canvas');
     var ctx = c.getContext('2d');
@@ -355,7 +371,7 @@
   }
 
   async function main() {
-    var r = { scenario: NAME, startedAt: new Date().toISOString(), probeVersion: 'fp-verify-2' };
+    var r = { scenario: NAME, startedAt: new Date().toISOString(), probeVersion: 'fp-verify-3' };
     r.basics = unwrap(await safe(collectBasics));
     r.uach = unwrap(await safe(collectUACH));
     r.screen = unwrap(await safe(screenInfo));
@@ -372,6 +388,7 @@
     }
     r.webgl = unwrap(await safe(webglInfo));
     r.fonts = unwrap(await safe(fontProbe));
+    r.fonts.local = unwrap(await safe(localFontCheck));
     r.textMetrics = unwrap(await safe(textMetricProbe));
     r.sensors = unwrap(await safe(function () { return probeSensors(SENSOR_MS); }));
     r.endedAt = new Date().toISOString();

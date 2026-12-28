@@ -219,6 +219,12 @@ def wait_boot():
     sh("settings put global animator_duration_scale 0")
     sh("settings put system screen_off_timeout 1800000")
     sh("svc power stayon true")
+    # fp-verify-3: keep system ANR/crash dialogs ("Pixel Launcher isn't responding")
+    # from covering the Chrome permission dialog on a loaded runner.
+    sh("settings put global hide_error_dialogs 1")
+    sh("settings put secure anr_show_background 0")
+    sh("settings put global show_first_crash_dialog 0")
+    log("error dialogs hidden: hide_error_dialogs=" + sh("settings get global hide_error_dialogs").stdout.strip())
 
 
 def main():
@@ -268,6 +274,21 @@ def main():
         log("app uid=" + uid)
         adb("reverse", "tcp:%d" % PORT, "tcp:%d" % PORT, check=True)
         log("adb reverse set")
+        # fp-verify-3: record the emulator's Android font config to explain which
+        # whitelisted Windows family names FontConfig can actually resolve.
+        try:
+            fx = sh("cat /system/etc/fonts.xml 2>/dev/null || cat /system/etc/fonts.xml", timeout=60).stdout
+            with open(os.path.join(OUT, "device_fonts.xml"), "w") as f:
+                f.write(fx)
+            with open(os.path.join(OUT, "device_fonts_aliases.txt"), "w") as f:
+                for line in fx.splitlines():
+                    if "<alias" in line or "<family" in line:
+                        f.write(line.strip() + "\n")
+            with open(os.path.join(OUT, "device_fonts_dir.txt"), "w") as f:
+                f.write(sh("ls -l /system/fonts /product/fonts 2>&1", timeout=60).stdout)
+            log("device fonts.xml bytes=%d" % len(fx))
+        except Exception as e:
+            log("device fonts dump failed %r" % e)
 
         sh("am force-stop " + PKG)
         time.sleep(1)
@@ -360,9 +381,16 @@ def run_one(name, opts, extra, uid):
             if hit and hit[1] is not None:
                 tapped += 1
                 last_tap = time.time()
-                log("tap#%d button=%r at (%d,%d) t=%.1fs texts=%s" % (
+                try:
+                    sp = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=40)
+                    if sp.returncode == 0 and len(sp.stdout) > 1000:
+                        with open(os.path.join(OUT, "dialog_%s_%d.png" % (name, tapped)), "wb") as f:
+                            f.write(sp.stdout)
+                except Exception as e:
+                    log("dialog screenshot failed %r" % e)
+                log("tap#%d button=%r at (%d,%d) t=%.1fs texts=%s focus=%s" % (
                     tapped, hit[0], hit[1], hit[2], elapsed,
-                    json.dumps(hit[3][:15], ensure_ascii=False)))
+                    json.dumps(hit[3][:15], ensure_ascii=False), focused_window()))
                 time.sleep(1.0)
                 continue
             if elapsed > 5 and not shot:
@@ -372,8 +400,8 @@ def run_one(name, opts, extra, uid):
                     if sp.returncode == 0 and len(sp.stdout) > 1000:
                         with open(os.path.join(OUT, "screen_%s.png" % name), "wb") as f:
                             f.write(sp.stdout)
-                    log("screenshot bytes=%d ui_texts=%s" % (
-                        len(sp.stdout), json.dumps((hit[3] if hit else [])[:30], ensure_ascii=False)))
+                    log("screenshot bytes=%d ui_texts=%s focus=%s" % (
+                        len(sp.stdout), json.dumps((hit[3] if hit else [])[:30], ensure_ascii=False), focused_window()))
                 except Exception as e:
                     log("screenshot failed %r" % e)
         time.sleep(1.2)
@@ -459,6 +487,7 @@ def write_summary():
             "sensor_supported": se.get("supported"),
             "fonts_fallback": fm.get("fallback"), "fonts_nz": fm.get("nz"),
             "fonts_render_baseline": fm.get("renderBaseline"),
+            "fonts_local": fm.get("local"),
             "perms_after_audio": r.get("permissionsAfterAudio"),
             "perms_after_video": r.get("permissionsAfterVideo"),
             "media_devices_after": (md.get("enumerateAfter") or {}).get("devices"),
@@ -489,6 +518,10 @@ def write_summary():
         fb = fm.get("fallback") or {}
         lines.append("  fonts detected=%s" % json.dumps(sorted([k for k, v in fb.items() if isinstance(v, dict) and v.get("detected")])))
         lines.append("  fonts fallback=%s" % json.dumps(fb))
+        lc = fm.get("local") or {}
+        lines.append("  fonts local-ok=%s local-err=%s" % (
+            json.dumps(sorted([k for k, v in lc.items() if isinstance(v, dict) and v.get("status") == "loaded"])),
+            json.dumps(sorted([k for k, v in lc.items() if isinstance(v, dict) and v.get("status") != "loaded"]))))
         lines.append("  fonts render=%s nz=%s renderBaseline=%s" % (json.dumps(fm.get("render")), json.dumps(fm.get("nz")), json.dumps(fm.get("renderBaseline"))))
         if md.get("gumAudio") is not None:
             lines.append("  perms afterAudio=%s afterVideo=%s" % (json.dumps(r.get("permissionsAfterAudio")), json.dumps(r.get("permissionsAfterVideo"))))
