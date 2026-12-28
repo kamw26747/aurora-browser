@@ -1,0 +1,73 @@
+From d70fe9607546ab2da46180ec7e813b088a0d443c Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:57:42 +0000
+Subject: [PATCH] Aurora(0080): allow core Windows fonts on desktop, extend
+ AOSP prefixes
+
+Patch 0052 blocked every non-generic family on desktop personas, which
+made the default font count probe return 0 on a Windows persona. Allow
+a 12-family Windows core whitelist (Arial, Calibri, Cambria, Comic Sans
+MS, Consolas, Courier New, Georgia, Segoe UI, Tahoma, Times New Roman,
+Trebuchet MS, Verdana) through the desktop filter and keep everything
+else at nullptr. Patch 0017's stock-AOSP prefix list missed Dancing
+Script and Carrois Gothic SC; add dancing/carrois.
+---
+ .../renderer/platform/fonts/font_cache.cc     | 28 +++++++++++++++++--
+ 1 file changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 53a7a61..9a26e32 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -192,6 +192,8 @@ bool IsStockAndroidFontFamily(const std::string& family) {
+       "droid",        // legacy Droid Sans/Serif/Mono
+       "cutive",       // AOSP demo fonts
+       "coming soon",
++      "dancing",      // Dancing Script (AOSP demo font)
++      "carrois",      // Carrois Gothic / Carrois Gothic SC
+   };
+   for (const char* prefix : kPrefixes) {
+     if (base::StartsWith(lower, prefix)) {
+@@ -225,6 +227,24 @@ bool IsAndroidFontFilterEnabled() {
+ // fontsTrue=5),且 Roboto/Noto/Droid 等 AOSP 族名也能被 fonts.check 探测到。
+ // 桌面系统本不该有这些 Android 字体:桌面人格下屏蔽所有非 CSS 通用族名,
+ // 让它们统一走 Blink 的 fallback(与"机器上没装该字体"表现一致)。
++// Aurora(0080): core Windows font families that a real Windows desktop has
++// installed and CreepJS / font probes expect to resolve. Allow only this small
++// set under desktop personas; every other non-generic family still returns
++// nullptr so Android aliases and AOSP names stay hidden.
++bool IsDesktopCommonFontFamily(const std::string& lower) {
++  static const char* const kAllowed[] = {
++      "arial",         "calibri",      "cambria",   "comic sans ms",
++      "consolas",      "courier new",  "georgia",   "segoe ui",
++      "tahoma",        "times new roman", "trebuchet ms", "verdana",
++  };
++  for (const char* allowed : kAllowed) {
++    if (lower == allowed) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ bool IsDesktopFontFilterEnabled() {
+   const base::CommandLine* command_line =
+       base::CommandLine::ForCurrentProcess();
+@@ -280,9 +300,11 @@ const FontPlatformData* FontCache::GetFontPlatformData(
+     if (IsAndroidFontFilterEnabled() && !IsStockAndroidFontFamily(family)) {
+       return nullptr;
+     }
+-    if (IsDesktopFontFilterEnabled() &&
+-        !IsCssGenericFamily(base::ToLowerASCII(family))) {
+-      return nullptr;
++    if (IsDesktopFontFilterEnabled()) {
++      const std::string lower = base::ToLowerASCII(family);
++      if (!IsCssGenericFamily(lower) && !IsDesktopCommonFontFamily(lower)) {
++        return nullptr;
++      }
+     }
+   }
+ 
+-- 
+2.39.5
+
