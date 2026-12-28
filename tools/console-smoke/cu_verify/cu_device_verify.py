@@ -417,6 +417,8 @@ def sweep_editor(prefix):
 
 def stage_a_onboarding():
     log("\n========== STAGE A onboarding ==========")
+    adb_shell("am start -W -n %s" % CONSOLE, timeout=120)
+    time.sleep(1.0)
     s = wait_for("欢迎使用 Polydact", timeout=40)
     shot("01_onboarding")
     s = snap("01_onboarding")
@@ -593,6 +595,9 @@ def stage_e_normal_new_tablet():
     n = s.find("＋ 新建环境", True, cls="Button", visible_only=False)
     tap_node(n, 0.9)
     s = snap("10_new_dialog2")
+    if not s.find("从模板或空白新建…", True, visible_only=False):
+        add("E0", "一级新建对话框已打开(锚点 从模板或空白新建…)", "FAIL", "texts=" + str(s.texts()[:15]))
+        return
     rb = s.find_pred(lambda x: x.get("text") == "平板 · Galaxy Tab A9" and "RadioButton" in x.get("class", ""))
     if rb is None:
         add("E1", "一级新建对话框选择平板人格", "FAIL", "radio missing texts=" + str(s.texts()[:15]))
@@ -786,6 +791,9 @@ def open_env_editor(name, shot_prefix=None):
 
 def stage_g_editor_inspect():
     log("\n========== STAGE G 编辑器首检(注册表驱动) ==========")
+    if not ctx.get("env1"):
+        add("G_PRE", "stage G 前置 env1 缺失(前面阶段失败)", "FAIL", "ctx=%s" % sorted(ctx.keys()))
+        return
     nm = ctx.get("env1_name", "我的环境 1")
     ok, s = open_env_editor(nm, "20_editor_top")
     s = snap("20_editor_top")
@@ -901,6 +909,9 @@ def stage_g_editor_inspect():
 
 def stage_h_override_restore_reset():
     log("\n========== STAGE H 单字段覆盖/恢复默认/整页重置/derived 联动 ==========")
+    if not ctx.get("env1"):
+        add("H_PRE", "stage H 前置 env1 缺失(前面阶段失败)", "FAIL", "ctx=%s" % sorted(ctx.keys()))
+        return
     # 当前: 编辑器底部(扫完后). 先回顶部
     n, s = find_scroll("覆盖统计", start_dir="up")
     snap("22_back_top")
@@ -1021,7 +1032,10 @@ def stage_h_override_restore_reset():
 def stage_i_save_tpl_and_r5():
     log("\n========== STAGE I 另存为模板 tplA + 保存时 R5 重算 accept_language ==========")
     nm = ctx.get("env1_name", "我的环境 1")
-    env1 = ctx["env1"]
+    env1 = ctx.get("env1")
+    if not env1:
+        add("I_PRE", "stage I 前置 env1 缺失(前面阶段失败)", "FAIL", "ctx=%s" % sorted(ctx.keys()))
+        return
     ok, s = open_env_editor(nm, "30_editor_reopen")
     s = snap("30_editor_reopen")
     cov = (s.find_pred(lambda x: x.get("content-desc") == "覆盖统计") or {}).get("text", "")
