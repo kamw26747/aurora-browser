@@ -1,0 +1,73 @@
+From abc65f563b33c42797faeac8566030caea9ece37 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 12:10:30 +0000
+Subject: [PATCH] Aurora(0087): append desktop label tag :d to the Chrome media
+ device salt builder
+
+---
+ .../browser/chrome_content_browser_client.cc  | 29 ++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 06b7ac6..7c1ce3d 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -8522,8 +8522,14 @@ namespace {
+ // 且 deviceId 盐随宿主变化。这里复用同一套环境盐格式(与
+ // content/browser/.../content_browser_client.cc 的
+ // AuroraMediaDeviceIDSaltForContext 逐字节一致):
+-//   "aurora:<HMAC-SHA256(seed,"aurora:v1:media-device-id-salt")>[:v<n>][:a<n>][:s<n>]"
++//   "aurora:<HMAC-SHA256(seed,"aurora:v1:media-device-id-salt")>[:v<n>][:a<n>][:s<n>][:d]"
+ // 未配置媒体开关时返回空串,继续走 Chrome 原生 cookie 判定。
++// Aurora(0087): 0081 只在 ContentBrowserClient 基类那份盐构建里追加了
++// ":d"(桌面/Windows 风味标签池)。Chrome 包走的是本文件的覆盖实现,盐里
++// 一直没有 ":d",授权后 enumerateDevices 仍落到 Android 标签池(实测
++// "Built-in microphone"/"Built-in speaker"),而同一设备的 MediaStreamTrack.label
++// 走渲染进程侧直接读开关,已变成 Windows 池("Microphone (Realtek(R) Audio)"),
++// 两处对不上。这里补齐同样的 form-factors/platform 解析与 ":d" 段。
+ std::string AuroraChromeMediaDeviceIDSaltForContext(
+     content::BrowserContext* context) {
+   const base::FilePath path = context ? context->GetPath() : base::FilePath();
+@@ -8539,11 +8545,17 @@ std::string AuroraChromeMediaDeviceIDSaltForContext(
+   int audio_cap = -1;
+   int audio_output_cap = -1;
+   bool has_media_switch = false;
++  std::string form_factors;
++  std::string platform;
+   for (const auto& [name, value] : env_switches) {
+     if (name == switches::kDisableSpoofing) {
+       disable_spoofing = value;
+     } else if (name == switches::kFingerprint) {
+       seed = value;
++    } else if (name == switches::kFingerprintFormFactors) {
++      form_factors = base::ToLowerASCII(value);
++    } else if (name == switches::kFingerprintPlatform) {
++      platform = base::ToLowerASCII(value);
+     } else if (name == switches::kFingerprintMediaVideoCount) {
+       if (base::StringToInt(value, &video_cap) && video_cap >= 0 &&
+           video_cap <= 8) {
+@@ -8583,6 +8595,21 @@ std::string AuroraChromeMediaDeviceIDSaltForContext(
+   if (audio_output_cap >= 0) {
+     salt += ":s" + base::NumberToString(audio_output_cap);
+   }
++  // Aurora(0087): 与 0081 在 ContentBrowserClient 基类里的判定保持一致
++  // (同 media_stream_track_impl.cc 的 AuroraDesktopMediaLabels()):
++  // form-factors=desktop 或 platform 为 windows/macos/linux 用桌面标签池,
++  // 显式 platform=android 覆盖回 Android 池。
++  bool desktop_labels = form_factors == "desktop";
++  if (!platform.empty()) {
++    if (platform == "windows" || platform == "macos" || platform == "linux") {
++      desktop_labels = true;
++    } else if (platform == "android") {
++      desktop_labels = false;
++    }
++  }
++  if (desktop_labels) {
++    salt += ":d";
++  }
+   return salt;
+ }
+ 
+-- 
+2.39.5
+
