@@ -102,6 +102,10 @@ jobs:
             echo "env_b=$ENV_B"
             echo "mode=single-apk-embedded-console"
           } | tee /tmp/aurora-out/run-meta.txt
+      - name: Console UI audit assertions (independent step)
+        run: |
+          set -euo pipefail
+          bash tools/console-smoke/console_ui_audit_asserts.sh
       - name: Enable KVM
         run: |
           set -euo pipefail

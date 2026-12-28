@@ -143,7 +143,9 @@ final class AuroraConsistencyValidator {
                         for (int i = 1; i < langs.length(); i++) fixedLangs.put(langs.opt(i));
                     }
                     putQuiet(persona, "languages", fixedLangs);
-                    putQuiet(persona, "accept_language", lang);
+                    // 语言列表已改:同步按内核 0027 规则重算完整 Accept-Language 头。
+                    putQuiet(persona, "accept_language",
+                            AuroraFieldSpecs.deriveAcceptLanguage(fixedLangs));
                     JSONObject locale = ensureObject(persona, "locale");
                     String regionLang = langPrefix + "-" + region;
                     putQuiet(locale, "default", regionLang);
