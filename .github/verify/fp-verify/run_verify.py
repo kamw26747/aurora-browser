@@ -207,11 +207,22 @@ def main():
         log("install rc=%d out=%s err=%s" % (p.returncode, p.stdout.strip()[-200:], p.stderr.strip()[-200:]))
         if "Success" not in (p.stdout + p.stderr):
             raise RuntimeError("install failed")
-        d = sh("dumpsys package %s | grep -m1 userId=" % PKG).stdout
-        m = re.search(r"userId=(\d+)", d)
-        if not m:
-            raise RuntimeError("cannot get uid: " + d)
-        uid = m.group(1)
+        uid = ""
+        st = sh("stat -c %%u %s" % FILES).stdout.strip()
+        if st.isdigit():
+            uid = st
+        if not uid:
+            cand = sh("cmd package list packages -U | grep 'package:%s ' | grep -oE 'uid:[0-9]+'" % PKG).stdout.strip()
+            m = re.search(r"uid:(\d+)", cand)
+            if m:
+                uid = m.group(1)
+        if not uid:
+            d = sh("dumpsys package %s | grep -m1 -E 'userId=|appId='" % PKG).stdout
+            m = re.search(r"(?:userId|appId)=(\d+)", d)
+            if m:
+                uid = m.group(1)
+        if not uid:
+            raise RuntimeError("cannot get uid for " + PKG)
         log("app uid=" + uid)
         adb("reverse", "tcp:%d" % PORT, "tcp:%d" % PORT, check=True)
         log("adb reverse set")
