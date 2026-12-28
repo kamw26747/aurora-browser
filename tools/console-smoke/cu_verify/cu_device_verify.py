@@ -1392,12 +1392,16 @@ def stage_k_launch_callback():
         parts = [
             "log -t CUCHAIN t0_launch_tap",
             "input tap %d %d" % (lx, ly),
+            # 先等点击 handler 把 AuroraEnv1Activity 的 START 派发出去,再拉回 Console:
+            # 若 am start 早于启动请求,环境任务后来居上会把 Console 压到后台,点击全部落到
+            # 尚未就绪的环境窗口(InputSink)上;顺序反过来后 Console 在环境任务之后回前台。
+            "sleep 0.07",
             "log -t CUCHAIN t1_am_start",
             "am start -n %s >/dev/null 2>&1" % CONSOLE,
-            "sleep 0.34",
+            "sleep 0.18",
             "log -t CUCHAIN t2_edit_tap",
             "input tap %d %d" % (ex, ey),
-            "sleep 0.19",
+            "sleep 0.16",
             "log -t CUCHAIN t3_name_tap",
             "input tap %d %d" % (nx_end, ny),
             "log -t CUCHAIN t4_text_z",
