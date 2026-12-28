@@ -122,6 +122,11 @@ def build_switches(**k):
         lines.append("--fingerprinting-canvas-image-data-noise")
     else:
         disabled.append("canvas")
+    if k.get("fake_ui"):
+        # fp-verify-3: deterministic fallback for post-authorization checks only.
+        # Auto-accepts Chrome's site permission prompt; Android runtime permission is
+        # still granted via `pm grant`. Does NOT fake or add capture devices.
+        lines.append("--use-fake-ui-for-media-stream")
     if k.get("sensors", True):
         lines.append("--fingerprint-sensors")
     else:
@@ -138,6 +143,7 @@ MOBILE = dict(platform="android", platform_version="15.0.0", form_factors="mobil
 SCENARIOS = [
     ("S0", dict(), {}),
     ("S1", dict(), {"gum": True, "grant": True}),
+    ("S1b", dict(), {"gum": True, "grant": True, "fake_ui": True}),
     ("S2", dict(text_metrics=False), {}),
     ("S3", dict(sensors=False), {}),
     ("S4a", dict(languages="fr-FR,fr,en"), {}),
@@ -156,11 +162,18 @@ ALLOW_TEXTS = (
 )
 
 
+def focused_window():
+    w = sh("dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -3").stdout.strip()
+    return w.replace("\n", " | ")[:300]
+
+
 def accept_permission():
     """Dump the current UI and tap an Allow-style button if a permission dialog is up."""
-    d = sh("uiautomator dump /sdcard/fp_ui.xml >/dev/null 2>&1; cat /sdcard/fp_ui.xml 2>/dev/null", timeout=45).stdout
+    p = sh("uiautomator dump /sdcard/fp_ui.xml 2>&1; echo '---'; cat /sdcard/fp_ui.xml 2>/dev/null", timeout=45)
+    raw = p.stdout or ""
+    d = raw.split("---", 1)[1] if "---" in raw else raw
     if not d or "<node" not in d:
-        return ("", None, None, [])
+        return ("", None, None, ["<dump-empty> " + raw.split("---", 1)[0].strip()[:120]])
     i = d.find("<?xml")
     if i < 0:
         i = d.find("<hierarchy")
@@ -274,6 +287,11 @@ def main():
         log("app uid=" + uid)
         adb("reverse", "tcp:%d" % PORT, "tcp:%d" % PORT, check=True)
         log("adb reverse set")
+        try:
+            with open(os.path.join(OUT, "device_prefs_list.txt"), "w") as f:
+                f.write(sh("find /data/data/%s -maxdepth 7 \\( -name Preferences -o -name 'Local State' \\) -ls 2>/dev/null | head -40" % PKG, timeout=60).stdout)
+        except Exception as e:
+            log("prefs list failed %r" % e)
         # fp-verify-3: record the emulator's Android font config to explain which
         # whitelisted Windows family names FontConfig can actually resolve.
         try:
@@ -307,7 +325,10 @@ def main():
         }
         write_dev(FILES + "/AuroraEnvs/registry.json", json.dumps(registry, indent=1), uid)
 
-        for name, opts, extra in SCENARIOS:
+        only = [x for x in (os.environ.get("FP_ONLY") or "").split(",") if x]
+        scen = [x for x in SCENARIOS if x[0] in only] if only else SCENARIOS
+        log("scenarios: " + ",".join(x[0] for x in scen))
+        for name, opts, extra in scen:
             run_one(name, opts, extra, uid)
 
         sh("pm revoke %s android.permission.CAMERA" % PKG)
@@ -340,6 +361,9 @@ def run_one(name, opts, extra, uid):
     time.sleep(1.5)
     sh("rm -f '%s/aurora/status/%s.json'" % (FILES, ENV_ID))
 
+    opts = dict(opts)
+    if extra.get("fake_ui"):
+        opts["fake_ui"] = True
     sw = build_switches(**opts)
     with open(os.path.join(OUT, "switches_%s.txt" % name), "w") as f:
         f.write(sw)
@@ -367,6 +391,8 @@ def run_one(name, opts, extra, uid):
     tapped = 0
     shot = False
     last_tap = 0.0
+    last_texts = None
+    last_focus = None
     while time.time() - t0 < 170:
         if os.path.exists(res_path) and os.path.getsize(res_path) > 100:
             time.sleep(0.5)
@@ -378,6 +404,11 @@ def run_one(name, opts, extra, uid):
                 hit = accept_permission()
             except Exception as e:
                 hit = ("err:%r" % e, None, None, [])
+            txt = json.dumps((hit[3] if hit else [])[:12], ensure_ascii=False)
+            fw = focused_window()
+            if txt != last_texts or fw != last_focus:
+                last_texts, last_focus = txt, fw
+                log("  poll t=%.1fs focus=%s ui=%s" % (elapsed, fw, txt))
             if hit and hit[1] is not None:
                 tapped += 1
                 last_tap = time.time()
