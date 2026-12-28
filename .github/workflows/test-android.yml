@@ -819,7 +819,7 @@ jobs:
             pull "AuroraEnvs/registry.json" "$OUT/registry-$label.json"
             assert_run "registry $label $*" python3 "$WORK/check_registry.py" "$OUT/registry-$label.json" "$@"
           }
-          is_valid_envid() { echo "$1" | grep -Eq '^env_[0-9A-HJKMNP-TV-Z]{26}$'; }
+          is_valid_envid() { grep -Eq '^env_[0-9A-HJKMNP-TV-Z]{26}$' <<<"$1"; }
 
           mark "environment"
           {
@@ -928,7 +928,7 @@ jobs:
           if [ -n "$REAL_BOOT" ]; then assert_ok "device boot_id=$REAL_BOOT"; else assert_fail "could not read device boot_id"; fi
           if [ "$ROOT_OK" = "1" ]; then assert_ok "adb root available"; else assert_fail "adb root not available"; fi
           APP_UID=$(adb shell "stat -c %u /data/data/$PKG" 2>/dev/null | tr -d '\r')
-          if echo "$APP_UID" | grep -Eq '^[0-9]+$'; then assert_ok "app uid=$APP_UID"; else assert_fail "could not read app uid"; fi
+          if grep -Eq '^[0-9]+$' <<<"$APP_UID"; then assert_ok "app uid=$APP_UID"; else assert_fail "could not read app uid"; fi
           adb logcat -c >/dev/null 2>&1 || true
 
           mark "onboarding create env1 -> pending open -> new switches path only"
@@ -1015,20 +1015,20 @@ jobs:
           open_console; sleep 2; dumpui fake-bootid
           python3 "$WORK/ui.py" scroll "我的环境 2" 15 down 12 >/dev/null 2>&1 || true
           desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
-          if echo "$desc" | grep -q '未运行'; then assert_ok "bootId mismatch makes console treat env2 as not running"; else assert_fail "bootId mismatch not reflected: $desc"; fi
+          if grep -q '未运行' <<<"$desc"; then assert_ok "bootId mismatch makes console treat env2 as not running"; else assert_fail "bootId mismatch not reflected: $desc"; fi
           python3 "$WORK/make_status.py" "$OUT/status-fixture-noreported.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "$REAL_BOOT" --reported 0
           push_fixture "$OUT/status-fixture-noreported.json" "$ENV2"
           open_console; sleep 2; dumpui fake-noreported
           python3 "$WORK/ui.py" scroll "我的环境 2" 15 down 12 >/dev/null 2>&1 || true
           desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
-          if echo "$desc" | grep -q "已启动 · pid $DEV_PID"; then assert_ok "live pid + matching bootId shown as running"; else assert_fail "live pid status not shown: $desc"; fi
-          if echo "$desc" | grep -q '自检已回报'; then assert_fail "selfTest reported=false shown as reported: $desc"; else assert_ok "selfTest reported=false is not shown as reported"; fi
+          if grep -q "已启动 · pid $DEV_PID" <<<"$desc"; then assert_ok "live pid + matching bootId shown as running"; else assert_fail "live pid status not shown: $desc"; fi
+          if grep -q '自检已回报' <<<"$desc"; then assert_fail "selfTest reported=false shown as reported: $desc"; else assert_ok "selfTest reported=false is not shown as reported"; fi
           python3 "$WORK/make_status.py" "$OUT/status-fixture-reported.json" "$ENV2" --pid "$DEV_PID" --running 1 --window-count 1 --boot-id "$REAL_BOOT" --reported 1 --result pass
           push_fixture "$OUT/status-fixture-reported.json" "$ENV2"
           open_console; sleep 2; dumpui fake-reported
           python3 "$WORK/ui.py" scroll "我的环境 2" 15 down 12 >/dev/null 2>&1 || true
           desc=$(python3 "$WORK/ui.py" statusdesc "我的环境 2" 15 2>&1 || true); echo "$desc"
-          if echo "$desc" | grep -q '自检已回报'; then assert_ok "selfTest reported=true shown as reported"; else assert_fail "selfTest reported=true not shown: $desc"; fi
+          if grep -q '自检已回报' <<<"$desc"; then assert_ok "selfTest reported=true shown as reported"; else assert_fail "selfTest reported=true not shown: $desc"; fi
 
           mark "env2 forced legacy fixture + open env2 while env1 running (migration)"
           adb shell "su 0 rm -f '$FILES/aurora/status/$ENV2.json' '$FILES/AuroraProfiles/$ENV2/aurora-env.switches'" >/dev/null 2>&1 || true
@@ -1090,11 +1090,11 @@ jobs:
           TOP_RESUMED=""
           for i in $(seq 1 15); do
             TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
-            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then break; fi
+            if grep -q 'AuroraEnv1Activity' <<<"$TOP_RESUMED"; then break; fi
             sleep 1
           done
           echo "top_resumed: $TOP_RESUMED"
-          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then assert_ok "top resumed activity after env2 open is AuroraEnv1Activity (slot1 browser, not console)"; else assert_fail "top resumed activity not AuroraEnv1Activity after env2 open: $TOP_RESUMED"; fi
+          if grep -q 'AuroraEnv1Activity' <<<"$TOP_RESUMED"; then assert_ok "top resumed activity after env2 open is AuroraEnv1Activity (slot1 browser, not console)"; else assert_fail "top resumed activity not AuroraEnv1Activity after env2 open: $TOP_RESUMED"; fi
           SW_LAST_OK=0
           for i in $(seq 1 12); do
             pull "AuroraEnvs/registry.json" "$OUT/registry-warm-switch.json"
@@ -1115,11 +1115,11 @@ jobs:
           TOP_RESUMED=""
           for i in $(seq 1 15); do
             TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
-            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then break; fi
+            if grep -q 'AuroraEnv0Activity' <<<"$TOP_RESUMED"; then break; fi
             sleep 1
           done
           echo "top_resumed: $TOP_RESUMED"
-          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then assert_ok "top resumed activity after focus env1 is AuroraEnv0Activity (slot0 window)"; else assert_fail "top resumed activity not AuroraEnv0Activity after focus env1: $TOP_RESUMED"; fi
+          if grep -q 'AuroraEnv0Activity' <<<"$TOP_RESUMED"; then assert_ok "top resumed activity after focus env1 is AuroraEnv0Activity (slot0 window)"; else assert_fail "top resumed activity not AuroraEnv0Activity after focus env1: $TOP_RESUMED"; fi
           status_assert env1-after-focus-switch "$ENV1" running 15 "$ENV1_UPD_BEFORE"
           FOCUS_PID=$(slot_pid 0)
           if [ -n "$FOCUS_PID" ] && [ "$FOCUS_PID" = "$PID1" ]; then assert_ok "focus env1 kept slot0 pid=$FOCUS_PID (no relaunch)"; else assert_fail "focus env1 changed slot0 pid ($PID1 -> $FOCUS_PID)"; fi
@@ -1146,11 +1146,11 @@ jobs:
           TOP_RESUMED=""
           for i in $(seq 1 15); do
             TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
-            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then break; fi
+            if grep -q 'AuroraEnv1Activity' <<<"$TOP_RESUMED"; then break; fi
             sleep 1
           done
           echo "top_resumed: $TOP_RESUMED"
-          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv1Activity'; then assert_ok "top resumed activity after focus env2 is AuroraEnv1Activity (slot1 window)"; else assert_fail "top resumed activity not AuroraEnv1Activity after focus env2: $TOP_RESUMED"; fi
+          if grep -q 'AuroraEnv1Activity' <<<"$TOP_RESUMED"; then assert_ok "top resumed activity after focus env2 is AuroraEnv1Activity (slot1 window)"; else assert_fail "top resumed activity not AuroraEnv1Activity after focus env2: $TOP_RESUMED"; fi
           status_assert env2-after-focus-switch "$ENV2" running 15 "$ENV2_UPD_BEFORE"
           status_assert env1-still-running "$ENV1" running 15
           BACK_PID1=$(slot_pid 0); BACK_PID2=$(slot_pid 1)
@@ -1372,11 +1372,11 @@ jobs:
           TOP_RESUMED=""
           for i in $(seq 1 15); do
             TOP_RESUMED=$(adb shell "su 0 dumpsys activity activities" 2>/dev/null | tr -d '\r' | grep -E 'ResumedActivity' | grep 'com\.polydact\.browser' | head -n 3)
-            if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then break; fi
+            if grep -q 'AuroraEnv0Activity' <<<"$TOP_RESUMED"; then break; fi
             sleep 1
           done
           echo "top_resumed: $TOP_RESUMED"
-          if echo "$TOP_RESUMED" | grep -q 'AuroraEnv0Activity'; then assert_ok "top resumed activity after slot0 open is AuroraEnv0Activity"; else assert_fail "top resumed activity not AuroraEnv0Activity after slot0 open: $TOP_RESUMED"; fi
+          if grep -q 'AuroraEnv0Activity' <<<"$TOP_RESUMED"; then assert_ok "top resumed activity after slot0 open is AuroraEnv0Activity"; else assert_fail "top resumed activity not AuroraEnv0Activity after slot0 open: $TOP_RESUMED"; fi
           WARM_MAIN_AFTER=$(browser_pid)
           if [ -n "$WARM_MAIN_AFTER" ] && [ "$WARM_MAIN_AFTER" = "$WARM_PID" ]; then assert_ok "normal Chrome main process pid=$WARM_PID still alive after slot0 env1 open"; else assert_fail "normal Chrome main process changed after slot0 open ($WARM_PID -> $WARM_MAIN_AFTER)"; fi
           snap warm-unapplied-applied
