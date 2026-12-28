@@ -1350,30 +1350,33 @@ def stage_k_launch_callback():
     log("\n========== STAGE K 启动回调不覆盖未保存编辑器 ==========")
     env1 = ctx.get("env1")
     nm = ctx.get("env1_name", "我的环境 1")
-    name_xy = ctx.get("name_xy")
     blank = ctx.get("blank")
-    if not env1 or not name_xy or not blank:
-        add("K0", "启动回调测试前置数据缺失", "FAIL", "name_xy=%s env1=%s blank=%s" % (name_xy, env1, blank))
+    if not env1 or not blank:
+        add("K0", "启动回调测试前置数据缺失", "FAIL", "env1=%s blank=%s" % (env1, blank))
         return
-    global W, H
-    orig_w, orig_h = W, H
-    # 把逻辑屏临时加高(不改密度/宽度), 让列表顶部的 env1「编辑」按钮无需慢滑即可见,
-    # 从而把 launch tap -> 回到 Console -> 打开编辑器 -> 输入 Z 压进 0.8s 启动回调窗内。
-    adb_shell("wm size %dx%d" % (orig_w, 2800))
-    time.sleep(0.9)
-    W, H = orig_w, 2800
+    # 为何走 env_wait_timeout 分支(实测 run 52314504349 / 52325053317):
+    # open 冷启在 launch tap 后 ~0.65s 就 env_ready; ~40ms 起环境转场的 ActivityRecordInputSink
+    # 吃掉 Console 的触摸, ~0.3s 转场完成焦点已交给 AuroraEnv1Activity, 不存在"tap 启动后再点开
+    # Console 编辑器"的稳定窗口(纯 sleep 拼接实测三次均失败)。
+    # watchLaunchResult 的终态回调除 env_ready 外还有 env_wait_timeout(LAUNCH_TIMEOUT_MS=20s),
+    # 二者走同一个 renderUnlessEditing 拦截点。这里在测试设备上临时禁用 cu-blank 所在槽的
+    # AuroraEnv<N>Activity, 让唤醒失败(请求/switches 已写, watchLaunchResult 照常计时), 20s 后
+    # 以 reason=launch-timeout 到达回调; 期间从容打开 env1 编辑器并输入 Z。K 是最后一组, 结束后恢复。
+    reg = load_reg() or {}
+    brec = None
+    for e in reg.get("environments", []):
+        if e.get("envId") == blank:
+            brec = e
+            break
+    slot = int((brec or {}).get("slot", 0))
+    comp = "%s/org.chromium.chrome.browser.aurora.AuroraEnv%dActivity" % (PKG, slot)
+    out = adb_shell("pm disable-user --user 0 %s" % comp)
+    log("disable %s -> %s" % (comp, out.strip()[:200]))
+    time.sleep(0.8)
     try:
+        # 禁用组件可能让应用进程被系统回收/重启, 先把 Console 拉回前台列表页
+        adb_shell("am start -W -n %s" % CONSOLE, timeout=120)
         s = ensure_list("50_pre_launch")
-        _scroll_top()
-        sc = snap("50_k_top_tall")
-        en = sc.find("编辑环境 " + nm, True, cls="Button")
-        if en is None or not en.get("_c") or not sc.visible(en):
-            add("K0", "加高屏幕后列表顶部未看到 env1 编辑按钮", "FAIL", "texts=%s" % sc.texts()[:15])
-            return
-        edit_c = en["_c"]
-        ex, ey = edit_c
-        log("edit button visible at top without swipe: (%d,%d)" % (ex, ey))
-        # 2) 找到 cu-blank 启动按钮当前坐标
         ln = None
         for t in ("启动环境 cu-blank", "打开环境 cu-blank", "切换环境 cu-blank"):
             ln, s = find_scroll(t, True, timeout=25, start_dir="down", cls="Button")
@@ -1381,134 +1384,110 @@ def stage_k_launch_callback():
                 break
             ln = None
         if ln is None:
-            add("K0", "找不到 cu-blank 启动按钮", "FAIL", "texts=" + str(s.texts()[:15]))
+            add("K0", "找不到 cu-blank 启动按钮", "FAIL", "comp=%s texts=%s" % (comp, s.texts()[:15]))
             return
         ctx["launch_target_label"] = ln.get("content-desc")
         lx, ly = ln["_c"]
-        nx, ny = name_xy
-        # 点 EditText 右侧让光标落在文末, 省去 KEYCODE_MOVE_END 的一次 input 进程启动
-        nx_end = 940
-        log("K chain(tall H=%d): launch(%d,%d) -> edit(%d,%d) -> name_right(%d,%d) -> Z -> am start Console" % (H, lx, ly, ex, ey, nx_end, ny))
-        # 时序(实测 run 52314504349): launch tap 后 ~26ms env_request, ~37ms 处
-        # renderUnlessEditing("launch-request") 已 setContentView 重建列表; 若 edit tap
-        # 在重建/布局完成前到达(上次仅隔 ~11ms)会落到旧视图/未布局视图上被丢弃;
-        # ~220ms 起 InputDispatcher 把焦点切给 AuroraEnv1Activity(其 InputSink 吃掉后续点击),
-        # ~360ms 转场完成, ~640ms env_ready 回调到达。故在 launch tap 后 sleep 0.11 等列表
-        # 重建+布局落定, 再发 edit/name/input Z 赶在焦点切换前打开编辑器并留下未保存输入;
-        # 之后 am start 把 Console 拉回前台(此时 mEditing!=null, onNewIntent/onResume 不重绘),
-        # env_ready 调 renderUnlessEditing("launch-ready") 命中 editor active 记录 render skipped。
-        parts = [
-            "input tap %d %d" % (lx, ly),
-            "sleep 0.11",
-            "input tap %d %d" % (ex, ey),
-            "input tap %d %d" % (nx_end, ny),
-            "input text Z",
-            "sleep 0.10",
-            "am start -n %s >/dev/null 2>&1" % CONSOLE,
-            "sleep 0.35",
-            "am start -n %s >/dev/null 2>&1" % CONSOLE,
-        ]
+        log("K launch: %s at (%d,%d), wake target disabled: %s" % (ctx["launch_target_label"], lx, ly, comp))
         adb_cmd("logcat", "-c")
-        adb_shell("; ".join(parts), timeout=90)
-        time.sleep(0.5)
-    finally:
-        adb_shell("wm size reset")
-        time.sleep(0.9)
-        W, H = orig_w, orig_h
-    s = snap("51_after_chain")
-    opened = bool(s.find("覆盖统计", True))
-    if not opened:
-        log("chain did not open editor; retry via find_scroll")
-        en2, s = find_scroll("编辑环境 " + nm, cls="Button", start_dir="down")
-        if en2:
-            tap_node(en2, 0.9)
-            s = snap("51_after_retry_open")
+        t0 = time.time()
+        adb_shell("input tap %d %d" % (lx, ly))
+        time.sleep(1.0)
+        s = snap("51_after_launch_tap")
+        log("after launch tap +%.1fs: editor_open=%s texts=%s" % (time.time() - t0, bool(s.find("覆盖统计", True)), s.texts()[:10]))
+        opened = False
+        en, s = find_scroll("编辑环境 " + nm, cls="Button", start_dir="down", timeout=20)
+        if en is not None and s.visible(en):
+            tap_node(en, 0.9)
+            time.sleep(1.0)
+            s = snap("51_editor_open")
             opened = bool(s.find("覆盖统计", True))
-    typed = None
-    if opened:
-        ne = s.find("环境名称", True, cls="EditText")
-        typed = ne.get("text") if ne else None
-        log("after chain name text:", typed)
-        if typed == nm:
+        typed = None
+        if opened:
             nname = s.find("环境名称", True, cls="EditText")
-            if nname and nname.get("_c"):
+            typed = nname.get("text") if nname else None
+            log("editor opened at +%.1fs, name text=%r" % (time.time() - t0, typed))
+            if typed == nm and nname and nname.get("_c"):
                 adb_shell("input tap %d %d" % nname["_c"])
                 time.sleep(0.4)
                 adb_shell("input keyevent KEYCODE_MOVE_END; sleep 0.15; input text Z", timeout=30)
                 time.sleep(0.5)
-                s = snap("51_after_chain")
+                s = snap("51_editor_typed")
                 ne = s.find("环境名称", True, cls="EditText")
                 typed = ne.get("text") if ne else None
-    ctx["typed_name"] = typed
-    check("K1", "编辑器已打开且未保存修改落地(环境名称 %s → %r)" % (nm, typed), opened and typed == nm + "Z",
-          "name=%r" % typed, "opened=%s name=%r" % (opened, typed))
-    if not opened:
-        return
-    # 等回调(最多 32s)
-    skip_line = None
-    env_line = None
-    req_line = None
-    end = time.time() + 32
-    while time.time() < end:
-        lines = logcat_all().splitlines()
-        for l in lines:
-            if "env_request sent" in l and blank in l:
-                req_line = l
-            if ("env_ready envId=%s" % blank) in l or ("env_ready_failed envId=%s" % blank) in l or ("env_wait_timeout envId=%s" % blank) in l:
-                env_line = l
-            if ("render skipped: editor active envId=%s" % env1) in l:
-                skip_line = l
-        if env_line and skip_line:
-            break
+        ctx["typed_name"] = typed
+        check("K1", "编辑器已打开且未保存修改落地(环境名称 %s → %r)" % (nm, typed), opened and typed == nm + "Z",
+              "name=%r at +%.1fs" % (typed, time.time() - t0), "opened=%s name=%r" % (opened, typed))
+        if not opened:
+            return
+        # 等回调(env_wait_timeout 20s, 最多等 34s 留余量)
+        skip_line = None
+        env_line = None
+        req_line = None
+        end = time.time() + 34
+        while time.time() < end:
+            lines = logcat_all().splitlines()
+            for l in lines:
+                if "env_request sent" in l and blank in l:
+                    req_line = l
+                if ("env_ready envId=%s" % blank) in l or ("env_ready_failed envId=%s" % blank) in l or ("env_wait_timeout envId=%s" % blank) in l:
+                    env_line = l
+                if ("render skipped: editor active envId=%s" % env1) in l:
+                    skip_line = l
+            if env_line and skip_line:
+                break
+            time.sleep(1.0)
+        log("K logs: req=", req_line, "\n  env=", env_line, "\n  skip=", skip_line)
+        check("K2", "logcat: env_request sent(启动 cu-blank 请求已发出)", bool(req_line), req_line or "", "未找到 env_request sent; tail=" + str(logcat_filtered()[-6:]))
+        check("K3", "logcat: 启动终态回调到达(env_ready / env_ready_failed / env_wait_timeout)", bool(env_line), env_line or "",
+              "34s 内未见启动终态回调; 最后 Aurora 日志=" + str(logcat_filtered()[-8:]))
+        check("K4", "logcat: 回调被编辑器拦截 render skipped: editor active envId=<env1> reason=launch-*", skip_line is not None,
+              skip_line or "", "未出现 render skipped; 相关日志=" + str([l for l in logcat_filtered() if "render skipped" in l or "screen=" in l or "launch" in l][-10:]))
+        # 回管理台(同一 singleTask Activity, onNewIntent 时 mEditing!=null → 不重绘)
         time.sleep(1.0)
-    log("K logs: req=", req_line, "\n  env=", env_line, "\n  skip=", skip_line)
-    check("K2", "logcat: env_request sent(启动 cu-blank 请求已发出)", bool(req_line), req_line or "", "未找到 env_request sent; tail=" + str(logcat_filtered()[-6:]))
-    check("K3", "logcat: 启动终态回调到达(env_ready / env_ready_failed / env_wait_timeout)", bool(env_line), env_line or "",
-          "32s 内未见 env_ready*; 最后 Aurora 日志=" + str(logcat_filtered()[-8:]))
-    check("K4", "logcat: 回调被编辑器拦截 render skipped: editor active envId=<env1> reason=launch-*", skip_line is not None,
-          skip_line or "", "未出现 render skipped; 相关日志=" + str([l for l in logcat_filtered() if "render skipped" in l or "screen=" in l or "launch" in l][-10:]))
-    # 回管理台(同一 singleTask Activity, onNewIntent 时 mEditing!=null → 不重绘)
-    time.sleep(1.0)
-    adb_shell("am start -W -n %s" % CONSOLE, timeout=120)
-    time.sleep(1.2)
-    s = snap("52_editor_after_launch_callback")
-    shot("52_editor_after_launch_callback")
-    ne = s.find("环境名称", True, cls="EditText")
-    cov = (s.find_pred(lambda x: x.get("content-desc") == "覆盖统计") or {}).get("text", "")
-    check("K5", "UI 仍停在编辑器(未被列表覆盖)且未保存输入保留(环境名称=%r)" % (nm + "Z"),
-          is_editor_snap(s) and ne is not None and ne.get("text") == nm + "Z",
-          "name=%r cov=%r" % (ne.get("text") if ne else None, cov),
-          "editor=%s name=%r cov=%r texts=%s" % (is_editor_snap(s), ne.get("text") if ne else None, cov, s.texts()[:12]))
-    check("K5B", "编辑器覆盖统计仍为 模板：手机 · 已覆盖 2 项(宽度+语言)", cov == "模板：手机 · 已覆盖 2 项",
-          cov, "cov=%r (当前 APK 未含 3c163853 时因代理端口误报可能为 3 项)" % cov)
-    lines = logcat_save("launch-callback")
-    full = logcat_all().splitlines()
-    aur = [l for l in full if "AuroraConsole" in l]
-    idx_skip = None
-    for i, l in enumerate(aur):
-        if ("render skipped: editor active envId=%s" % env1) in l:
-            idx_skip = i
-            break
-    after = aur[idx_skip + 1:] if idx_skip is not None else []
-    lst = [l for l in after if "screen=env_list" in l]
-    ctx["k_after_skip"] = after[-8:]
-    check("K6", "render skipped 之后 logcat 无任何 screen=env_list(列表未重绘)", idx_skip is not None and len(lst) == 0,
-          "after skip lines=%d, env_list=0; 末尾=%s" % (len(after), str([x[-70:] for x in after[-3:]])),
-          "idx_skip=%s env_list=%s" % (idx_skip, lst[-3:]))
-    # 取消编辑器, 确认未保存的名称未落盘
-    tap_cancel_editor()
-    s = wait_for("Aurora 环境", timeout=12)
-    s = snap("53_after_cancel")
-    reg = load_reg() or {}
-    rec = reg_envs(reg).get(nm)
-    p = get_profile(env1) or {}
-    check("K7", "取消后环境名仍未保存(registry name=%s)且 profile 未变(width=1080, revision=初始+1)" % nm,
-          bool(s.find("Aurora 环境")) and rec is not None and rec.get("name") == nm and ((p.get("persona") or {}).get("screen") or {}).get("width") == 1080 and p.get("revision") == (ctx.get("env1_rev_initial") or 0) + 1,
-          "registry name=%s width=%s rev=%s" % (rec.get("name") if rec else None, ((p.get("persona") or {}).get("screen") or {}).get("width"), p.get("revision")),
-          "registry record=%s profile rev=%s width=%s texts=%s" % (rec, p.get("revision"), ((p.get("persona") or {}).get("screen") or {}).get("width"), s.texts()[:10]))
-    lines = logcat_save("launch-callback-final")
-    add("K8", "logcat: editor cancelled envId=" + env1, "PASS" if any(("editor cancelled envId=%s" % env1) in l for l in lines) else "FAIL",
-        next((l for l in lines if "editor cancelled envId=" in l), "未找到"))
+        adb_shell("am start -W -n %s" % CONSOLE, timeout=120)
+        time.sleep(1.2)
+        s = snap("52_editor_after_launch_callback")
+        shot("52_editor_after_launch_callback")
+        ne = s.find("环境名称", True, cls="EditText")
+        cov = (s.find_pred(lambda x: x.get("content-desc") == "覆盖统计") or {}).get("text", "")
+        check("K5", "UI 仍停在编辑器(未被列表覆盖)且未保存输入保留(环境名称=%r)" % (nm + "Z"),
+              is_editor_snap(s) and ne is not None and ne.get("text") == nm + "Z",
+              "name=%r cov=%r" % (ne.get("text") if ne else None, cov),
+              "editor=%s name=%r cov=%r texts=%s" % (is_editor_snap(s), ne.get("text") if ne else None, cov, s.texts()[:12]))
+        check("K5B", "编辑器覆盖统计仍为 模板：手机 · 已覆盖 2 项(宽度+语言)", cov == "模板：手机 · 已覆盖 2 项",
+              cov, "cov=%r (当前 APK 未含 3c163853 时因代理端口误报可能为 3 项)" % cov)
+        lines = logcat_save("launch-callback")
+        full = logcat_all().splitlines()
+        aur = [l for l in full if "AuroraConsole" in l]
+        idx_skip = None
+        for i, l in enumerate(aur):
+            if ("render skipped: editor active envId=%s" % env1) in l:
+                idx_skip = i
+                break
+        after = aur[idx_skip + 1:] if idx_skip is not None else []
+        lst = [l for l in after if "screen=env_list" in l]
+        ctx["k_after_skip"] = after[-8:]
+        check("K6", "render skipped 之后 logcat 无任何 screen=env_list(列表未重绘)", idx_skip is not None and len(lst) == 0,
+              "after skip lines=%d, env_list=0; 末尾=%s" % (len(after), str([x[-70:] for x in after[-3:]])),
+              "idx_skip=%s env_list=%s" % (idx_skip, lst[-3:]))
+        # 取消编辑器, 确认未保存的名称未落盘
+        tap_cancel_editor()
+        s = wait_for("Aurora 环境", timeout=12)
+        s = snap("53_after_cancel")
+        reg = load_reg() or {}
+        rec = reg_envs(reg).get(nm)
+        p = get_profile(env1) or {}
+        check("K7", "取消后环境名仍未保存(registry name=%s)且 profile 未变(width=1080, revision=初始+1)" % nm,
+              bool(s.find("Aurora 环境")) and rec is not None and rec.get("name") == nm and ((p.get("persona") or {}).get("screen") or {}).get("width") == 1080 and p.get("revision") == (ctx.get("env1_rev_initial") or 0) + 1,
+              "registry name=%s width=%s rev=%s" % (rec.get("name") if rec else None, ((p.get("persona") or {}).get("screen") or {}).get("width"), p.get("revision")),
+              "registry record=%s profile rev=%s width=%s texts=%s" % (rec, p.get("revision"), ((p.get("persona") or {}).get("screen") or {}).get("width"), s.texts()[:10]))
+        lines = logcat_save("launch-callback-final")
+        add("K8", "logcat: editor cancelled envId=" + env1, "PASS" if any(("editor cancelled envId=%s" % env1) in l for l in lines) else "FAIL",
+            next((l for l in lines if "editor cancelled envId=" in l), "未找到"))
+    finally:
+        again = adb_shell("pm enable --user 0 %s" % comp)
+        log("re-enable %s -> %s" % (comp, again.strip()[:200]))
 
 
 def main():
