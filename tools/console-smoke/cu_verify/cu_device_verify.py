@@ -435,7 +435,7 @@ def is_editor_snap(s):
     return False
 
 
-def tap_cancel_editor(timeout=25):
+def tap_cancel_editor(timeout=75):
     """在编辑器内向下滚直到看到「取消编辑」并点击(按钮可能贴近底边,不用 find_scroll 的 93% 视口限制)。"""
     hide_ime()
     end = time.time() + timeout
@@ -1389,15 +1389,17 @@ def stage_k_launch_callback():
         # 点 EditText 右侧让光标落在文末, 省去 KEYCODE_MOVE_END 的一次 input 进程启动
         nx_end = 940
         log("K chain(tall H=%d): launch(%d,%d) -> edit(%d,%d) -> name_right(%d,%d) -> Z -> am start Console" % (H, lx, ly, ex, ey, nx_end, ny))
-        # 时序(实测): env_request handler 在 launch tap 后 ~30ms 派发, 环境任务 OPEN 转场
-        # 在 ~360-385ms 完成并把焦点交给 AuroraEnv1Activity(其 InputSink 吃掉后续点击);
-        # env_ready 轮询在请求后 ~620-650ms 到达。故 launch tap 后不再先 am start(它会在
-        # 转场收集期间被吞掉, Console 仍被压到后台), 而是立刻连发 edit/name/input(每个
-        # input 进程启动 ~90ms, 3 条在 ~300ms 内完成), 赶在转场抢焦点前打开编辑器并输入 Z。
-        # 转场完成后(此时 mEditing!=null, onNewIntent/onResume 均不重绘)再 am start 拉回
-        # Console; 随后 env_ready 回调 renderUnlessEditing("launch-ready") 命中 editor active 跳过。
+        # 时序(实测 run 52314504349): launch tap 后 ~26ms env_request, ~37ms 处
+        # renderUnlessEditing("launch-request") 已 setContentView 重建列表; 若 edit tap
+        # 在重建/布局完成前到达(上次仅隔 ~11ms)会落到旧视图/未布局视图上被丢弃;
+        # ~220ms 起 InputDispatcher 把焦点切给 AuroraEnv1Activity(其 InputSink 吃掉后续点击),
+        # ~360ms 转场完成, ~640ms env_ready 回调到达。故在 launch tap 后 sleep 0.11 等列表
+        # 重建+布局落定, 再发 edit/name/input Z 赶在焦点切换前打开编辑器并留下未保存输入;
+        # 之后 am start 把 Console 拉回前台(此时 mEditing!=null, onNewIntent/onResume 不重绘),
+        # env_ready 调 renderUnlessEditing("launch-ready") 命中 editor active 记录 render skipped。
         parts = [
             "input tap %d %d" % (lx, ly),
+            "sleep 0.11",
             "input tap %d %d" % (ex, ey),
             "input tap %d %d" % (nx_end, ny),
             "input text Z",
