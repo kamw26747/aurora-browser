@@ -160,6 +160,25 @@ ALLOW_TEXTS = (
     "Allow all", "Allow on every visit",
     "\u5141\u8bb8", "\u4ec5\u5728\u4f7f\u7528\u8be5\u5e94\u7528\u65f6\u5141\u8bb8", "\u4ec5\u9650\u8fd9\u4e00\u6b21",
 )
+# fp-verify-4: system ANR dialog ("Pixel Launcher isn't responding") can sit on top
+# of the Chrome window on a loaded runner and hold focus. Dismiss it by tapping Wait.
+ANR_BUTTONS = ("Wait", "\u7b49\u5f85", "Close app", "\u5173\u95ed\u5e94\u7528")
+ANR_MARK = ("isn't responding", "isn\u2019t responding", "not responding", "keeps stopping", "\u65e0\u54cd\u5e94")
+
+
+def dismiss_anr(max_tries=8):
+    """Tap Wait/Close app on a system ANR dialog if one is covering the screen."""
+    for _ in range(max_tries):
+        try:
+            hit = accept_permission()
+        except Exception as e:
+            return "err:%r" % e
+        if hit and str(hit[0]).startswith("ANR:"):
+            log("pre-launch dismiss: tapped %r at (%d,%d) texts=%s" % (hit[0], hit[1], hit[2], json.dumps(hit[3][:6], ensure_ascii=False)))
+            time.sleep(1.5)
+            continue
+        return hit[0] if hit else ""
+    return "still-there"
 
 
 def focused_window():
@@ -183,15 +202,29 @@ def accept_permission():
         return ("", None, None, [])
     texts = []
     cand = None
+    anr_nodes = {}
     for n in root.iter("node"):
         t = (n.get("text") or "").strip()
         rid = n.get("resource-id") or ""
         if t:
             texts.append(t)
+        if t in ANR_BUTTONS and t not in anr_nodes:
+            anr_nodes[t] = n
         if cand is None and t in ALLOW_TEXTS:
             cand = (t, n)
         elif cand is None and "permission_allow" in rid:
             cand = (rid, n)
+    is_anr = any(any(m in t for m in ANR_MARK) for t in texts)
+    if is_anr or ("Wait" in anr_nodes):
+        # Prefer "Wait" (keeps launcher alive) over "Close app".
+        for bt in ANR_BUTTONS:
+            if bt in anr_nodes:
+                m2 = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", anr_nodes[bt].get("bounds") or "")
+                if m2:
+                    x = (int(m2.group(1)) + int(m2.group(3))) // 2
+                    y = (int(m2.group(2)) + int(m2.group(4))) // 2
+                    sh("input tap %d %d" % (x, y))
+                    return ("ANR:" + bt, x, y, texts)
     if cand is None:
         return ("", None, None, texts)
     m = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", cand[1].get("bounds") or "")
@@ -359,6 +392,7 @@ def run_one(name, opts, extra, uid):
 
     sh("am force-stop " + PKG)
     time.sleep(1.5)
+    dismiss_anr()
     sh("rm -f '%s/aurora/status/%s.json'" % (FILES, ENV_ID))
 
     opts = dict(opts)
