@@ -107,6 +107,7 @@ CONSOLE_JAVA_FILES=(
   AuroraEnvSeed.java
   AuroraEnvStatus.java
   AuroraEnvSwitches.java
+  AuroraFieldSpecs.java
   AuroraMasterSeedVault.java
   AuroraProfileStore.java
 )

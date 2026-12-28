@@ -12,6 +12,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -22,27 +23,36 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * 环境编辑表单(M2 管理台,单 Activity 内的全屏编辑页)。
+ * 环境编辑表单(注册表驱动,Console UI 第一/二批)。
  *
- * 可编辑字段覆盖 Profile 的已有用户可见字段:名称、人格类别、系统名称/版本、浏览器主版本/
- * 完整版本、设备品牌/型号/架构、CPU 核心数、内存档位(deviceMemory 档,保存时按 R7 夹取)、
- * GPU 厂商/渲染器、屏幕宽高/DPR/方向、时区、语言、Accept-Language、默认 Locale、小时制、
- * 代理 type/host/port(不含凭据)、DoH、QUIC、WebRTC 策略、geo_align、噪声开关、媒体设备。
+ * <p>控件、标签、contentDescription、支持级别说明全部来自 {@link AuroraFieldSpecs};本类只负责
+ * 视图渲染与 Profile 收集。支持级别语义:
+ * <ul>
+ *   <li>KERNEL：可编辑,内核消费;</li>
+ *   <li>STORED_ONLY / ENUM_ONLY：可编辑但标灰并提示「仅记录/仅枚举」;</li>
+ *   <li>DERIVED：只读,跟随语言列表按 0027 规则实时派生 accept_language;</li>
+ *   <li>NO_KERNEL：直接禁用并注明,保留原值以兼容旧 profile。</li>
+ * </ul>
  *
- * 不在此编辑(保持原值):fonts、GPU tier、canvas amplitude 等高级参数、代理用户名/密码
- * (代理凭据只存在 Vault,永不写进 Profile/开关清单)。
+ * <p>未生效字段一律不删、不丢原值：收集时原样保留 {@code mBase} 中的值。对模板字段展示
+ * 「已覆盖 / 模板默认」badge,可编辑字段提供单字段「恢复默认」,整页提供「重置为模板」与
+ * 「另存为模板」。
  */
 final class AuroraEnvEditor {
     interface Listener {
         void onSaveRequested(AuroraEnvEditor editor);
 
         void onCancelRequested();
+
+        void onSaveAsTemplateRequested(AuroraEnvEditor editor);
     }
 
     private static final int TEXT = Color.rgb(32, 33, 36);
@@ -54,53 +64,47 @@ final class AuroraEnvEditor {
     private static final int OK = Color.rgb(24, 128, 56);
     private static final int CARD = Color.WHITE;
     private static final int BG_SOFT = Color.rgb(248, 249, 250);
+    private static final int DISABLED_TEXT = Color.rgb(154, 160, 166);
+    private static final int DISABLED_BG = Color.rgb(241, 243, 244);
+    private static final int OVERRIDE_BG = Color.rgb(255, 243, 224);
+    private static final double[] OFFICIAL_DPR =
+            {1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.5};
+
+    private static final class FieldIssue {
+        final String text;
+        final boolean hard;
+
+        FieldIssue(String text, boolean hard) {
+            this.text = text;
+            this.hard = hard;
+        }
+    }
+
+    private static final class FieldUi {
+        final AuroraFieldSpecs.Spec spec;
+        View control;
+        TextView valueView;
+        TextView labelView;
+        TextView badge;
+        Button restore;
+        TextView errorView;
+
+        FieldUi(AuroraFieldSpecs.Spec spec) {
+            this.spec = spec;
+        }
+    }
 
     private final Activity mActivity;
     private final AuroraProfileStore.EnvRecord mRec;
     private final JSONObject mBase;
+    private final JSONObject mTemplate;
     private final Listener mListener;
+    private final List<FieldUi> mFields = new ArrayList<>();
+    private final Map<String, FieldUi> mIndex = new HashMap<>();
+    private boolean mSettingInitial;
 
     private TextView mValidationView;
-    private final List<View> mWatchables = new ArrayList<>();
-
-    private EditText mName;
-    private RadioGroup mClassGroup;
-    private EditText mOsName;
-    private EditText mOsVersion;
-    private EditText mBrowserMajor;
-    private EditText mBrowserFullVersion;
-    private EditText mBrand;
-    private EditText mModel;
-    private EditText mArch;
-    private EditText mCores;
-    private EditText mMemoryGb;
-    private EditText mGpuVendor;
-    private EditText mGpuRenderer;
-    private EditText mScreenWidth;
-    private EditText mScreenHeight;
-    private EditText mDpr;
-    private RadioGroup mOrientationGroup;
-    private EditText mTimezone;
-    private EditText mLanguages;
-    private EditText mAcceptLanguage;
-    private EditText mLocaleDefault;
-    private RadioGroup mHourCycleGroup;
-    private EditText mProxyType;
-    private EditText mProxyHost;
-    private EditText mProxyPort;
-    private EditText mDoh;
-    private CheckBox mQuic;
-    private EditText mWebrtcPolicy;
-    private CheckBox mGeoAlign;
-    private CheckBox mCanvas;
-    private CheckBox mWebgl;
-    private CheckBox mWebgpu;
-    private CheckBox mAudio;
-    private CheckBox mSensors;
-    private CheckBox mTextMetrics;
-    private EditText mDeviceCount;
-    private EditText mCamera;
-    private EditText mMicrophone;
+    private TextView mCoveredView;
 
     AuroraEnvEditor(
             Activity activity,
@@ -109,11 +113,17 @@ final class AuroraEnvEditor {
             Listener listener) {
         mActivity = activity;
         mRec = rec;
-        mBase = profile;
+        mBase = profile == null ? new JSONObject() : profile;
+        mTemplate = AuroraProfileStore.templateProfile(
+                rec.template, rec.envId, rec.name, rec.slot);
         mListener = listener;
     }
 
     View createView() {
+        mFields.clear();
+        mIndex.clear();
+        mSettingInitial = true;
+
         LinearLayout root = new LinearLayout(mActivity);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20), dp(28), dp(20), dp(32));
@@ -122,284 +132,685 @@ final class AuroraEnvEditor {
         root.addView(title);
         TextView sub = text(mRec.envId + " · 保存后下次打开该环境生效", 12, MUTED, Typeface.NORMAL);
         sub.setTypeface(Typeface.MONOSPACE);
-        root.addView(sub, lp(0, dp(4), 0, dp(10)));
+        root.addView(sub, lp(0, dp(4), 0, dp(8)));
+
+        mCoveredView = new TextView(mActivity);
+        mCoveredView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        mCoveredView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        mCoveredView.setPadding(dp(10), dp(6), dp(10), dp(6));
+        mCoveredView.setBackground(rounded(BG_SOFT, BORDER, 1, 8));
+        mCoveredView.setContentDescription("覆盖统计");
+        root.addView(mCoveredView, lp(0, 0, 0, dp(8)));
 
         mValidationView = new TextView(mActivity);
         mValidationView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         mValidationView.setLineSpacing(dp(2), 1f);
         mValidationView.setPadding(dp(10), dp(8), dp(10), dp(8));
         mValidationView.setBackground(rounded(BG_SOFT, BORDER, 1, 8));
-        mValidationView.setContentDescription("一致性检查");
-        root.addView(mValidationView, lp(0, 0, 0, dp(14)));
+        mValidationView.setContentDescription(AuroraFieldSpecs.DESC_VALIDATION);
+        root.addView(mValidationView, lp(0, 0, 0, dp(10)));
 
-        JSONObject persona = optObject(mBase, "persona");
-        JSONObject os = optObject(persona, "os");
-        JSONObject browser = optObject(persona, "browser");
-        JSONObject device = optObject(persona, "device");
-        JSONObject gpu = optObject(persona, "gpu");
-        JSONObject screen = optObject(persona, "screen");
-        JSONObject locale = optObject(persona, "locale");
-        JSONObject network = optObject(mBase, "network");
-        JSONObject proxy = optObject(network, "proxy");
-        JSONObject noise = optObject(mBase, "noise");
-        JSONObject media = optObject(mBase, "media");
-
-        // 名称
-        section(root, "名称");
-        mName = field(root, "显示名称", mRec.name, "例如：工作环境", "环境名称",
-                InputType.TYPE_CLASS_TEXT);
-
-        // 人格与系统
-        section(root, "人格与系统");
-        mClassGroup = radioGroup(root, "人格类别", new String[] {
-            AuroraProfileStore.PERSONA_PHONE,
-            AuroraProfileStore.PERSONA_TABLET,
-            AuroraProfileStore.PERSONA_DESKTOP,
-        }, new String[] {
-            AuroraProfileStore.personaTitle(AuroraProfileStore.PERSONA_PHONE),
-            AuroraProfileStore.personaTitle(AuroraProfileStore.PERSONA_TABLET),
-            AuroraProfileStore.personaTitle(AuroraProfileStore.PERSONA_DESKTOP),
-        }, persona.optString("class", AuroraProfileStore.DEFAULT_PERSONA), false);
-        mOsName = field(root, "系统名称（Android / Windows / macOS / Linux）",
-                os.optString("name", ""), "Android", "系统名称", InputType.TYPE_CLASS_TEXT);
-        mOsVersion = field(root, "系统版本", os.optString("version", ""), "例如 15 或 11",
-                "系统版本", InputType.TYPE_CLASS_TEXT);
-
-        // 浏览器版本
-        section(root, "浏览器版本");
-        mBrowserMajor = field(root, "主版本（须为内核支持版本 162）",
-                String.valueOf(browser.optInt("major", 162)), "162", "浏览器主版本",
-                InputType.TYPE_CLASS_NUMBER);
-        mBrowserFullVersion = field(root, "完整版本（主版本须与上一项一致）",
-                browser.optString("full_version", ""), "162.0.8228.27", "浏览器完整版本",
-                InputType.TYPE_CLASS_TEXT);
-
-        // 设备与硬件
-        section(root, "设备与硬件");
-        mBrand = field(root, "设备品牌", device.optString("brand", ""), "Google", "设备品牌",
-                InputType.TYPE_CLASS_TEXT);
-        mModel = field(root, "设备型号", device.optString("model", ""), "Pixel 8 Pro", "设备型号",
-                InputType.TYPE_CLASS_TEXT);
-        mArch = field(root, "CPU 架构（arm64 / x64 / arm / x86）", device.optString("arch", ""),
-                "arm64", "CPU 架构", InputType.TYPE_CLASS_TEXT);
-        mCores = field(root, "CPU 核心数（2..16）",
-                String.valueOf(device.optInt("cpu_cores", 8)), "8", "CPU 核心数",
-                InputType.TYPE_CLASS_NUMBER);
-        mMemoryGb = field(root, "内存档位 GB（合法档位 0.25/0.5/1/2/4/8）",
-                AuroraEnvSwitches.formatDecimal(device.optDouble("memory_gb", 8.0)), "8",
-                "内存档位", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        TextView memHint = text("非合法档位保存时按 R7 向下夹取并提示：6→4、0/缺→0.25、>8→8。",
-                12, MUTED, Typeface.NORMAL);
-        root.addView(memHint, lp(0, 0, 0, dp(10)));
-        mGpuVendor = field(root, "GPU 厂商", gpu.optString("vendor", ""), "ARM", "GPU 厂商",
-                InputType.TYPE_CLASS_TEXT);
-        mGpuRenderer = field(root, "GPU 渲染器", gpu.optString("renderer", ""), "Mali-G715",
-                "GPU 渲染器", InputType.TYPE_CLASS_TEXT);
-
-        // 屏幕
-        section(root, "屏幕");
-        mScreenWidth = field(root, "宽度（物理像素）",
-                String.valueOf(screen.optInt("width", 0)), "1344", "屏幕宽度",
-                InputType.TYPE_CLASS_NUMBER);
-        mScreenHeight = field(root, "高度（物理像素）",
-                String.valueOf(screen.optInt("height", 0)), "2992", "屏幕高度",
-                InputType.TYPE_CLASS_NUMBER);
-        mDpr = field(root, "像素密度 DPR（官方取值 1/1.25/1.5/1.75/2/2.25/2.5/2.75/3/3.5）",
-                AuroraEnvSwitches.formatDecimal(screen.optDouble("dpr", 1.0)), "3",
-                "像素密度 DPR", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        mOrientationGroup = radioGroup(root, "屏幕方向", new String[] {
-            "portrait-primary", "landscape-primary",
-        }, new String[] {"竖屏（portrait-primary）", "横屏（landscape-primary）"},
-                screen.optString("orientation", "portrait-primary"), true);
-
-        // 语言与时区
-        section(root, "语言与时区");
-        mTimezone = field(root, "时区（IANA，如 Asia/Shanghai）", persona.optString("timezone", ""),
-                "Asia/Shanghai", "时区", InputType.TYPE_CLASS_TEXT);
-        mLanguages = field(root, "语言列表（逗号分隔，如 zh-CN,zh,en）",
-                joinLanguages(persona.optJSONArray("languages")), "zh-CN,en-US", "语言列表",
-                InputType.TYPE_CLASS_TEXT);
-        mAcceptLanguage = field(root, "Accept-Language",
-                persona.optString("accept_language", ""), "zh-CN,zh;q=0.9,en;q=0.8",
-                "Accept-Language", InputType.TYPE_CLASS_TEXT);
-        mLocaleDefault = field(root, "默认 Locale", locale.optString("default", ""), "zh-CN",
-                "默认 Locale", InputType.TYPE_CLASS_TEXT);
-        mHourCycleGroup = radioGroup(root, "小时制", new String[] {"h23", "h12"},
-                new String[] {"24 小时制（h23）", "12 小时制（h12）"},
-                locale.optString("hour_cycle", "h23"), true);
-
-        // 网络
-        section(root, "网络");
-        mProxyType = field(root, "代理类型（留空=不用代理；http / https / socks5）",
-                proxy.optString("type", ""), "留空=直连", "代理类型", InputType.TYPE_CLASS_TEXT);
-        mProxyHost = field(root, "代理主机", proxy.optString("host", ""), "127.0.0.1", "代理主机",
-                InputType.TYPE_CLASS_TEXT);
-        mProxyPort = field(root, "代理端口（1..65535）",
-                proxy.optInt("port", 0) > 0 ? String.valueOf(proxy.optInt("port", 0)) : "",
-                "7890", "代理端口", InputType.TYPE_CLASS_NUMBER);
-        TextView proxyHint = text("管理台不保存代理用户名/密码；落盘清单不含凭据。", 12, MUTED,
-                Typeface.NORMAL);
-        root.addView(proxyHint, lp(0, 0, 0, dp(10)));
-        mDoh = field(root, "DoH 模板（https:// 开头，留空=关闭）",
-                network.optString("doh", ""), "https://dns.example/dns-query", "DoH 模板",
-                InputType.TYPE_CLASS_TEXT);
-        mQuic = checkBox(root, "开启 QUIC（对应 --fingerprint-disable-quic 的反面）",
-                network.optBoolean("quic", false), "开启 QUIC");
-        mWebrtcPolicy = field(root, "WebRTC 策略（default / default_public_interface_only / "
-                        + "disable_non_proxied_udp / relay）",
-                network.optString("webrtc_policy", "disable_non_proxied_udp"),
-                "disable_non_proxied_udp", "WebRTC 策略", InputType.TYPE_CLASS_TEXT);
-        mGeoAlign = checkBox(root, "按出口自动对齐语言/时区（geo_align）",
-                network.optBoolean("geo_align", true), "按出口自动对齐语言/时区");
-
-        // 噪声开关
-        section(root, "指纹噪声开关");
-        mCanvas = checkBox(root, "Canvas 2D 噪声", enabledOf(noise, "canvas2d", true), "Canvas 噪声");
-        mWebgl = checkBox(root, "WebGL 噪声", enabledOf(noise, "webgl", true), "WebGL 噪声");
-        mWebgpu = checkBox(root, "WebGPU 噪声", enabledOf(noise, "webgpu", true), "WebGPU 噪声");
-        mAudio = checkBox(root, "Audio 噪声", enabledOf(noise, "audio", true), "Audio 噪声");
-        mSensors = checkBox(root, "传感器噪声", enabledOf(noise, "sensors", true), "传感器噪声");
-        mTextMetrics = checkBox(root, "TextMetrics 噪声", enabledOf(noise, "text_metrics", true),
-                "TextMetrics 噪声");
-
-        // 媒体设备
-        section(root, "媒体设备");
-        mDeviceCount = field(root, "媒体设备数量（0..8）",
-                String.valueOf(media.optInt("device_count", 0)), "2", "媒体设备数量",
-                InputType.TYPE_CLASS_NUMBER);
-        mCamera = field(root, "摄像头模式（none / virtual:file / virtual:pattern）",
-                media.optString("camera", "none"), "none", "摄像头模式",
-                InputType.TYPE_CLASS_TEXT);
-        mMicrophone = field(root, "麦克风模式（none / virtual:silence / virtual:file）",
-                media.optString("microphone", "none"), "none", "麦克风模式",
-                InputType.TYPE_CLASS_TEXT);
-
-        // 即时一致性提示(每次输入/切换都刷新;保存时仍由 Activity 做最终校验与夹取)。
-        for (View v : mWatchables) {
-            if (v instanceof EditText) {
-                ((EditText) v).addTextChangedListener(new TextWatcher() {
-                    @Override
-                    public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-
-                    @Override
-                    public void onTextChanged(CharSequence s, int a, int b, int c) {}
-
-                    @Override
-                    public void afterTextChanged(Editable s) {
-                        refreshValidation();
-                    }
-                });
-            } else if (v instanceof RadioGroup) {
-                ((RadioGroup) v).setOnCheckedChangeListener((g, checkedId) -> refreshValidation());
-            } else if (v instanceof CheckBox) {
-                ((CheckBox) v).setOnCheckedChangeListener((b, checked) -> refreshValidation());
+        for (AuroraFieldSpecs.Section section : AuroraFieldSpecs.sections()) {
+            section(root, section.title);
+            for (AuroraFieldSpecs.Spec spec : section.specs) {
+                addSpec(root, spec);
             }
         }
+
+        mSettingInitial = false;
+        for (FieldUi ui : mFields) updateFieldUi(ui);
+        updateDerived();
+        updateCoveredSummary();
         refreshValidation();
 
-        // 操作
-        Button save = new Button(mActivity);
-        save.setAllCaps(false);
-        save.setText("保存");
-        save.setContentDescription("保存环境");
-        save.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        save.setTextColor(Color.WHITE);
-        save.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        save.setBackground(rounded(ACCENT, Color.TRANSPARENT, 0, 10));
-        save.setPadding(dp(16), dp(12), dp(16), dp(12));
-        save.setMinHeight(dp(46));
+        Button save = primaryButton("保存", AuroraFieldSpecs.DESC_SAVE);
         save.setOnClickListener(v -> mListener.onSaveRequested(this));
-        root.addView(save, lp(0, dp(20), 0, dp(10)));
+        root.addView(save, lp(0, dp(16), 0, dp(10)));
 
-        Button cancel = new Button(mActivity);
-        cancel.setAllCaps(false);
-        cancel.setText("取消");
-        cancel.setContentDescription("取消编辑");
-        cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        cancel.setTextColor(TEXT);
-        cancel.setBackground(rounded(CARD, BORDER, 1, 10));
-        cancel.setPadding(dp(16), dp(12), dp(16), dp(12));
+        Button saveTemplate = neutralButton("另存为模板", "另存为模板");
+        saveTemplate.setOnClickListener(v -> mListener.onSaveAsTemplateRequested(this));
+        root.addView(saveTemplate, lp(0, 0, 0, dp(10)));
+
+        Button reset = neutralButton("重置为模板", "重置为模板");
+        reset.setOnClickListener(v -> resetToTemplate());
+        root.addView(reset, lp(0, 0, 0, dp(10)));
+
+        Button cancel = neutralButton("取消", AuroraFieldSpecs.DESC_CANCEL);
         cancel.setOnClickListener(v -> mListener.onCancelRequested());
         root.addView(cancel);
         return root;
     }
 
+    // ---------------------------------------------------------------- view building
+
+    private void addSpec(LinearLayout root, AuroraFieldSpecs.Spec spec) {
+        FieldUi ui = new FieldUi(spec);
+        mFields.add(ui);
+        mIndex.put(spec.path, ui);
+        boolean editable = spec.enabled
+                && spec.kind != AuroraFieldSpecs.Kind.STORED
+                && spec.kind != AuroraFieldSpecs.Kind.DERIVED;
+        switch (spec.kind) {
+            case BOOL:
+                addBoolField(root, ui, editable);
+                break;
+            case RADIO:
+                addRadioField(root, ui, editable);
+                break;
+            case TEXT:
+            case INT:
+            case DECIMAL:
+                if (editable) addEditField(root, ui);
+                else addReadOnlyText(root, ui);
+                break;
+            case DERIVED:
+                addDerivedField(root, ui);
+                break;
+            case STORED:
+            default:
+                addStoredField(root, ui);
+                break;
+        }
+        if (spec.kind != AuroraFieldSpecs.Kind.BOOL) addNote(root, spec);
+    }
+
+    private void addBoolField(LinearLayout root, FieldUi ui, boolean editable) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        CheckBox box = new CheckBox(mActivity);
+        box.setText(spec.label);
+        box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.setTextColor(editable ? TEXT : DISABLED_TEXT);
+        box.setChecked(asBool(rawValue(spec), false));
+        box.setContentDescription(spec.desc);
+        box.setPadding(dp(2), dp(8), dp(2), dp(8));
+        box.setEnabled(editable);
+        if (!editable) box.setBackground(rounded(DISABLED_BG, Color.TRANSPARENT, 0, 8));
+        ui.control = box;
+        root.addView(box, lp(0, 0, 0, dp(2)));
+        addMetaRow(root, ui, editable);
+        if (editable) {
+            box.setOnCheckedChangeListener((b, checked) -> onFieldChanged(ui));
+        }
+        addNote(root, spec);
+    }
+
+    private void addRadioField(LinearLayout root, FieldUi ui, boolean editable) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        addLabelRow(root, ui, editable);
+        String selected = String.valueOf(rawValue(spec) == null ? "" : rawValue(spec));
+        RadioGroup group = new RadioGroup(mActivity);
+        group.setOrientation(RadioGroup.VERTICAL);
+        group.setContentDescription(spec.desc);
+        for (int i = 0; i < spec.options.length && i < spec.optionLabels.length; i++) {
+            RadioButton radio = new RadioButton(mActivity);
+            radio.setId(View.generateViewId());
+            radio.setTag(spec.options[i]);
+            radio.setText(spec.optionLabels[i]);
+            radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            radio.setTextColor(editable ? TEXT : DISABLED_TEXT);
+            radio.setContentDescription(spec.optionLabels[i]);
+            radio.setPadding(dp(4), dp(6), dp(8), dp(6));
+            radio.setEnabled(editable);
+            group.addView(radio, new RadioGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (spec.options[i].equals(selected)) radio.setChecked(true);
+        }
+        group.setEnabled(editable);
+        if (!editable) group.setBackground(rounded(DISABLED_BG, Color.TRANSPARENT, 0, 8));
+        ui.control = group;
+        root.addView(group, lp(0, 0, 0, dp(4)));
+        if (editable) group.setOnCheckedChangeListener((g, id) -> onFieldChanged(ui));
+    }
+
+    private void addEditField(LinearLayout root, FieldUi ui) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        addLabelRow(root, ui, true);
+        EditText input = new EditText(mActivity);
+        input.setHint(spec.hint);
+        input.setText(displayValue(spec, rawValue(spec)));
+        input.setSingleLine(true);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(Color.rgb(150, 154, 160));
+        int type = InputType.TYPE_CLASS_TEXT;
+        if (spec.input == AuroraFieldSpecs.Input.INTEGER) type = InputType.TYPE_CLASS_NUMBER;
+        if (spec.input == AuroraFieldSpecs.Input.DECIMAL) {
+            type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
+        }
+        input.setInputType(type);
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(rounded(CARD, BORDER, 1, 8));
+        input.setContentDescription(spec.desc);
+        ui.control = input;
+        root.addView(input, lp(0, 0, 0, dp(2)));
+        ui.errorView = text("", 11, DANGER, Typeface.NORMAL);
+        ui.errorView.setVisibility(View.GONE);
+        ui.errorView.setContentDescription("字段提示 " + spec.desc);
+        root.addView(ui.errorView, lp(0, 0, 0, dp(2)));
+        input.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (mSettingInitial) return;
+                onFieldChanged(ui);
+            }
+        });
+    }
+
+    private void addReadOnlyText(LinearLayout root, FieldUi ui) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        addLabelRow(root, ui, false);
+        TextView value = readOnlyValueView(spec, displayValue(spec, rawValue(spec)));
+        ui.valueView = value;
+        root.addView(value, lp(0, 0, 0, dp(4)));
+    }
+
+    private void addDerivedField(LinearLayout root, FieldUi ui) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        addLabelRow(root, ui, false);
+        TextView value = new TextView(mActivity);
+        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        value.setTextColor(TEXT);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setPadding(dp(10), dp(8), dp(10), dp(8));
+        value.setBackground(rounded(DISABLED_BG, BORDER, 1, 8));
+        value.setContentDescription(spec.desc);
+        ui.valueView = value;
+        root.addView(value, lp(0, 0, 0, dp(4)));
+    }
+
+    private void addStoredField(LinearLayout root, FieldUi ui) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        LinearLayout row = new LinearLayout(mActivity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = text(spec.label, 12, DISABLED_TEXT, Typeface.NORMAL);
+        ui.labelView = label;
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelLp.rightMargin = dp(8);
+        row.addView(label, labelLp);
+        TextView value = new TextView(mActivity);
+        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        value.setTextColor(MUTED);
+        value.setTypeface(Typeface.MONOSPACE);
+        value.setPadding(dp(8), dp(3), dp(8), dp(3));
+        value.setBackground(rounded(DISABLED_BG, Color.TRANSPARENT, 0, 6));
+        value.setContentDescription(spec.desc);
+        ui.valueView = value;
+        row.addView(value, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(row, lp(0, 0, 0, dp(2)));
+    }
+
+    private TextView readOnlyValueView(AuroraFieldSpecs.Spec spec, String value) {
+        TextView tv = new TextView(mActivity);
+        tv.setText(value);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTextColor(DISABLED_TEXT);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setPadding(dp(10), dp(8), dp(10), dp(8));
+        tv.setBackground(rounded(DISABLED_BG, BORDER, 1, 8));
+        tv.setContentDescription(spec.desc);
+        return tv;
+    }
+
+    private void addLabelRow(LinearLayout root, FieldUi ui, boolean editable) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        LinearLayout row = new LinearLayout(mActivity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = text(spec.label, 12, editable ? MUTED : DISABLED_TEXT, Typeface.NORMAL);
+        ui.labelView = label;
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelLp.rightMargin = dp(6);
+        row.addView(label, labelLp);
+        if (spec.templateTracked) {
+            TextView badge = new TextView(mActivity);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            badge.setPadding(dp(6), dp(2), dp(6), dp(2));
+            badge.setBackground(rounded(DISABLED_BG, Color.TRANSPARENT, 0, 8));
+            ui.badge = badge;
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            badgeLp.rightMargin = dp(4);
+            row.addView(badge, badgeLp);
+        }
+        if (editable && spec.templateTracked) {
+            Button restore = miniButton("恢复默认", "恢复默认 " + spec.desc);
+            restore.setOnClickListener(v -> restoreField(ui));
+            ui.restore = restore;
+            row.addView(restore, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        root.addView(row, lp(0, 0, 0, dp(4)));
+    }
+
+    private void addMetaRow(LinearLayout root, FieldUi ui, boolean editable) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        if (!spec.templateTracked) return;
+        LinearLayout row = new LinearLayout(mActivity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView badge = new TextView(mActivity);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        badge.setPadding(dp(6), dp(2), dp(6), dp(2));
+        badge.setBackground(rounded(DISABLED_BG, Color.TRANSPARENT, 0, 8));
+        ui.badge = badge;
+        row.addView(badge, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View spacer = new View(mActivity);
+        row.addView(spacer, new LinearLayout.LayoutParams(
+                0, dp(1), 1f));
+        if (editable) {
+            Button restore = miniButton("恢复默认", "恢复默认 " + spec.desc);
+            restore.setOnClickListener(v -> restoreField(ui));
+            ui.restore = restore;
+            row.addView(restore, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        root.addView(row, lp(0, 0, 0, dp(2)));
+    }
+
+    private void addNote(LinearLayout root, AuroraFieldSpecs.Spec spec) {
+        String note = AuroraFieldSpecs.supportNote(spec);
+        if (note == null || note.isEmpty()) return;
+        int color = MUTED;
+        if (spec.support != AuroraFieldSpecs.Support.KERNEL) color = DISABLED_TEXT;
+        if (note.contains("M2") || note.contains("虚拟")) color = WARN;
+        TextView tv = text(note, 11, color, Typeface.NORMAL);
+        tv.setLineSpacing(dp(1), 1f);
+        tv.setContentDescription("字段说明 " + spec.desc);
+        root.addView(tv, lp(0, 0, 0, dp(8)));
+    }
+
+    private void section(LinearLayout root, String label) {
+        TextView tv = text(label, 13, ACCENT, Typeface.BOLD);
+        root.addView(tv, lp(0, dp(14), 0, dp(6)));
+    }
+
+    // ---------------------------------------------------------------- value/state helpers
+
+    private Object rawValue(AuroraFieldSpecs.Spec spec) {
+        Object v = AuroraFieldSpecs.getPath(mBase, spec.path);
+        if (v == null || v == JSONObject.NULL) {
+            v = AuroraFieldSpecs.getPath(mTemplate, spec.path);
+        }
+        return v;
+    }
+
+    private Object defaultValue(AuroraFieldSpecs.Spec spec) {
+        Object v = AuroraFieldSpecs.getPath(mTemplate, spec.path);
+        if (v == null || v == JSONObject.NULL) {
+            if (spec.kind == AuroraFieldSpecs.Kind.BOOL) return Boolean.FALSE;
+            if (spec.kind == AuroraFieldSpecs.Kind.INT
+                    || spec.kind == AuroraFieldSpecs.Kind.DECIMAL) return 0;
+            return "";
+        }
+        return v;
+    }
+
+    private static boolean asBool(Object v, boolean fallback) {
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof String) return Boolean.parseBoolean((String) v);
+        return fallback;
+    }
+
+    private static double asDouble(Object v, double fallback) {
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        try {
+            return Double.parseDouble(String.valueOf(v).trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static String displayValue(AuroraFieldSpecs.Spec spec, Object v) {
+        if (v == null || v == JSONObject.NULL) return "";
+        if (spec.path.equals("network.proxy.port")) {
+            double d = asDouble(v, 0);
+            return d > 0 ? String.valueOf((long) d) : "";
+        }
+        if (spec.kind == AuroraFieldSpecs.Kind.INT) {
+            return String.valueOf((long) asDouble(v, 0));
+        }
+        if (spec.kind == AuroraFieldSpecs.Kind.DECIMAL) {
+            return AuroraEnvSwitches.formatDecimal(asDouble(v, 0));
+        }
+        if (spec.kind == AuroraFieldSpecs.Kind.BOOL) return asBool(v, false) ? "true" : "false";
+        return String.valueOf(v);
+    }
+
+    private static String trimEdit(EditText input) {
+        return input == null ? "" : input.getText().toString().trim();
+    }
+
+    private static String selectedValue(RadioGroup group, String fallback) {
+        int id = group.getCheckedRadioButtonId();
+        if (id == View.NO_ID) return fallback;
+        View v = group.findViewById(id);
+        if (v == null || v.getTag() == null) return fallback;
+        return String.valueOf(v.getTag());
+    }
+
+    /** 当前字段值(可比较形式)。 */
+    private String currentValueForCompare(FieldUi ui) {
+        AuroraFieldSpecs.Spec s = ui.spec;
+        if (ui.control instanceof EditText) {
+            return AuroraFieldSpecs.normalizeForCompare(s, trimEdit((EditText) ui.control));
+        }
+        if (ui.control instanceof RadioGroup) {
+            return AuroraFieldSpecs.normalizeForCompare(
+                    s, selectedValue((RadioGroup) ui.control, String.valueOf(defaultValue(s))));
+        }
+        if (ui.control instanceof CheckBox) {
+            return AuroraFieldSpecs.normalizeForCompare(s, ((CheckBox) ui.control).isChecked());
+        }
+        return AuroraFieldSpecs.normalizeForCompare(s, rawValue(s));
+    }
+
+    private boolean isOverridden(FieldUi ui) {
+        if (!ui.spec.templateTracked) return false;
+        String def = AuroraFieldSpecs.normalizeForCompare(ui.spec, defaultValue(ui.spec));
+        String cur = currentValueForCompare(ui);
+        return !def.equals(cur);
+    }
+
+    private void updateFieldUi(FieldUi ui) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        boolean overridden = isOverridden(ui);
+        if (ui.badge != null) {
+            ui.badge.setText(overridden ? "已覆盖" : "模板默认");
+            ui.badge.setTextColor(overridden ? WARN : MUTED);
+            ui.badge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            ui.badge.setBackground(rounded(overridden ? OVERRIDE_BG : DISABLED_BG,
+                    Color.TRANSPARENT, 0, 8));
+            ui.badge.setContentDescription(
+                    "字段状态 " + spec.desc + (overridden ? " 已覆盖" : " 模板默认"));
+        }
+        if (ui.restore != null) {
+            ui.restore.setVisibility(overridden ? View.VISIBLE : View.GONE);
+        }
+        if (ui.control instanceof EditText && spec.enabled) {
+            EditText input = (EditText) ui.control;
+            FieldIssue issue = validateNumericField(spec, trimEdit(input));
+            if (issue != null) {
+                if (ui.errorView != null) {
+                    ui.errorView.setText(issue.text);
+                    ui.errorView.setTextColor(issue.hard ? DANGER : WARN);
+                    ui.errorView.setVisibility(View.VISIBLE);
+                }
+                input.setTextColor(issue.hard ? DANGER : WARN);
+                input.setBackground(rounded(CARD, issue.hard ? DANGER : WARN, 1, 8));
+                if (ui.labelView != null) {
+                    ui.labelView.setTextColor(issue.hard ? DANGER : WARN);
+                }
+            } else {
+                if (ui.errorView != null) ui.errorView.setVisibility(View.GONE);
+                input.setTextColor(TEXT);
+                input.setBackground(rounded(CARD, BORDER, 1, 8));
+                if (ui.labelView != null) ui.labelView.setTextColor(MUTED);
+            }
+        }
+    }
+
+    private void updateDerived() {
+        FieldUi acc = mIndex.get("persona.accept_language");
+        FieldUi langsUi = mIndex.get("persona.languages");
+        if (acc == null || acc.valueView == null) return;
+        JSONArray langs = new JSONArray();
+        if (langsUi != null && langsUi.control instanceof EditText) {
+            langs = parseLanguages(trimEdit((EditText) langsUi.control));
+        }
+        String derived = AuroraFieldSpecs.deriveAcceptLanguage(langs);
+        acc.valueView.setText(derived.isEmpty() ? "（语言列表为空）" : derived);
+    }
+
+    private void updateCoveredSummary() {
+        if (mCoveredView == null) return;
+        int n = 0;
+        for (FieldUi ui : mFields) {
+            if (ui.spec.templateTracked && isOverridden(ui)) n++;
+        }
+        String tpl;
+        String t = AuroraProfileStore.normalizeTemplate(mRec.template);
+        if (t.equals("tablet")) tpl = "平板";
+        else if (t.equals("desktop")) tpl = "桌面";
+        else tpl = "手机";
+        mCoveredView.setText("模板：" + tpl + " · 已覆盖 " + n + " 项");
+        mCoveredView.setTextColor(n > 0 ? WARN : MUTED);
+    }
+
+    private void onFieldChanged(FieldUi ui) {
+        if (mSettingInitial) return;
+        updateFieldUi(ui);
+        if (ui.spec.path.equals("persona.languages")) updateDerived();
+        if (ui.spec.path.equals("network.proxy.type")) {
+            FieldUi portUi = mIndex.get("network.proxy.port");
+            if (portUi != null) updateFieldUi(portUi);
+        }
+        updateCoveredSummary();
+        refreshValidation();
+    }
+
+    private void restoreField(FieldUi ui) {
+        AuroraFieldSpecs.Spec spec = ui.spec;
+        Object def = defaultValue(spec);
+        if (ui.control instanceof EditText) {
+            ((EditText) ui.control).setText(displayValue(spec, def));
+        } else if (ui.control instanceof RadioGroup) {
+            RadioGroup group = (RadioGroup) ui.control;
+            String want = String.valueOf(def);
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child instanceof RadioButton && child.getTag() != null
+                        && want.equals(String.valueOf(child.getTag()))) {
+                    ((RadioButton) child).setChecked(true);
+                    break;
+                }
+            }
+        } else if (ui.control instanceof CheckBox) {
+            ((CheckBox) ui.control).setChecked(asBool(def, false));
+        }
+        onFieldChanged(ui);
+    }
+
+    /** 整页重置为模板：所有可编辑字段回到内置模板默认值(未生效字段保持原值)。 */
+    private void resetToTemplate() {
+        mSettingInitial = true;
+        for (FieldUi ui : mFields) {
+            if (!ui.spec.enabled) continue;
+            Object def = defaultValue(ui.spec);
+            if (ui.control instanceof EditText) {
+                ((EditText) ui.control).setText(displayValue(ui.spec, def));
+            } else if (ui.control instanceof RadioGroup) {
+                RadioGroup group = (RadioGroup) ui.control;
+                String want = String.valueOf(def);
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View child = group.getChildAt(i);
+                    if (child instanceof RadioButton && child.getTag() != null
+                            && want.equals(String.valueOf(child.getTag()))) {
+                        ((RadioButton) child).setChecked(true);
+                        break;
+                    }
+                }
+            } else if (ui.control instanceof CheckBox) {
+                ((CheckBox) ui.control).setChecked(asBool(def, false));
+            }
+        }
+        mSettingInitial = false;
+        for (FieldUi ui : mFields) updateFieldUi(ui);
+        updateDerived();
+        updateCoveredSummary();
+        refreshValidation();
+    }
+
+    /** 保存时带回 Activity 的环境名(编辑框可能被清空,sanitize 交给 Store 兜底)。 */
+    String editedName() {
+        FieldUi nameUi = mIndex.get("name");
+        if (nameUi != null && nameUi.control instanceof EditText) {
+            return trimEdit((EditText) nameUi.control);
+        }
+        return mRec.name;
+    }
+
+    // ---------------------------------------------------------------- numeric validation
+
+    private FieldIssue validateNumericField(
+            AuroraFieldSpecs.Spec spec, String raw) {
+        if (spec.kind != AuroraFieldSpecs.Kind.INT
+                && spec.kind != AuroraFieldSpecs.Kind.DECIMAL) {
+            return null;
+        }
+        boolean port = spec.path.equals("network.proxy.port");
+        if (raw.isEmpty()) {
+            if (port) return null;
+            return new FieldIssue("「" + spec.desc + "」不能为空", true);
+        }
+        if (spec.kind == AuroraFieldSpecs.Kind.INT) {
+            long v;
+            try {
+                v = Long.parseLong(raw);
+            } catch (NumberFormatException e) {
+                return new FieldIssue("「" + spec.desc + "」必须是整数，当前是 " + raw, true);
+            }
+            if (spec.path.equals("persona.screen.width")
+                    || spec.path.equals("persona.screen.height")) {
+                return v <= 0 ? new FieldIssue("「" + spec.desc + "」需大于 0", true) : null;
+            }
+            if (spec.path.equals("persona.device.cpu_cores")) {
+                return v < 2 || v > 16
+                        ? new FieldIssue("「" + spec.desc + "」需在 2..16（保存时夹取）", true)
+                        : null;
+            }
+            if (spec.path.equals("persona.browser.major")) {
+                if (v <= 0) return new FieldIssue("「" + spec.desc + "」需大于 0", true);
+                return v == 162 ? null
+                        : new FieldIssue("内核目前仅支持版本 162（保存会被 R2 拒绝）", true);
+            }
+            if (port) {
+                if (v < 0 || v > 65535) {
+                    return new FieldIssue("「" + spec.desc + "」需在 1..65535（留空=0）", true);
+                }
+                FieldUi typeUi = mIndex.get("network.proxy.type");
+                String type = "";
+                if (typeUi != null && typeUi.control instanceof EditText) {
+                    type = trimEdit((EditText) typeUi.control);
+                }
+                return proxyTypeIssue(v, type);
+            }
+            if (spec.path.equals("media.device_count")) {
+                return v < 0 || v > 8
+                        ? new FieldIssue("「" + spec.desc + "」需在 0..8", true)
+                        : null;
+            }
+            return null;
+        }
+        double v;
+        try {
+            v = Double.parseDouble(raw);
+            if (Double.isNaN(v) || Double.isInfinite(v)) {
+                return new FieldIssue("「" + spec.desc + "」必须是有限数字，当前是 " + raw, true);
+            }
+        } catch (NumberFormatException e) {
+            return new FieldIssue("「" + spec.desc + "」必须是数字，当前是 " + raw, true);
+        }
+        if (spec.path.equals("persona.screen.dpr")) {
+            return isOfficialDpr(v) ? null
+                    : new FieldIssue("DPR 非官方取值（允许 1/1.25/1.5/1.75/2/2.25/2.5/2.75/3/3.5）",
+                            true);
+        }
+        if (spec.path.equals("persona.device.memory_gb")) {
+            if (v <= 0 || v > 8) {
+                return new FieldIssue("「" + spec.desc + "」需在 0.25..8", true);
+            }
+            double tier = AuroraEnvSwitches.deviceMemoryTierOf(v);
+            return tier == v ? null
+                    : new FieldIssue("不是合法档位，保存时将按 R7 夹取为 "
+                            + AuroraEnvSwitches.formatDecimal(tier), false);
+        }
+        return null;
+    }
+
+    private static boolean isOfficialDpr(double dpr) {
+        for (double v : OFFICIAL_DPR) {
+            if (v == dpr) return true;
+        }
+        return false;
+    }
+
+    private static FieldIssue proxyTypeIssue(long port, String type) {
+        if (port == 0 && type != null && !type.isEmpty()) {
+            return new FieldIssue("已启用代理时端口须在 1..65535", false);
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- collect
+
     /** 从表单收集 Profile(深拷贝原 Profile 后写入可编辑字段);输入非法时抛 IllegalArgument…。 */
     JSONObject collectProfile() throws Exception {
         JSONObject profile = new JSONObject(mBase.toString());
         JSONObject persona = ensureObject(profile, "persona");
-        persona.put("class", selectedValue(mClassGroup, AuroraProfileStore.DEFAULT_PERSONA));
-
-        JSONObject os = ensureObject(persona, "os");
-        os.put("name", trimmed(mOsName));
-        os.put("version", trimmed(mOsVersion));
-
-        JSONObject browser = ensureObject(persona, "browser");
-        browser.put("major", parseInt("浏览器主版本", mBrowserMajor));
-        browser.put("full_version", trimmed(mBrowserFullVersion));
-
-        JSONObject device = ensureObject(persona, "device");
-        device.put("brand", trimmed(mBrand));
-        device.put("model", trimmed(mModel));
-        device.put("arch", trimmed(mArch));
-        device.put("cpu_cores", parseInt("CPU 核心数", mCores));
-        device.put("memory_gb", parseDouble("内存档位", mMemoryGb));
-
-        JSONObject gpu = ensureObject(persona, "gpu");
-        gpu.put("vendor", trimmed(mGpuVendor));
-        gpu.put("renderer", trimmed(mGpuRenderer));
-
-        JSONObject screen = ensureObject(persona, "screen");
-        screen.put("width", parseInt("屏幕宽度", mScreenWidth));
-        screen.put("height", parseInt("屏幕高度", mScreenHeight));
-        screen.put("dpr", parseDouble("像素密度 DPR", mDpr));
-        screen.put("orientation",
-                selectedValue(mOrientationGroup, "portrait-primary"));
-
-        persona.put("timezone", trimmed(mTimezone));
-        JSONArray langs = parseLanguages(trimmed(mLanguages));
-        if (langs.length() == 0) throw new IllegalArgumentException("语言列表不能为空");
-        persona.put("languages", langs);
-        persona.put("accept_language", trimmed(mAcceptLanguage));
-
-        JSONObject locale = ensureObject(persona, "locale");
-        locale.put("default", trimmed(mLocaleDefault));
-        locale.put("hour_cycle", selectedValue(mHourCycleGroup, "h23"));
-
-        JSONObject network = ensureObject(profile, "network");
-        JSONObject proxy = ensureObject(network, "proxy");
-        String proxyType = trimmed(mProxyType).toLowerCase(Locale.ROOT);
-        proxy.put("type", proxyType);
-        proxy.put("host", trimmed(mProxyHost));
-        proxy.put("port", parsePort(trimmed(mProxyPort)));
-        String doh = trimmed(mDoh);
-        if (doh.isEmpty()) {
-            network.remove("doh");
-        } else {
-            network.put("doh", doh);
+        for (FieldUi ui : mFields) {
+            AuroraFieldSpecs.Spec spec = ui.spec;
+            if (spec.kind == AuroraFieldSpecs.Kind.DERIVED) continue;
+            if (spec.kind == AuroraFieldSpecs.Kind.STORED) continue;
+            if (!spec.enabled) continue; // 未生效字段保留 mBase 原值
+            String path = spec.path;
+            if (ui.control instanceof CheckBox) {
+                AuroraFieldSpecs.putPath(profile, path, ((CheckBox) ui.control).isChecked());
+            } else if (ui.control instanceof RadioGroup) {
+                String value = selectedValue(
+                        (RadioGroup) ui.control, String.valueOf(defaultValue(spec)));
+                AuroraFieldSpecs.putPath(profile, path, value);
+            } else if (ui.control instanceof EditText) {
+                EditText input = (EditText) ui.control;
+                String raw = trimEdit(input);
+                if (spec.kind == AuroraFieldSpecs.Kind.INT) {
+                    if (path.equals("network.proxy.port")) {
+                        AuroraFieldSpecs.putPath(profile, path, parsePort(raw));
+                    } else {
+                        int v = parseInt(spec.desc, raw);
+                        AuroraFieldSpecs.putPath(profile, path, v);
+                    }
+                } else if (spec.kind == AuroraFieldSpecs.Kind.DECIMAL) {
+                    AuroraFieldSpecs.putPath(profile, path, parseDouble(spec.desc, raw));
+                } else if (path.equals("persona.languages")) {
+                    JSONArray langs = parseLanguages(raw);
+                    if (langs.length() == 0) {
+                        throw new IllegalArgumentException("语言列表不能为空");
+                    }
+                    AuroraFieldSpecs.putPath(profile, path, langs);
+                } else if (path.equals("network.doh")) {
+                    if (raw.isEmpty()) {
+                        AuroraFieldSpecs.removePath(profile, "network.doh");
+                    } else {
+                        AuroraFieldSpecs.putPath(profile, "network.doh", raw);
+                    }
+                } else if (path.equals("network.proxy.type")
+                        || path.equals("media.camera")
+                        || path.equals("media.microphone")) {
+                    AuroraFieldSpecs.putPath(profile, path, raw.toLowerCase(Locale.ROOT));
+                } else {
+                    AuroraFieldSpecs.putPath(profile, path, raw);
+                }
+            }
         }
-        network.put("quic", mQuic.isChecked());
-        network.put("webrtc_policy", trimmed(mWebrtcPolicy));
-        network.put("geo_align", mGeoAlign.isChecked());
 
-        JSONObject noise = ensureObject(profile, "noise");
-        putEnabled(noise, "canvas2d", mCanvas.isChecked());
-        putEnabled(noise, "webgl", mWebgl.isChecked());
-        putEnabled(noise, "webgpu", mWebgpu.isChecked());
-        putEnabled(noise, "audio", mAudio.isChecked());
-        putEnabled(noise, "sensors", mSensors.isChecked());
-        putEnabled(noise, "text_metrics", mTextMetrics.isChecked());
-
-        JSONObject media = ensureObject(profile, "media");
-        media.put("device_count", parseInt("媒体设备数量", mDeviceCount));
-        media.put("camera", trimmed(mCamera).toLowerCase(Locale.ROOT));
-        media.put("microphone", trimmed(mMicrophone).toLowerCase(Locale.ROOT));
-
+        // languages 可能刚被修改/或来自旧的 R5 修正:accept_language 一律按 0027 规则派生。
+        JSONArray finalLangs = persona.optJSONArray("languages");
+        if (finalLangs != null && finalLangs.length() > 0) {
+            persona.put("accept_language",
+                    AuroraFieldSpecs.deriveAcceptLanguage(finalLangs));
+        }
         return profile;
-    }
-
-    String editedName() {
-        return trimmed(mName);
     }
 
     /** 即时校验:只读计算,不改 Profile、不落盘。 */
@@ -453,18 +864,7 @@ final class AuroraEnvEditor {
         return arr;
     }
 
-    private static String joinLanguages(JSONArray langs) {
-        if (langs == null) return "";
-        List<String> out = new ArrayList<>();
-        for (int i = 0; i < langs.length(); i++) {
-            String v = langs.optString(i, "").trim();
-            if (!v.isEmpty()) out.add(v);
-        }
-        return String.join(",", out);
-    }
-
-    private static int parseInt(String label, EditText input) {
-        String raw = trimmed(input);
+    private static int parseInt(String label, String raw) {
         if (raw.isEmpty()) throw new IllegalArgumentException("「" + label + "」不能为空");
         try {
             return Integer.parseInt(raw);
@@ -473,8 +873,7 @@ final class AuroraEnvEditor {
         }
     }
 
-    private static double parseDouble(String label, EditText input) {
-        String raw = trimmed(input);
+    private static double parseDouble(String label, String raw) {
         if (raw.isEmpty()) throw new IllegalArgumentException("「" + label + "」不能为空");
         try {
             double v = Double.parseDouble(raw);
@@ -496,23 +895,6 @@ final class AuroraEnvEditor {
         }
     }
 
-    private static String trimmed(EditText input) {
-        return input == null ? "" : input.getText().toString().trim();
-    }
-
-    private static String selectedValue(RadioGroup group, String fallback) {
-        int id = group.getCheckedRadioButtonId();
-        if (id == View.NO_ID) return fallback;
-        View v = group.findViewById(id);
-        if (v == null || v.getTag() == null) return fallback;
-        return String.valueOf(v.getTag());
-    }
-
-    private static JSONObject optObject(JSONObject parent, String key) {
-        JSONObject child = parent.optJSONObject(key);
-        return child == null ? new JSONObject() : child;
-    }
-
     private static JSONObject ensureObject(JSONObject parent, String key) throws Exception {
         JSONObject child = parent.optJSONObject(key);
         if (child == null) {
@@ -522,87 +904,7 @@ final class AuroraEnvEditor {
         return child;
     }
 
-    private static boolean enabledOf(JSONObject noise, String key, boolean fallback) {
-        JSONObject o = noise.optJSONObject(key);
-        return o == null ? fallback : o.optBoolean("enabled", fallback);
-    }
-
-    private static void putEnabled(JSONObject noise, String key, boolean enabled) throws Exception {
-        JSONObject o = ensureObject(noise, key);
-        o.put("enabled", enabled);
-    }
-
     // ---- view helpers
-
-    private void section(LinearLayout root, String label) {
-        TextView tv = text(label, 13, ACCENT, Typeface.BOLD);
-        root.addView(tv, lp(0, dp(14), 0, dp(6)));
-    }
-
-    private EditText field(
-            LinearLayout root, String label, String value, String hint, String desc, int inputType) {
-        TextView labelView = text(label, 12, MUTED, Typeface.NORMAL);
-        root.addView(labelView, lp(0, 0, 0, dp(4)));
-        EditText input = new EditText(mActivity);
-        input.setHint(hint);
-        input.setText(value == null ? "" : value);
-        input.setSingleLine(true);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        input.setTextColor(TEXT);
-        input.setHintTextColor(Color.rgb(150, 154, 160));
-        input.setInputType(inputType);
-        input.setPadding(dp(12), dp(10), dp(12), dp(10));
-        input.setBackground(rounded(CARD, BORDER, 1, 10));
-        input.setContentDescription(desc);
-        mWatchables.add(input);
-        root.addView(input, lp(0, 0, 0, dp(10)));
-        return input;
-    }
-
-    private RadioGroup radioGroup(
-            LinearLayout root,
-            String label,
-            String[] values,
-            String[] labels,
-            String selected,
-            boolean horizontal) {
-        TextView labelView = text(label, 12, MUTED, Typeface.NORMAL);
-        root.addView(labelView, lp(0, 0, 0, dp(4)));
-        RadioGroup group = new RadioGroup(mActivity);
-        group.setOrientation(horizontal ? RadioGroup.HORIZONTAL : RadioGroup.VERTICAL);
-        group.setContentDescription(label);
-        for (int i = 0; i < values.length && i < labels.length; i++) {
-            RadioButton radio = new RadioButton(mActivity);
-            radio.setId(View.generateViewId());
-            radio.setTag(values[i]);
-            radio.setText(labels[i]);
-            radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            radio.setTextColor(TEXT);
-            radio.setContentDescription(labels[i]);
-            radio.setPadding(dp(4), dp(6), dp(8), dp(6));
-            group.addView(radio, new RadioGroup.LayoutParams(
-                    horizontal ? ViewGroup.LayoutParams.WRAP_CONTENT
-                            : ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
-            if (values[i].equals(selected)) radio.setChecked(true);
-        }
-        mWatchables.add(group);
-        root.addView(group, lp(0, 0, 0, dp(10)));
-        return group;
-    }
-
-    private CheckBox checkBox(LinearLayout root, String label, boolean checked, String desc) {
-        CheckBox box = new CheckBox(mActivity);
-        box.setText(label);
-        box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        box.setTextColor(TEXT);
-        box.setChecked(checked);
-        box.setContentDescription(desc);
-        box.setPadding(dp(2), dp(8), dp(2), dp(8));
-        mWatchables.add(box);
-        root.addView(box, lp(0, 0, 0, dp(4)));
-        return box;
-    }
 
     private TextView text(String value, int sp, int color, int style) {
         TextView tv = new TextView(mActivity);
@@ -611,6 +913,48 @@ final class AuroraEnvEditor {
         tv.setTextColor(color);
         tv.setTypeface(Typeface.DEFAULT, style);
         return tv;
+    }
+
+    private Button primaryButton(String label, String desc) {
+        Button button = new Button(mActivity);
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setContentDescription(desc);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        button.setTextColor(Color.WHITE);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setBackground(rounded(ACCENT, Color.TRANSPARENT, 0, 10));
+        button.setPadding(dp(16), dp(12), dp(16), dp(12));
+        button.setMinHeight(dp(46));
+        return button;
+    }
+
+    private Button neutralButton(String label, String desc) {
+        Button button = new Button(mActivity);
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setContentDescription(desc);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        button.setTextColor(TEXT);
+        button.setBackground(rounded(CARD, BORDER, 1, 10));
+        button.setPadding(dp(16), dp(12), dp(16), dp(12));
+        return button;
+    }
+
+    private Button miniButton(String label, String desc) {
+        Button button = new Button(mActivity);
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setContentDescription(desc);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        button.setTextColor(ACCENT);
+        button.setBackground(rounded(BG_SOFT, BORDER, 1, 6));
+        button.setPadding(dp(8), dp(2), dp(8), dp(2));
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        return button;
     }
 
     private GradientDrawable rounded(int fill, int stroke, int strokeDp, int radiusDp) {
