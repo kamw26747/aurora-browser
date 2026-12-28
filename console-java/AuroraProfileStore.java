@@ -759,7 +759,7 @@ final class AuroraProfileStore {
                 persona.put("fonts", fontsJson("android_14_samsung"));
                 persona.put("timezone", "Asia/Tokyo");
                 persona.put("languages", new JSONArray().put("ja-JP").put("en-US"));
-                persona.put("accept_language", "ja-JP,en-US;q=0.8");
+                persona.put("accept_language", "ja-JP,en-US;q=0.9,ja;q=0.8,en;q=0.7");
                 persona.put("locale", localeJson("ja-JP", "h23"));
                 media.put("camera", "none").put("microphone", "virtual:silence")
                         .put("device_count", 1);
@@ -792,7 +792,7 @@ final class AuroraProfileStore {
                 persona.put("fonts", fontsJson("android_15_aosp"));
                 persona.put("timezone", "Asia/Singapore");
                 persona.put("languages", new JSONArray().put("en-SG").put("en-US").put("zh-CN"));
-                persona.put("accept_language", "en-SG,en-US;q=0.9,zh-CN;q=0.8");
+                persona.put("accept_language", "en-SG,en-US;q=0.9,zh-CN;q=0.8,en;q=0.7,zh;q=0.6");
                 persona.put("locale", localeJson("en-SG", "h23"));
                 media.put("camera", "virtual:file").put("microphone", "virtual:silence")
                         .put("device_count", 2);
