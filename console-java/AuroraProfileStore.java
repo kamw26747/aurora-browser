@@ -779,7 +779,8 @@ final class AuroraProfileStore {
                 persona.put("languages", new JSONArray().put("en-US").put("en"));
                 persona.put("accept_language", "en-US,en;q=0.9");
                 persona.put("locale", localeJson("en-US", "h12"));
-                media.put("camera", "none").put("microphone", "none").put("device_count", 0);
+                media.put("camera", "none").put("microphone", "virtual:silence")
+                        .put("device_count", 1);
             } else {
                 personaClass = PERSONA_PHONE;
                 persona.put("class", personaClass);

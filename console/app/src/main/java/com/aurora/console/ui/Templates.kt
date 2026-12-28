@@ -150,7 +150,7 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
             hourCycle = "h12",
         ),
         noise = NoiseSettings(),
-        media = MediaSettings(),
+        media = MediaSettings(camera = "none", microphone = "virtual:silence", deviceCount = 1),
         // 模板默认直连(不设代理/DoH):example.net 占位主机在真机上不可达,
         // 会被 0020 强制成"所有请求走死代理 + DoH 解析失败",浏览器打开就白屏。
         // 需要出口隔离的环境请在编辑页填真实代理/DoH。

@@ -117,8 +117,8 @@ object EnvSwitches {
         val (videoCap, audioCap) = mediaCountsOf(m)
         lines += "--fingerprint-media-video-count=$videoCap"
         lines += "--fingerprint-media-audio-count=$audioCap"
-        // 0036:扬声器(audio-output)上限 = device_count(与麦克风 none 解耦:
-        // 没有麦克风的设备仍有扬声器);内核按上限统一截断 audiooutput。
+        // 0036:扬声器(audio-output)上限优先读 media.audio_output_count,
+        // 缺省回退 device_count(与麦克风 none 解耦: mic=none 仍枚举扬声器)。
         lines += "--fingerprint-media-audio-output-count=${mediaOutputCountOf(m)}"
 
         // 噪声总开关:三个上游 `--fingerprinting-*-noise` 名字仍写(白名单内、与上游语义一致),
@@ -233,12 +233,14 @@ object EnvSwitches {
     }
 
     /**
-     * 扬声器数量上限(0036):schema 没单列扬声器字段,统一跟 `device_count`
-     * (0..8)走;与 microphone=none 无关(无麦克风也可能有扬声器)。
+     * 扬声器数量上限(0036):优先用 media.audio_output_count 独立指定,
+     * 缺省回退 `device_count`(0..8);与 microphone=none 无关。
      */
     fun mediaOutputCountOf(media: MediaSettings): Int {
         require(media.deviceCount in 0..8) { "device_count 超出范围 0..8: ${media.deviceCount}" }
-        return media.deviceCount
+        val outputCount = media.audioOutputCount ?: media.deviceCount
+        require(outputCount in 0..8) { "audio_output_count 超出范围 0..8: $outputCount" }
+        return outputCount
     }
 
     /**

@@ -82,8 +82,8 @@
   },
   "media": {
     "camera": "none",
-    "microphone": "none",
-    "device_count": 0
+    "microphone": "virtual:silence",
+    "device_count": 1
   },
   "network": {
     "proxy": {

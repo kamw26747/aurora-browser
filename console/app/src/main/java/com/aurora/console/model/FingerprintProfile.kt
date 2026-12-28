@@ -212,11 +212,17 @@ data class MediaSettings(
     val camera: String = "none",
     val microphone: String = "none",
     val deviceCount: Int = 0,
+    /** 0036 扬声器上限;null 表示沿用 device_count(旧 profile 兼容)。 */
+    val audioOutputCount: Int? = null,
 ) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("camera", camera)
-        .put("microphone", microphone)
-        .put("device_count", deviceCount)
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+            .put("camera", camera)
+            .put("microphone", microphone)
+            .put("device_count", deviceCount)
+        if (audioOutputCount != null) o.put("audio_output_count", audioOutputCount)
+        return o
+    }
 
     companion object {
         fun fromJson(o: JSONObject?): MediaSettings {
@@ -225,6 +231,11 @@ data class MediaSettings(
                 camera = o.optString("camera", "none"),
                 microphone = o.optString("microphone", "none"),
                 deviceCount = o.optInt("device_count", 0),
+                audioOutputCount = if (o.has("audio_output_count")) {
+                    o.optInt("audio_output_count", 0)
+                } else {
+                    null
+                },
             )
         }
     }

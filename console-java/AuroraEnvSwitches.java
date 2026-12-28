@@ -138,7 +138,8 @@ final class AuroraEnvSwitches {
         int[] counts = mediaCountsOf(media, deviceCount);
         lines.add("--fingerprint-media-video-count=" + counts[0]);
         lines.add("--fingerprint-media-audio-count=" + counts[1]);
-        lines.add("--fingerprint-media-audio-output-count=" + mediaOutputCountOf(deviceCount));
+        lines.add("--fingerprint-media-audio-output-count="
+                + mediaOutputCountOf(media, deviceCount));
 
         JSONObject noise = optObject(profile, "noise");
         JSONObject canvas = optObject(noise, "canvas2d");
@@ -206,11 +207,23 @@ final class AuroraEnvSwitches {
         return new int[] {videoCap, audioCap};
     }
 
-    private static int mediaOutputCountOf(int deviceCount) {
+    /**
+     * 0036 扬声器数量上限:可通过 media.audio_output_count 独立指定,缺省仍跟随
+     * device_count(向后兼容旧 profile)。
+     */
+    private static int mediaOutputCountOf(JSONObject media, int deviceCount) {
         if (deviceCount < 0 || deviceCount > 8) {
             throw new IllegalArgumentException("device_count 超出范围 0..8: " + deviceCount);
         }
-        return deviceCount;
+        if (!media.has("audio_output_count") || media.isNull("audio_output_count")) {
+            return deviceCount;
+        }
+        int outputCount = media.optInt("audio_output_count", -1);
+        if (outputCount < 0 || outputCount > 8) {
+            throw new IllegalArgumentException(
+                    "audio_output_count 超出范围 0..8: " + media.opt("audio_output_count"));
+        }
+        return outputCount;
     }
 
 
