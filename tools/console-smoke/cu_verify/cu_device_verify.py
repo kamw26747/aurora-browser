@@ -1359,9 +1359,10 @@ def stage_k_launch_callback():
     # 吃掉 Console 的触摸, ~0.3s 转场完成焦点已交给 AuroraEnv1Activity, 不存在"tap 启动后再点开
     # Console 编辑器"的稳定窗口(纯 sleep 拼接实测三次均失败)。
     # watchLaunchResult 的终态回调除 env_ready 外还有 env_wait_timeout(LAUNCH_TIMEOUT_MS=20s),
-    # 二者走同一个 renderUnlessEditing 拦截点。这里在测试设备上临时禁用 cu-blank 所在槽的
-    # AuroraEnv<N>Activity, 让唤醒失败(请求/switches 已写, watchLaunchResult 照常计时), 20s 后
-    # 以 reason=launch-timeout 到达回调; 期间从容打开 env1 编辑器并输入 Z。K 是最后一组, 结束后恢复。
+    # 二者走同一个 renderUnlessEditing 拦截点。这里让 cu-blank 槽的 AuroraEnv<N>Activity 临时
+    # 不可用(优先 pm disable 组件, 使唤醒失败; 若组件禁用不生效则退化为 tap 后连续 kill 目标槽
+    # 进程), 让内核不写 running 状态, 20s 后以 reason=launch-timeout 到达回调; 期间从容打开
+    # env1 编辑器并输入 Z。K 是最后一组, 组件状态在 finally 恢复。
     reg = load_reg() or {}
     brec = None
     for e in reg.get("environments", []):
@@ -1370,11 +1371,27 @@ def stage_k_launch_callback():
             break
     slot = int((brec or {}).get("slot", 0))
     comp = "%s/org.chromium.chrome.browser.aurora.AuroraEnv%dActivity" % (PKG, slot)
-    out = adb_shell("pm disable-user --user 0 %s" % comp)
-    log("disable %s -> %s" % (comp, out.strip()[:200]))
+    mode = "disable"
+    disabled = False
+    for cmd in ("pm disable-user --user 0 %s" % comp, "pm disable --user 0 %s" % comp,
+                "pm disable-user %s" % comp, "pm disable %s" % comp):
+        # 已经禁用就不再重复(上一次的 pm 输出可能成功但 dumpsys 定位失败时, 通过输出判断)
+        out = adb_shell(cmd)
+        log("K disable try: %s -> %s" % (cmd, out.strip().replace("\n", " ")[:160]))
+        chk = adb_shell("dumpsys package %s | grep -A6 'disabledComponents' | head -12" % PKG)
+        if ("AuroraEnv%dActivity" % slot) in chk:
+            disabled = True
+            log("K component disabled per dumpsys: %s" % chk.strip().replace("\n", " ")[:200])
+            break
+        if "new state: disabled" in out:
+            disabled = True
+            break
+    if not disabled:
+        mode = "kill"
+        log("K component disable did not stick (dumpsys=%r); falling back to kill :env%d during launch" % (chk.strip()[:120], slot))
     time.sleep(0.8)
     try:
-        # 禁用组件可能让应用进程被系统回收/重启, 先把 Console 拉回前台列表页
+        # 组件状态切换可能让应用进程被系统回收/重启, 先把 Console 拉回前台列表页
         adb_shell("am start -W -n %s" % CONSOLE, timeout=120)
         s = ensure_list("50_pre_launch")
         ln = None
@@ -1384,22 +1401,40 @@ def stage_k_launch_callback():
                 break
             ln = None
         if ln is None:
-            add("K0", "找不到 cu-blank 启动按钮", "FAIL", "comp=%s texts=%s" % (comp, s.texts()[:15]))
+            add("K0", "找不到 cu-blank 启动按钮", "FAIL", "mode=%s comp=%s texts=%s" % (mode, comp, s.texts()[:15]))
             return
         ctx["launch_target_label"] = ln.get("content-desc")
         lx, ly = ln["_c"]
-        log("K launch: %s at (%d,%d), wake target disabled: %s" % (ctx["launch_target_label"], lx, ly, comp))
+        log("K launch(mode=%s): %s at (%d,%d), target slot=%d comp=%s" % (mode, ctx["launch_target_label"], lx, ly, slot, comp))
         adb_cmd("logcat", "-c")
         t0 = time.time()
-        adb_shell("input tap %d %d" % (lx, ly))
-        time.sleep(1.0)
+        if mode == "disable":
+            adb_shell("input tap %d %d" % (lx, ly))
+        else:
+            proc = "%s:env%d" % (PKG, slot)
+            script = ("input tap %d %d; sleep 0.03; for i in $(seq 1 100); do "
+                      "p=$(pidof %s 2>/dev/null); "
+                      "if [ -n \"$p\" ]; then kill -9 $p 2>/dev/null; fi; "
+                      "sleep 0.04; done; true") % (lx, ly, proc)
+            adb_shell(script, timeout=90)
+        time.sleep(0.8)
         s = snap("51_after_launch_tap")
         log("after launch tap +%.1fs: editor_open=%s texts=%s" % (time.time() - t0, bool(s.find("覆盖统计", True)), s.texts()[:10]))
+        log("env_request logs: %s" % str([l[-140:] for l in logcat_filtered() if "env_request" in l][-2:]))
         opened = False
-        en, s = find_scroll("编辑环境 " + nm, cls="Button", start_dir="down", timeout=20)
+        en = None
+        for i in range(5):
+            en = s.find("编辑环境 " + nm, True, cls="Button")
+            if en is not None and s.visible(en):
+                break
+            en = None
+            time.sleep(0.5)
+            s = snap("51_wait_edit_%d" % i)
+        if en is None:
+            en, s = find_scroll("编辑环境 " + nm, cls="Button", start_dir="up", timeout=8)
         if en is not None and s.visible(en):
             tap_node(en, 0.9)
-            time.sleep(1.0)
+            time.sleep(0.8)
             s = snap("51_editor_open")
             opened = bool(s.find("覆盖统计", True))
         typed = None
@@ -1417,7 +1452,7 @@ def stage_k_launch_callback():
                 typed = ne.get("text") if ne else None
         ctx["typed_name"] = typed
         check("K1", "编辑器已打开且未保存修改落地(环境名称 %s → %r)" % (nm, typed), opened and typed == nm + "Z",
-              "name=%r at +%.1fs" % (typed, time.time() - t0), "opened=%s name=%r" % (opened, typed))
+              "name=%r at +%.1fs" % (typed, time.time() - t0), "opened=%s name=%r mode=%s" % (opened, typed, mode))
         if not opened:
             return
         # 等回调(env_wait_timeout 20s, 最多等 34s 留余量)
@@ -1487,7 +1522,7 @@ def stage_k_launch_callback():
             next((l for l in lines if "editor cancelled envId=" in l), "未找到"))
     finally:
         again = adb_shell("pm enable --user 0 %s" % comp)
-        log("re-enable %s -> %s" % (comp, again.strip()[:200]))
+        log("re-enable %s -> %s" % (comp, again.strip().replace("\n", " ")[:160]))
 
 
 def main():
