@@ -137,7 +137,7 @@ fun templateProfile(kind: TemplateKind, envId: String, name: String): Fingerprin
             memoryGb = 8.0,
             arch = "x64",
             gpuVendor = "Google Inc. (NVIDIA)",
-            gpuRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)",
+            gpuRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             screenWidth = 1920,
             screenHeight = 1080,
             dpr = 1.0,

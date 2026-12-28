@@ -81,6 +81,10 @@ final class AuroraEnvSwitches {
             deviceModel = clean(deviceModel);
             if (!deviceModel.isEmpty()) lines.add("--fingerprint-device-model=" + deviceModel);
         }
+        String gpuRenderer = clean(gpu.optString("renderer", ""));
+        if (!gpuRenderer.isEmpty()) {
+            lines.add("--fingerprint-webgl-renderer=" + gpuRenderer);
+        }
         lines.add("--fingerprint-screen-width=" + cssPixels(screenWidth, dpr));
         lines.add("--fingerprint-screen-height=" + cssPixels(screenHeight, dpr));
         lines.add("--fingerprint-device-scale-factor=" + formatDecimal(dpr));

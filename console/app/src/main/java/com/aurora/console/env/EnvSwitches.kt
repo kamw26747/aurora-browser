@@ -70,6 +70,11 @@ object EnvSwitches {
         p.deviceModel?.let(::clean)?.takeIf { it.isNotEmpty() }?.let {
             lines += "--fingerprint-device-model=$it"
         }
+        // 0084:WebGL UNMASKED_RENDERER_WEBGL 精确选池(桌面 RTX 4060 Laptop 等);
+        // 未命中内核池条目时自动回退种子选池。
+        clean(p.gpuRenderer).takeIf { it.isNotEmpty() }?.let {
+            lines += "--fingerprint-webgl-renderer=$it"
+        }
         lines += "--fingerprint-screen-width=${cssPixels(p.screenWidth, p.dpr)}"
         lines += "--fingerprint-screen-height=${cssPixels(p.screenHeight, p.dpr)}"
         lines += "--fingerprint-device-scale-factor=${formatDecimal(p.dpr)}"

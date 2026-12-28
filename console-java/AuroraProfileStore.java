@@ -771,7 +771,7 @@ final class AuroraProfileStore {
                 persona.put("device", deviceJson("Generic", "Desktop PC", 16, 8.0, "x64"));
                 persona.put("gpu", new JSONObject()
                         .put("vendor", "Google Inc. (NVIDIA)")
-                        .put("renderer", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)")
+                        .put("renderer", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)")
                         .put("tier", "flagship"));
                 persona.put("screen", screenJson(1920, 1080, 1.0, "landscape-primary"));
                 persona.put("fonts", fontsJson("windows_11_latin"));
