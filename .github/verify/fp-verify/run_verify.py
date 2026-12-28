@@ -164,6 +164,10 @@ ALLOW_TEXTS = (
 # of the Chrome window on a loaded runner and hold focus. Dismiss it by tapping Wait.
 ANR_BUTTONS = ("Wait", "\u7b49\u5f85", "Close app", "\u5173\u95ed\u5e94\u7528")
 ANR_MARK = ("isn't responding", "isn\u2019t responding", "not responding", "keeps stopping", "\u65e0\u54cd\u5e94")
+# fp-verify-6: Chrome first-run promos (e.g. "Chrome notifications make things easier"
+# with "No thanks"/"Continue") are the top window right after a fresh install and block
+# the site permission prompt. Tap the decline button.
+FRE_BUTTONS = ("No thanks", "No, thanks", "Not now", "Use without an account", "Skip", "Continue")
 
 
 def dismiss_anr(max_tries=8):
@@ -173,7 +177,7 @@ def dismiss_anr(max_tries=8):
             hit = accept_permission()
         except Exception as e:
             return "err:%r" % e
-        if hit and str(hit[0]).startswith("ANR:"):
+        if hit and (str(hit[0]).startswith("ANR:") or str(hit[0]).startswith("FRE:")):
             log("pre-launch dismiss: tapped %r at (%d,%d) texts=%s" % (hit[0], hit[1], hit[2], json.dumps(hit[3][:6], ensure_ascii=False)))
             time.sleep(1.5)
             continue
@@ -225,6 +229,19 @@ def accept_permission():
                     y = (int(m2.group(2)) + int(m2.group(4))) // 2
                     sh("input tap %d %d" % (x, y))
                     return ("ANR:" + bt, x, y, texts)
+    for fb in FRE_BUTTONS:
+        for n in root.iter("node"):
+            if (n.get("text") or "").strip() == fb:
+                m3 = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds") or "")
+                if m3 and fb in ("No thanks", "No, thanks", "Not now", "Use without an account", "Skip", "Continue"):
+                    x = (int(m3.group(1)) + int(m3.group(3))) // 2
+                    y = (int(m3.group(2)) + int(m3.group(4))) // 2
+                    # Only treat as FRE if the screen also shows Chrome-onboarding copy.
+                    joined = " ".join(texts).lower()
+                    if ("chrome" in joined or "notification" in joined or "sync" in joined or "account" in joined
+                            or "\u901a\u77e5" in joined or "\u540c\u6b65" in joined):
+                        sh("input tap %d %d" % (x, y))
+                        return ("FRE:" + fb, x, y, texts)
     if cand is None:
         return ("", None, None, texts)
     m = re.search(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", cand[1].get("bounds") or "")
