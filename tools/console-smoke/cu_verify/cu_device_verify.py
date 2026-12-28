@@ -1390,7 +1390,15 @@ def stage_k_launch_callback():
         mode = "kill"
         log("K component disable did not stick (dumpsys=%r); falling back to kill :env%d during launch" % (chk.strip()[:120], slot))
     time.sleep(0.8)
+    global W, H
+    orig_w, orig_h = W, H
     try:
+        # 列表卡片高约 2400px(编辑/删除按钮在第二行), 临时把逻辑屏加高到 2800 让 env1 的
+        # 「编辑」按钮完整落在屏内, 无需滑动即可命中(上一轮 run 52334149075 在 2340 高度下
+        # 编辑按钮被裁出屏外, 快照里只剩「打开环境」, 编辑未能打开)。
+        adb_shell("wm size %dx%d" % (orig_w, 2800))
+        time.sleep(0.9)
+        W, H = orig_w, 2800
         # 组件状态切换可能让应用进程被系统回收/重启, 先把 Console 拉回前台列表页
         adb_shell("am start -W -n %s" % CONSOLE, timeout=120)
         s = ensure_list("50_pre_launch")
@@ -1423,7 +1431,10 @@ def stage_k_launch_callback():
         log("env_request logs: %s" % str([l[-140:] for l in logcat_filtered() if "env_request" in l][-2:]))
         opened = False
         en = None
-        for i in range(5):
+        # launch-request 已把列表 setContentView 重建, 列表回到顶部; 保险起见再滚回顶部,
+        # 让 env1 卡片的「编辑」按钮落在加高后的屏内。
+        _scroll_top()
+        for i in range(6):
             en = s.find("编辑环境 " + nm, True, cls="Button")
             if en is not None and s.visible(en):
                 break
@@ -1521,6 +1532,9 @@ def stage_k_launch_callback():
         add("K8", "logcat: editor cancelled envId=" + env1, "PASS" if any(("editor cancelled envId=%s" % env1) in l for l in lines) else "FAIL",
             next((l for l in lines if "editor cancelled envId=" in l), "未找到"))
     finally:
+        adb_shell("wm size reset")
+        time.sleep(0.9)
+        W, H = orig_w, orig_h
         again = adb_shell("pm enable --user 0 %s" % comp)
         log("re-enable %s -> %s" % (comp, again.strip().replace("\n", " ")[:160]))
 
