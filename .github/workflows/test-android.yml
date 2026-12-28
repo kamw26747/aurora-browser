@@ -657,7 +657,7 @@ jobs:
           ap.add_argument("--boot-id", default="")
           ap.add_argument("--reported", type=int, choices=(0, 1), default=0)
           ap.add_argument("--result", default="")
-          ap.add_argument("--switch-count", type=int, default=22)
+          ap.add_argument("--switch-count", type=int, default=23)
           a = ap.parse_args()
 
           run = bool(a.running)
@@ -946,22 +946,22 @@ jobs:
           ENV1=$(grep -oE 'onboarding created envId=env_[0-9A-HJKMNP-TV-Z]{26}' "$OUT/logcat-onboarding-create.txt" 2>/dev/null | tail -n1 | cut -d= -f2)
           if is_valid_envid "$ENV1"; then assert_ok "env1 created with valid 26-char envId=$ENV1"; else assert_fail "env1 created envId invalid/missing: '$ENV1'"; finish_reports; fi
           echo "$ENV1" > "$OUT/env1-id.txt"
-          wait_log "AuroraChrome: env=$ENV1 switches=22" onboarding-open 90 || true
-          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-onboarding-open.txt" 2>/dev/null; then assert_ok "kernel cold-opened env1 from pending_env"; else assert_fail "kernel cold open env1 log missing"; fi
+          wait_log "AuroraChrome: env=$ENV1 switches=23" onboarding-open 90 || true
+          if grep -q "AuroraChrome: env=$ENV1 switches=23" "$OUT/logcat-onboarding-open.txt" 2>/dev/null; then assert_ok "kernel cold-opened env1 from pending_env"; else assert_fail "kernel cold open env1 log missing"; fi
           pending_assert onboarding open "$ENV1"
           if grep -q 'env_request sent action=open' "$OUT/logcat-onboarding-open.txt" 2>/dev/null; then assert_ok "console logged env_request sent action=open"; else assert_fail "console open request log missing"; fi
           status_assert onboarding "$ENV1" running 30
-          status_fields_assert onboarding-running "$ENV1" "$OUT/status-running-onboarding.json" 22 false
+          status_fields_assert onboarding-running "$ENV1" "$OUT/status-running-onboarding.json" 23 false
           registry_assert onboarding "+$ENV1" "count=1"
           SW_NEW="$FILES/AuroraProfiles/$ENV1/aurora-env.switches"
           if dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 console wrote switches to new AuroraProfiles path"; else assert_fail "env1 new switches path missing"; fi
           if ! dev_file "AuroraEnvs/$ENV1/aurora-env.switches"; then assert_ok "env1 console did not write legacy AuroraEnvs switches path"; else assert_fail "env1 legacy switches path unexpectedly written by console"; fi
           new_sw=$(adb shell "su 0 grep -c '^--' '$SW_NEW'" 2>/dev/null | tr -d '\r')
           new_hash=$(adb shell "su 0 grep -c '^#' '$SW_NEW'" 2>/dev/null | tr -d '\r')
-          if [ "$new_sw" = "22" ] && [ "${new_hash:-0}" -ge 1 ]; then assert_ok "env1 new switches has 22 -- lines + comment headers (#=$new_hash)"; else assert_fail "env1 new switches unexpected lines sw=$new_sw headers=$new_hash"; fi
+          if [ "$new_sw" = "23" ] && [ "${new_hash:-0}" -ge 1 ]; then assert_ok "env1 new switches has 23 -- lines + comment headers (#=$new_hash)"; else assert_fail "env1 new switches unexpected lines sw=$new_sw headers=$new_hash"; fi
           pull "AuroraProfiles/$ENV1/aurora-env.switches" "$OUT/seed-switches-env1.txt"
           seed_sw=$(grep -c '^--' "$OUT/seed-switches-env1.txt" 2>/dev/null || true)
-          if [ "$seed_sw" = "22" ]; then assert_ok "saved 22-switch seed fixture from env1"; else assert_fail "seed fixture switch lines=$seed_sw"; fi
+          if [ "$seed_sw" = "23" ]; then assert_ok "saved 23-switch seed fixture from env1"; else assert_fail "seed fixture switch lines=$seed_sw"; fi
           PID1=$(slot_pid 0); echo "$PID1" > "$OUT/pid1.txt"
           if [ -n "$PID1" ]; then assert_ok "env1 slot0 process alive pid=$PID1"; else assert_fail "env1 slot0 pid missing"; fi
           if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process not started after env1 open"; else assert_fail "slot1 process unexpectedly alive after env1 open"; fi
@@ -979,7 +979,7 @@ jobs:
           if grep -q 'env_request sent action=focus' "$OUT/logcat-focus.txt" 2>/dev/null; then assert_ok "console logged focus request"; else assert_fail "console focus request log missing"; fi
           pending_assert focus focus "$ENV1"
           status_assert after-focus "$ENV1" running 15 "$BEFORE_UPD"
-          status_fields_assert after-focus "$ENV1" "$OUT/status-running-after-focus.json" 22 false
+          status_fields_assert after-focus "$ENV1" "$OUT/status-running-after-focus.json" 23 false
           NEW_UPD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-after-focus.json" 2>/dev/null || echo 0)
           if [ "$NEW_UPD" -gt "$BEFORE_UPD" ] 2>/dev/null; then assert_ok "focus refreshed status updatedAt ($BEFORE_UPD -> $NEW_UPD)"; else assert_fail "focus updatedAt did not refresh ($BEFORE_UPD -> $NEW_UPD)"; fi
           PID2=$(slot_pid 0)
@@ -1057,25 +1057,25 @@ jobs:
           python3 "$WORK/ui.py" scroll "启动环境 我的环境 2" 15 down 12 >/dev/null 2>&1 || true
           watch_start env2-open 3000
           python3 "$WORK/ui.py" tap "启动环境 我的环境 2" 20 >/dev/null 2>&1 || true
-          wait_log "env_request sent action=open envId=$ENV2 switches=22" env2-open-console 20 || true
-          if grep -q "env_request sent action=open envId=$ENV2 switches=22" "$OUT/logcat-env2-open-console.txt" 2>/dev/null; then assert_ok "console sent open env2 while env1 running"; else assert_fail "console open env2 request missing"; fi
+          wait_log "env_request sent action=open envId=$ENV2 switches=23" env2-open-console 20 || true
+          if grep -q "env_request sent action=open envId=$ENV2 switches=23" "$OUT/logcat-env2-open-console.txt" 2>/dev/null; then assert_ok "console sent open env2 while env1 running"; else assert_fail "console open env2 request missing"; fi
           if grep -q "switches using legacy read-only fallback envId=$ENV2" "$OUT/logcat-env2-open-console.txt" 2>/dev/null; then assert_ok "console read legacy switches only as read-only fallback before migration"; else assert_fail "console legacy fallback log missing"; fi
           pending_assert env2-open open "$ENV2"
           wait_log "AuroraEnv: migrated legacy switches env=$ENV2" env2-migrate 60 || true
           if grep -q "AuroraEnv: migrated legacy switches env=$ENV2" "$OUT/logcat-env2-migrate.txt" 2>/dev/null; then assert_ok "kernel migrated env2 legacy switches to new path once"; else assert_fail "kernel migration log missing"; fi
-          wait_log "AuroraChrome: env=$ENV2 switches=22" env2-cold 90 || true
-          if grep -q "AuroraChrome: env=$ENV2 switches=22" "$OUT/logcat-env2-cold.txt" 2>/dev/null; then assert_ok "kernel opened env2 with 22 switches after migration"; else assert_fail "kernel env2 cold open log missing"; fi
+          wait_log "AuroraChrome: env=$ENV2 switches=23" env2-cold 90 || true
+          if grep -q "AuroraChrome: env=$ENV2 switches=23" "$OUT/logcat-env2-cold.txt" 2>/dev/null; then assert_ok "kernel opened env2 with 23 switches after migration"; else assert_fail "kernel env2 cold open log missing"; fi
           status_assert env2-migrate-open "$ENV2" running 30
-          status_fields_assert env2-migrate-open "$ENV2" "$OUT/status-running-env2-migrate-open.json" 22 false
+          status_fields_assert env2-migrate-open "$ENV2" "$OUT/status-running-env2-migrate-open.json" 23 false
           pull "AuroraProfiles/$ENV2/aurora-env.switches" "$OUT/sw-env2-new-migrated.txt"
           pull "AuroraEnvs/$ENV2/aurora-env.switches" "$OUT/sw-env2-legacy-migrated.txt"
           # 内核冷启重写新路径时写自己的头注释("# Aurora env switches - written by AuroraChrome")并
           # 不保留 legacy 头,所以按 -- 开关行比对;legacy 文件必须原样不动。
           grep '^--' "$OUT/legacy-env2.seed.txt" > "$OUT/sw-env2-seed-args.txt" || true
           grep '^--' "$OUT/sw-env2-new-migrated.txt" > "$OUT/sw-env2-new-migrated-args.txt" || true
-          if [ -s "$OUT/sw-env2-new-migrated-args.txt" ] && cmp -s "$OUT/sw-env2-new-migrated-args.txt" "$OUT/sw-env2-seed-args.txt"; then assert_ok "migrated new switches carry same 22 -- switches as legacy fixture"; else assert_fail "migrated new switches differ from legacy fixture (-- lines)"; fi
+          if [ -s "$OUT/sw-env2-new-migrated-args.txt" ] && cmp -s "$OUT/sw-env2-new-migrated-args.txt" "$OUT/sw-env2-seed-args.txt"; then assert_ok "migrated new switches carry same 23 -- switches as legacy fixture"; else assert_fail "migrated new switches differ from legacy fixture (-- lines)"; fi
           if cmp -s "$OUT/sw-env2-legacy-migrated.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "legacy switches retained unchanged after migration"; else assert_fail "legacy switches changed after migration"; fi
-          if grep -q '^# Aurora env switches - written by AuroraChrome$' "$OUT/sw-env2-new-migrated.txt" && ! grep -q 'legacy-migration-sentinel' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "22" ]; then assert_ok "new migrated file has kernel header (no legacy sentinel) and 22 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
+          if grep -q '^# Aurora env switches - written by AuroraChrome$' "$OUT/sw-env2-new-migrated.txt" && ! grep -q 'legacy-migration-sentinel' "$OUT/sw-env2-new-migrated.txt" && [ "$(grep -c '^--' "$OUT/sw-env2-new-migrated.txt")" = "23" ]; then assert_ok "new migrated file has kernel header (no legacy sentinel) and 23 -- lines"; else assert_fail "new migrated file header/switch count mismatch"; fi
           PID_ENV2=$(slot_pid 1); echo "$PID_ENV2" > "$OUT/pid-env2.txt"
           if [ -n "$PID_ENV2" ]; then assert_ok "env2 slot1 process alive pid=$PID_ENV2"; else assert_fail "env2 slot1 pid missing"; fi
           pull "AuroraEnvs/registry.json" "$OUT/registry-dual-slot.json"
@@ -1114,7 +1114,7 @@ jobs:
           watch_start focus-env1 3000
           python3 "$WORK/ui.py" tap "切换环境 我的环境 1" 20 >/dev/null 2>&1 || true
           wait_log "env_request sent action=focus envId=$ENV1" focus-env1 20 || true
-          if grep -q "env_request sent action=focus envId=$ENV1 switches=22" "$OUT/logcat-focus-env1.txt" 2>/dev/null; then assert_ok "console sent focus env1 request (slot0)"; else assert_fail "console focus env1 request missing"; fi
+          if grep -q "env_request sent action=focus envId=$ENV1 switches=23" "$OUT/logcat-focus-env1.txt" 2>/dev/null; then assert_ok "console sent focus env1 request (slot0)"; else assert_fail "console focus env1 request missing"; fi
           pending_assert focus-env1 focus "$ENV1"
           TOP_RESUMED=""
           for i in $(seq 1 15); do
@@ -1145,7 +1145,7 @@ jobs:
           watch_start focus-env2 3000
           python3 "$WORK/ui.py" tap "切换环境 我的环境 2" 20 >/dev/null 2>&1 || true
           wait_log "env_request sent action=focus envId=$ENV2" focus-env2 20 || true
-          if grep -q "env_request sent action=focus envId=$ENV2 switches=22" "$OUT/logcat-focus-env2.txt" 2>/dev/null; then assert_ok "console sent focus env2 request (slot1)"; else assert_fail "console focus env2 request missing"; fi
+          if grep -q "env_request sent action=focus envId=$ENV2 switches=23" "$OUT/logcat-focus-env2.txt" 2>/dev/null; then assert_ok "console sent focus env2 request (slot1)"; else assert_fail "console focus env2 request missing"; fi
           pending_assert focus-env2 focus "$ENV2"
           TOP_RESUMED=""
           for i in $(seq 1 15); do
@@ -1176,7 +1176,7 @@ jobs:
           wait_log "screen=editor envId=$ENV2" env2-editor 20 || true
           if grep -q "screen=editor envId=$ENV2" "$OUT/logcat-env2-editor.txt" 2>/dev/null; then assert_ok "console opened editor for env2"; else assert_fail "env2 editor log missing"; fi
           dumpui env2-editor
-          if python3 "$WORK/ui.py" scroll "屏幕宽度" 45 down 28 >/dev/null 2>&1; then assert_ok "editor field 屏幕宽度 visible"; else assert_fail "editor field 屏幕宽度 not found"; fi
+          if python3 "$WORK/ui.py" scroll "屏幕宽度" 100 down 50 >/dev/null 2>&1; then assert_ok "editor field 屏幕宽度 visible"; else assert_fail "editor field 屏幕宽度 not found"; fi
           python3 "$WORK/ui.py" settext "屏幕宽度" "1080" 35 2>&1 | tee "$OUT/ui/settext-width.txt" || true
           if grep -q 'settext ok' "$OUT/ui/settext-width.txt"; then assert_ok "set 屏幕宽度=1080 in editor"; else assert_fail "set 屏幕宽度 failed"; fi
           python3 "$WORK/ui.py" imehide 2>&1 | tee "$OUT/ui/imehide-width.txt" || true
@@ -1204,7 +1204,7 @@ jobs:
           if grep -q '^--disable-spoofing=canvas$' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches add --disable-spoofing=canvas"; else assert_fail "edited new switches missing --disable-spoofing=canvas"; fi
           if ! grep -q 'fingerprinting-canvas-image-data-noise' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches drop canvas noise flag"; else assert_fail "edited new switches still contain canvas noise flag"; fi
           edit_sw=$(grep -c '^--' "$OUT/sw-env2-new-edited.txt" 2>/dev/null || true)
-          if [ "$edit_sw" = "22" ]; then assert_ok "edited new switches still 22 -- lines"; else assert_fail "edited new switches count=$edit_sw expected 22"; fi
+          if [ "$edit_sw" = "23" ]; then assert_ok "edited new switches still 23 -- lines"; else assert_fail "edited new switches count=$edit_sw expected 23"; fi
           if cmp -s "$OUT/sw-env2-legacy-edited.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "console edit did not touch legacy switches (stale copy retained)"; else assert_fail "console edit modified legacy switches"; fi
           if ! cmp -s "$OUT/sw-env2-new-edited.txt" "$OUT/sw-env2-legacy-edited.txt"; then assert_ok "edited new switches differ from stale legacy copy"; else assert_fail "edited new switches equal stale legacy copy"; fi
           snap env2-edited
@@ -1237,14 +1237,14 @@ jobs:
           python3 "$WORK/ui.py" scroll "打开环境 我的环境 2" 20 down 12 >/dev/null 2>&1 || true
           watch_start reopen-env2 3000
           python3 "$WORK/ui.py" tap "打开环境 我的环境 2" 20 >/dev/null 2>&1 || true
-          wait_log "AuroraChrome: env=$ENV2 switches=22" env2-reopen 90 || true
-          if grep -q "AuroraChrome: env=$ENV2 switches=22" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel cold reopened env2 using new path only (switches=22)"; else assert_fail "kernel env2 reopen log missing"; fi
+          wait_log "AuroraChrome: env=$ENV2 switches=23" env2-reopen 90 || true
+          if grep -q "AuroraChrome: env=$ENV2 switches=23" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel cold reopened env2 using new path only (switches=23)"; else assert_fail "kernel env2 reopen log missing"; fi
           if ! grep -q "migrated legacy switches env=$ENV2" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel did not re-migrate legacy after new path exists"; else assert_fail "kernel re-migrated legacy on reopen"; fi
           if ! grep -q "switches using legacy read-only fallback envId=$ENV2" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "console did not fall back to legacy after new path exists"; else assert_fail "console fell back to legacy after new path exists"; fi
           if ! grep -q 'fingerprint-platform=windows\|fingerprint-screen-width=1234' "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "decoy legacy switches never applied/logged"; else assert_fail "decoy legacy switches observed in log"; fi
           pending_assert reopen-env2 open "$ENV2"
           status_assert env2-reopen "$ENV2" running 30
-          status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 22 false
+          status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 23 false
           PID_ENV2B=$(slot_pid 1)
           if [ -n "$PID_ENV2B" ] && [ "$PID_ENV2B" != "$PID_ENV2" ]; then assert_ok "reopened env2 got fresh slot1 pid=$PID_ENV2B (was $PID_ENV2)"; else assert_fail "reopened env2 slot1 pid unexpected ($PID_ENV2B vs $PID_ENV2)"; fi
           if [ "$(slot_pid 0)" = "$PID1" ]; then assert_ok "env1 slot0 pid=$PID1 untouched by env2 reopen"; else assert_fail "env1 slot0 pid changed by env2 reopen ($(slot_pid 0) vs $PID1)"; fi
@@ -1306,8 +1306,8 @@ jobs:
           python3 "$WORK/ui.py" scroll "启动环境 我的环境 1" 20 down 12 >/dev/null 2>&1 || true
           watch_start open-cold 3000
           python3 "$WORK/ui.py" tap "启动环境 我的环境 1" 20 >/dev/null 2>&1 || true
-          wait_log "AuroraChrome: env=$ENV1 switches=22" open-cold 90 || true
-          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-open-cold.txt" 2>/dev/null; then assert_ok "kernel cold-opened env1 after orphan seeding"; else assert_fail "kernel cold open env1 log missing"; fi
+          wait_log "AuroraChrome: env=$ENV1 switches=23" open-cold 90 || true
+          if grep -q "AuroraChrome: env=$ENV1 switches=23" "$OUT/logcat-open-cold.txt" 2>/dev/null; then assert_ok "kernel cold-opened env1 after orphan seeding"; else assert_fail "kernel cold open env1 log missing"; fi
           pending_assert open-cold open "$ENV1"
           wait_log "swept orphan env data entries=" open-sweep 20 || true
           SWEPT_LINE=$(grep -oE 'swept orphan env data entries=[0-9]+' "$OUT/logcat-open-sweep.txt" 2>/dev/null | tail -n1 || true)
@@ -1316,7 +1316,7 @@ jobs:
           if [ -n "$SWEPT_N" ] && [ "$SWEPT_N" -ge 3 ] 2>/dev/null; then assert_ok "kernel orphan sweep reported entries=$SWEPT_N (>=3)"; else assert_fail "kernel orphan sweep log missing or entries<3: '${SWEPT_LINE:-missing}'"; fi
           if ! dev_dir "AuroraProfiles/$ENV_B" && ! dev_dir "AuroraEnvs/$ENV_B" && ! dev_exists "aurora/status/$ENV_B.json"; then assert_ok "orphan AuroraProfiles/AuroraEnvs/status cleaned"; else assert_fail "orphan cleanup incomplete"; fi
           status_assert after-cold-open "$ENV1" running 20
-          status_fields_assert after-cold-open "$ENV1" "$OUT/status-running-after-cold-open.json" 22 false
+          status_fields_assert after-cold-open "$ENV1" "$OUT/status-running-after-cold-open.json" 23 false
           PID3=$(slot_pid 0)
           if [ -n "$PID3" ]; then assert_ok "cold open env1 slot0 pid=$PID3"; else assert_fail "cold open env1 slot0 pid missing"; fi
           if [ -z "$(slot_pid 1)" ]; then assert_ok "slot1 process absent after env2 delete"; else assert_fail "slot1 process unexpectedly alive after env2 delete"; fi
@@ -1352,7 +1352,7 @@ jobs:
           if [ -n "$WARM_PID" ]; then assert_ok "normal entry launched main Chrome process without env pid=$WARM_PID"; else assert_fail "normal entry failed to launch main Chrome: $WARM_START_OUT"; fi
           sleep 3
           lc warm-normal
-          if ! grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-normal.txt" 2>/dev/null; then assert_ok "main Chrome process has no applied env"; else assert_fail "main Chrome process unexpectedly applied env1"; fi
+          if ! grep -q "AuroraChrome: env=$ENV1 switches=23" "$OUT/logcat-warm-normal.txt" 2>/dev/null; then assert_ok "main Chrome process has no applied env"; else assert_fail "main Chrome process unexpectedly applied env1"; fi
           if [ -z "$(slot_pid 0)" ] && [ -z "$(slot_pid 1)" ]; then assert_ok "normal Chrome launch did not start any slot process"; else assert_fail "normal Chrome launch started slot process (slot0=$(slot_pid 0) slot1=$(slot_pid 1))"; fi
           if dev_file "AuroraProfiles/$ENV1/aurora-env.switches"; then assert_ok "env1 switches on disk before slot0 open"; else assert_fail "env1 switches missing before slot0 open"; fi
           adb logcat -c >/dev/null 2>&1 || true
@@ -1362,13 +1362,13 @@ jobs:
           WARM_REQ_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
           watch_start warm-unapplied 3000
           python3 "$WORK/ui.py" tap "打开环境 我的环境 1" 20 >/dev/null 2>&1 || true
-          wait_log "AuroraChrome: env=$ENV1 switches=22" warm-applied 90 || true
-          if grep -q "AuroraChrome: env=$ENV1 switches=22" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "slot0 process applied env1 switches=22 while main Chrome was warm"; else assert_fail "slot0 env1 apply log missing"; fi
-          if grep -q "env_request sent action=open envId=$ENV1 switches=22" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "console sent open env1 while main Chrome process existed"; else assert_fail "console open env1 request log missing"; fi
+          wait_log "AuroraChrome: env=$ENV1 switches=23" warm-applied 90 || true
+          if grep -q "AuroraChrome: env=$ENV1 switches=23" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "slot0 process applied env1 switches=23 while main Chrome was warm"; else assert_fail "slot0 env1 apply log missing"; fi
+          if grep -q "env_request sent action=open envId=$ENV1 switches=23" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "console sent open env1 while main Chrome process existed"; else assert_fail "console open env1 request log missing"; fi
           if ! grep -q "failed to apply env launch" "$OUT/logcat-warm-applied.txt" 2>/dev/null; then assert_ok "no env launch failure after slot0 env1 open"; else assert_fail "env launch failure logged after slot0 env1 open"; fi
           pending_assert warm-unapplied open "$ENV1"
           status_assert warm-unapplied "$ENV1" running 30 "$WARM_REQ_MS"
-          status_fields_assert warm-unapplied "$ENV1" "$OUT/status-running-warm-unapplied.json" 22 false
+          status_fields_assert warm-unapplied "$ENV1" "$OUT/status-running-warm-unapplied.json" 23 false
           if dev_exists "aurora/status/$ENV1.json"; then assert_ok "aurora/status/$ENV1.json written after slot0 open"; else assert_fail "aurora/status/$ENV1.json missing after slot0 open"; fi
           WARM_SLOT0=$(slot_pid 0)
           if [ -n "$WARM_SLOT0" ] && [ "$WARM_SLOT0" != "$WARM_PID" ]; then assert_ok "env1 opened in dedicated slot0 process pid=$WARM_SLOT0 (main Chrome pid=$WARM_PID untouched)"; elif [ -n "$WARM_SLOT0" ]; then assert_fail "env1 reused main Chrome pid=$WARM_SLOT0"; else assert_fail "no slot0 process after env1 open"; fi
