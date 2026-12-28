@@ -18,10 +18,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APK_TAG: aurora-b31e66e88d4469faff21e27111387f2879f31d89
-  APK_SHA256: 4168e3486958b0baefaf8a7b265f8c5c7e286e413fb13e49910bb88e5f9f4320
+  # Pinned copy of x64 build #100 (run 52292999001) staged in temporary prerelease
+  # verify-apk-pin-8d42a314-20261228 (contains 0086/0087, not 3c163853).
+  APK_TAG: verify-apk-pin-8d42a314-20261228
+  APK_SHA256: 8d42a3142166bb20e88e8d5461b16413d560395b95120fc362a1d7f02b0dcca1
   APK_SIZE: "413485505"
-  BUILD_RUN_ID: "52263802609"
+  BUILD_RUN_ID: "52292999001"
 
 jobs:
   console-ui-verify:
