@@ -312,21 +312,21 @@ def wait_reg(pred, timeout=20):
 
 
 def logcat_all():
-    rc, out = adb_cmd("logcat", "-d", "-v", "timeonly", timeout=60)
-    return out
+    # API 34 不支持 -v timeonly; 直接按 AuroraConsole tag 过滤, 输出标准 "MM-DD HH:MM:SS.mmm I/AuroraConsole( pid): msg"
+    rc, out = adb_cmd("logcat", "-d", "-v", "time", "-s", "AuroraConsole:I", timeout=60)
+    lines = [l for l in out.splitlines() if "AuroraConsole" in l]
+    return "\n".join(lines)
 
 
 def logcat_filtered():
-    lines = logcat_all().splitlines()
-    return [l for l in lines if ("AuroraConsole" in l or "AuroraEnv" in l or "AndroidRuntime" in l
-                                 or "FATAL EXCEPTION" in l or "chromium" in l.lower() and "aurora" in l.lower())]
+    return logcat_all().splitlines()
 
 
 def logcat_save(tag):
     out = logcat_all()
     with open(os.path.join(OUT, "logcat-%s.txt" % tag), "w") as f:
         f.write(out)
-    lines = [l for l in out.splitlines() if ("AuroraConsole" in l or "AndroidRuntime" in l or "FATAL EXCEPTION" in l)]
+    lines = out.splitlines()
     with open(os.path.join(OUT, "logcat-%s-filtered.txt" % tag), "w") as f:
         f.write("\n".join(lines))
     return lines
@@ -413,6 +413,75 @@ def sweep_editor(prefix):
     return [agg[k] for k in order]
 
 
+def _scroll_top():
+    for _ in range(5):
+        swipe_content("up")
+
+
+def ensure_list(tag="_state"):
+    """把 Console 拉回环境列表页(必要时取消编辑器/关闭对话框/回顶部)。"""
+    for i in range(6):
+        s = snap("%s_%d" % (tag, i))
+        dismiss_anr(s)
+        if s.find("覆盖统计", True):
+            n, s2 = find_scroll("取消编辑", cls="Button", start_dir="down", timeout=20)
+            if n:
+                tap_node(n, 1.0)
+            else:
+                adb_shell("input keyevent KEYCODE_BACK")
+                time.sleep(0.8)
+            continue
+        if any(s.find(x, True) for x in ["从模板新建环境", "从模板或空白新建…", "保存模板", "返回修改", "新建环境", "空白（无指纹噪声）"]):
+            adb_shell("input keyevent KEYCODE_BACK")
+            time.sleep(0.8)
+            continue
+        if s.find("Aurora 环境", True):
+            _scroll_top()
+            return snap(tag + "_top")
+        adb_shell("am start -n %s" % CONSOLE, timeout=60)
+        time.sleep(1.0)
+    s = snap(tag + "_final")
+    if s.find("Aurora 环境", True):
+        _scroll_top()
+        s = snap(tag + "_final_top")
+    return s
+
+
+def list_walk(prefix="_listwalk"):
+    """从顶部滚到底收集 编辑按钮名称、环境状态胶囊、以及全列表文本; 返回(顶部快照, names, pills, texts)。"""
+    _scroll_top()
+    names = []
+    pills = {}
+    texts = []
+    prev = None
+    same = 0
+    s = Snap("")
+    for i in range(12):
+        s = snap("%s_%d" % (prefix, i))
+        for n in s.nodes:
+            d = n.get("content-desc", "")
+            t = n.get("text", "")
+            if t and t not in texts:
+                texts.append(t)
+            m = re.match(r"^编辑环境 (.+)$", d)
+            if m and m.group(1) not in names:
+                names.append(m.group(1))
+            m2 = re.match(r"^环境状态 (.+?) (已启动|未启动|未运行).*$", d)
+            if m2 and m2.group(1) not in pills:
+                pills[m2.group(1)] = d
+        if s.xml == prev:
+            same += 1
+            if same >= 2:
+                break
+        else:
+            same = 0
+            prev = s.xml
+        swipe_content("down")
+    _scroll_top()
+    top = snap(prefix + "_top")
+    return top, names, pills, texts
+
+
 # ============================================================ stages
 
 def stage_a_onboarding():
@@ -462,9 +531,7 @@ def stage_a_onboarding():
 
 def stage_b_list():
     log("\n========== STAGE B env list anchors ==========")
-    s = open_console("Aurora 环境", timeout=20)
-    time.sleep(0.5)
-    s = snap("02_list_one_env")
+    s = ensure_list("02_list_one_env")
     dismiss_anr(s)
     shot("02_list_one_env")
     add("B0", "列表页 texts", "INFO", str(s.texts()[:20]))
@@ -478,11 +545,12 @@ def stage_b_list():
     miss = [c for c in chips if not s.find(c, True, visible_only=False)]
     check("B3", "筛选 chips 文案/desc(全部/手机/平板/桌面/运行中)", not miss, "5 个 chips 均存在", "missing=" + str(miss) + " descs=" + str(s.descs()[:20]))
     nm = ctx.get("env1_name", "我的环境 1")
-    s = find_scroll("编辑环境 " + nm, cls="Button", start_dir="up")[1]
-    s = snap("02_list_one_env")
-    has_edit = bool(s.find("编辑环境 " + nm, True, cls="Button"))
     st = s.find_pred(lambda n: n.get("content-desc", "").startswith("环境状态 " + nm + " "))
     launch_ok = any(s.find(x, True, cls="Button") for x in ["启动环境 " + nm, "打开环境 " + nm, "切换环境 " + nm])
+    n, s2 = find_scroll("编辑环境 " + nm, cls="Button", start_dir="down", timeout=25)
+    has_edit = n is not None
+    if n:
+        shot("02b_list_card_actions")
     check("B4", "环境卡片: 状态胶囊/编辑/启动按钮", has_edit and launch_ok and st is not None,
           "status=%r edit=True launch=True" % (st.get("content-desc") if st else None),
           "edit=%s launch=%s status=%s" % (has_edit, launch_ok, st.get("content-desc") if st else None))
@@ -502,7 +570,7 @@ def type_into(s, target, value, cls=None, exact=True):
 
 def stage_c_search():
     log("\n========== STAGE C search ==========")
-    s = open_console("Aurora 环境", timeout=15)
+    s = ensure_list("03_search_start")
     nm = ctx.get("env1_name", "我的环境 1")
     # 1) 搜 Pixel -> 命中
     n = s.find("搜索环境", True, visible_only=False)
@@ -511,9 +579,11 @@ def stage_c_search():
     time.sleep(0.9)
     hide_ime()
     s = snap("03_search_pixel")
-    check("C1", "搜索「Pixel」命中手机环境(名称/人格/Profile 子串)", bool(s.find("编辑环境 " + nm, True, cls="Button")) and "匹配 1 个" in (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", ""),
-          "summary=" + (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", ""), "texts=" + str(s.texts()[:15]) + " descs=" + str(s.descs()[:20]))
     shot("03_search_pixel")
+    s_top, names, _, _ = list_walk("03_search_pixel_scan")
+    summary = (s_top.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
+    check("C1", "搜索「Pixel」命中手机环境(名称/人格/Profile 子串)", nm in names and "匹配 1 个" in summary,
+          "summary=" + summary + " names=" + str(names), "summary=" + summary + " names=" + str(names) + " texts=" + str(s_top.texts()[:15]))
     # 2) 改成 zzz -> 空态
     n = s.find("搜索环境", True, visible_only=False)
     clear_type_node(n, "zzz")
@@ -529,14 +599,15 @@ def stage_c_search():
     ok, cur = clear_type_node(n, "")
     time.sleep(0.8)
     s = snap("05_search_cleared")
-    summary = (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
-    check("C3", "清空搜索恢复全部卡片且统计回到「共 N 个环境 · 运行中 R 个」", bool(s.find("编辑环境 " + nm, True, cls="Button")) and bool(re.match(r"^共 1 个环境 · 运行中 \d+ 个$", summary)),
-          "summary=" + summary, "summary=%r has_edit=%s" % (summary, bool(s.find("编辑环境 " + nm, True, cls="Button"))))
+    s_top, names, _, _ = list_walk("05_search_cleared_scan")
+    summary = (s_top.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
+    check("C3", "清空搜索恢复全部卡片且统计回到「共 N 个环境 · 运行中 R 个」", nm in names and bool(re.match(r"^共 1 个环境 · 运行中 \d+ 个$", summary)),
+          "summary=" + summary + " names=" + str(names), "summary=%r names=%s" % (summary, names))
 
 
 def stage_d_blank_from_template_dialog():
     log("\n========== STAGE D 二级对话框「从模板或空白新建」-> 空白起点 ==========")
-    s = open_console("Aurora 环境", timeout=15)
+    s = ensure_list("06_list_before_new")
     n = s.find("＋ 新建环境", True, cls="Button", visible_only=False)
     tap_node(n, 0.9)
     s = snap("06_new_dialog")
@@ -591,7 +662,7 @@ def stage_d_blank_from_template_dialog():
 
 def stage_e_normal_new_tablet():
     log("\n========== STAGE E 普通「新建环境」对话框 -> 平板 persona ==========")
-    s = open_console("Aurora 环境", timeout=15)
+    s = ensure_list("10_list_before_new")
     n = s.find("＋ 新建环境", True, cls="Button", visible_only=False)
     tap_node(n, 0.9)
     s = snap("10_new_dialog2")
@@ -681,7 +752,7 @@ def stage_e2_probe_save_width_only():
     we = s.find("屏幕宽度", True, cls="EditText")
     check("E10", "cu-tab 仅修改屏幕宽度 1920→1900(不触碰语言列表)", ok2 and we is not None and we.get("text") == "1900",
           "old=%r now=%r" % (cur, we.get("text") if we else None), "ok=%s old=%r now=%r" % (ok2, cur, we.get("text") if we else None))
-    n, s = find_scroll("保存环境", desc="保存环境", cls="Button", start_dir="down")
+    n, s = find_scroll("保存环境", cls="Button", start_dir="down")
     if not n:
         add("E11", "保存 cu-tab", "FAIL", "保存环境 not found")
         return
@@ -724,68 +795,63 @@ def tap_chip(s, name):
 
 def stage_f_chips():
     log("\n========== STAGE F 筛选 chips ==========")
-    s = open_console("Aurora 环境", timeout=15)
-    s = snap("12_list_three_env")
+    s = ensure_list("12_list_before_chips")
     ok, s = tap_chip(s, "平板")
     shot("13_chip_tablet")
-    s = Snap(open(os.path.join(UI_DIR, "chip_平板.xml")).read()) if os.path.exists(os.path.join(UI_DIR, "chip_平板.xml")) else s
-    s = snap("13_chip_tablet")
-    summary = (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
-    check("F1", "chip「平板」只显示 cu-tab(隐藏手机环境)", bool(s.find("编辑环境 cu-tab", True, cls="Button")) and not s.find("编辑环境 我的环境 1", True, cls="Button") and not s.find("编辑环境 cu-blank", True, cls="Button") and "匹配 1 个" in summary,
-          "summary=" + summary, "summary=%s texts=%s" % (summary, s.texts()[:12]))
-    tap_chip(s, "桌面")
+    s_top, names, _, _ = list_walk("13_chip_tablet_scan")
+    summary = (s_top.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
+    check("F1", "chip「平板」只显示 cu-tab(隐藏手机环境)", names == ["cu-tab"] and "匹配 1 个" in summary,
+          "summary=" + summary + " names=" + str(names), "summary=%s names=%s" % (summary, names))
+    tap_chip(s_top, "桌面")
     s = snap("14_chip_desktop")
     shot("14_chip_desktop")
     summary = (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
     check("F2", "chip「桌面」无匹配: 无匹配环境 + 匹配 0 个", bool(s.find("无匹配环境", True)) and "匹配 0 个" in summary, "summary=" + summary, "summary=%s texts=%s" % (summary, s.texts()[:12]))
     tap_chip(s, "手机")
     s = snap("15_chip_phone")
-    summary = (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
-    check("F3", "chip「手机」显示 2 个手机环境(我的环境 1 + cu-blank)", bool(s.find("编辑环境 我的环境 1", True, cls="Button")) and bool(s.find("编辑环境 cu-blank", True, cls="Button")) and not s.find("编辑环境 cu-tab", True, cls="Button") and "匹配 2 个" in summary,
-          "summary=" + summary, "summary=%s texts=%s" % (summary, s.texts()[:15]))
-    tap_chip(s, "全部")
+    shot("15_chip_phone")
+    s_top, names, _, _ = list_walk("15_chip_phone_scan")
+    summary = (s_top.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
+    check("F3", "chip「手机」显示 2 个手机环境(我的环境 1 + cu-blank)", set(names) == {ctx.get("env1_name", "我的环境 1"), "cu-blank"} and "匹配 2 个" in summary,
+          "summary=" + summary + " names=" + str(names), "summary=%s names=%s" % (summary, names))
+    tap_chip(s_top, "全部")
     s = snap("16_chip_all")
-    # running chip 一致性: 以卡片状态胶囊为准
-    pills = {}
-    for n in s.nodes:
-        d = n.get("content-desc", "")
-        m = re.match(r"^环境状态 (.+) (.+)$", d)
-        if m and m.group(1) not in pills:
-            pills[m.group(1)] = m.group(2)
+    s_top, names_all, pills, _ = list_walk("16_chip_all_scan")
     log("pills:", pills)
-    running = {k for k, v in pills.items() if "运行中" in v}
-    tap_chip(s, "运行中")
+    running = {k for k, v in pills.items() if ("已启动" in v or "运行中" in v)}
+    tap_chip(s_top, "运行中")
     s = snap("17_chip_running")
     shot("17_chip_running")
-    shown = set()
-    for n in s.nodes:
-        m = re.match(r"^编辑环境 (.+)$", n.get("content-desc", ""))
-        if m:
-            shown.add(m.group(1))
-    summary = (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
-    empty = bool(s.find("无匹配环境", True))
+    s_top2, shown_list, _, _ = list_walk("17_chip_running_scan")
+    shown = set(shown_list)
+    summary = (s_top2.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
+    empty = bool(s_top2.find("无匹配环境", True))
     ctx["pills_all"] = pills
     check("F4", "chip「运行中」与卡片状态胶囊一致", (shown == running) and ((shown == set()) == empty) and ("匹配 %d 个" % len(running)) in summary,
           "pills=%s shown=%s summary=%s" % (pills, sorted(shown), summary), "pills=%s running=%s shown=%s summary=%s empty=%s" % (pills, sorted(running), sorted(shown), summary, empty))
-    tap_chip(s, "全部")
+    tap_chip(s_top2, "全部")
     s = snap("18_chip_back_all")
-    summary = (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
-    check("F5", "chip 切回「全部」恢复 3 张卡片 + 统计无匹配后缀", bool(s.find("编辑环境 我的环境 1", True, cls="Button")) and bool(s.find("编辑环境 cu-blank", True, cls="Button")) and bool(s.find("编辑环境 cu-tab", True, cls="Button")) and bool(re.match(r"^共 3 个环境 · 运行中 \d+ 个$", summary)),
-          "summary=" + summary, "summary=%r texts=%s" % (summary, s.texts()[:12]))
+    p = (s.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
+    s_top3, names3, _, _ = list_walk("18_chip_back_all_scan")
+    summary = (s_top3.find_pred(lambda x: x.get("content-desc") == "环境统计") or {}).get("text", "")
+    check("F5", "chip 切回「全部」恢复 3 张卡片 + 统计无匹配后缀", set(names3) == {ctx.get("env1_name", "我的环境 1"), "cu-blank", "cu-tab"} and bool(re.match(r"^共 3 个环境 · 运行中 \d+ 个$", summary)),
+          "summary=" + summary + " names=" + str(names3), "summary=%r names=%s" % (summary, names3))
 
 
 def open_env_editor(name, shot_prefix=None):
-    s = open_console("Aurora 环境", timeout=15)
+    s = ensure_list("pre_open_editor")
     tgt = "编辑环境 " + name
-    n, s = find_scroll(tgt, cls="Button", start_dir="up")
+    n, s = find_scroll(tgt, cls="Button", start_dir="down", timeout=35)
     if not n:
-        n, s = find_scroll(tgt, cls="Button", start_dir="down")
+        n, s = find_scroll(tgt, cls="Button", start_dir="up", timeout=25)
     if not n:
         return False, s
     tap_node(n, 1.0)
     s = wait_for("覆盖统计", timeout=15, exact=True)
     if shot_prefix:
         shot(shot_prefix)
+        if s.find("覆盖统计", True):
+            snap(shot_prefix)
     return bool(s.find("覆盖统计", True)), s
 
 
@@ -912,6 +978,13 @@ def stage_h_override_restore_reset():
     if not ctx.get("env1"):
         add("H_PRE", "stage H 前置 env1 缺失(前面阶段失败)", "FAIL", "ctx=%s" % sorted(ctx.keys()))
         return
+    nm_h = ctx.get("env1_name", "我的环境 1")
+    probe = snap("21b_h_start")
+    if not probe.find("覆盖统计", True):
+        ok, probe = open_env_editor(nm_h, "21b_h_reopen")
+        if not ok:
+            add("H0", "stage H 前置: 打开 env1 编辑器", "FAIL", "texts=" + str(probe.texts()[:12]))
+            return
     # 当前: 编辑器底部(扫完后). 先回顶部
     n, s = find_scroll("覆盖统计", start_dir="up")
     snap("22_back_top")
@@ -1106,7 +1179,7 @@ def stage_i_save_tpl_and_r5():
     check("I8", "logcat: custom template saved name=tplA / save custom template name=tplA", any(("custom template saved name=tplA" in l) or ("save custom template name=tplA" in l) for l in lines),
           str([l for l in lines if "tplA" in l][:3]), "未找到 tplA log; tail=" + str(lines[-6:]))
     # 保存环境
-    n, s = find_scroll("保存环境", desc="保存环境", cls="Button", start_dir="down")
+    n, s = find_scroll("保存环境", cls="Button", start_dir="down")
     if not n:
         add("I9", "保存环境", "FAIL", "保存环境 button not found")
         return
@@ -1164,7 +1237,7 @@ def stage_i_save_tpl_and_r5():
 
 def stage_j_custom_template_new():
     log("\n========== STAGE J 从自定义模板 tplA 新建环境 ==========")
-    s = open_console("Aurora 环境", timeout=15)
+    s = ensure_list("40_list_before_new")
     n = s.find("＋ 新建环境", True, cls="Button", visible_only=False)
     tap_node(n, 0.9)
     s = snap("40_new_dialog")
@@ -1212,11 +1285,15 @@ def stage_j_custom_template_new():
     check("J6", "logcat: dialog created envId=<cu-tplA> fromCustomTemplate=true", any(("dialog created envId=%s fromCustomTemplate=true" % ctx["tpl_env"]) in l for l in lines),
           next((l for l in lines if ("dialog created envId=%s" % ctx["tpl_env"]) in l), ""), "tail=" + str(lines[-6:]))
     s = wait_for("Aurora 环境", timeout=10)
-    s = snap("43_list_four")
+    s = ensure_list("43_list_four")
     shot("43_list_four")
-    ptxt = [t for t in s.texts() if "1080×2992" in t]
-    check("J7", "列表刷新为 4 个环境且 cu-tplA 卡片画像含 1080×2992", "共 4 个环境" in str(s.texts()) and len(ptxt) >= 2,
-          "共 4 个; 1080×2992 卡片数=" + str(len(ptxt)), "texts=" + str(s.texts()[:20]))
+    has4 = "共 4 个环境" in str(s.texts())
+    nt, s_card = find_scroll("cu-tplA", start_dir="down", timeout=35)
+    ptxt = [t for t in s_card.texts() if "1080×2992" in t]
+    if nt:
+        shot("43b_list_cu_tplA_card")
+    check("J7", "列表刷新为 4 个环境且 cu-tplA 卡片画像含 1080×2992", has4 and nt is not None and bool(ptxt),
+          "共 4 个; cu-tplA 卡片 1080×2992 文本=" + str(ptxt[:1]), "has4=%s nt=%s ptxt=%s texts=%s" % (has4, nt is not None, ptxt[:3], s_card.texts()[:20]))
 
 
 def stage_k_launch_callback():
@@ -1224,47 +1301,58 @@ def stage_k_launch_callback():
     env1 = ctx.get("env1")
     nm = ctx.get("env1_name", "我的环境 1")
     name_xy = ctx.get("name_xy")
-    if not env1 or not name_xy:
-        add("K0", "启动回调测试前置数据缺失", "FAIL", "name_xy=%s env1=%s" % (name_xy, env1))
+    blank = ctx.get("blank")
+    if not env1 or not name_xy or not blank:
+        add("K0", "启动回调测试前置数据缺失", "FAIL", "name_xy=%s env1=%s blank=%s" % (name_xy, env1, blank))
         return
-    adb_cmd("logcat", "-c")
-    s = open_console("Aurora 环境", timeout=20)
-    time.sleep(1.0)
-    s = snap("50_pre_launch")
-    # 找 cu-blank 启动按钮 + env1 编辑按钮同时可见
-    launch_targets = ["启动环境 cu-blank", "打开环境 cu-blank", "切换环境 cu-blank"]
-    ln, en = None, None
-    for attempt in range(10):
-        for t in launch_targets:
-            nn = s.find(t, True, cls="Button")
-            if nn and s.visible(nn):
-                ln = nn
-                break
-        en = s.find("编辑环境 " + nm, True, cls="Button")
-        if en and not s.visible(en):
-            en = None
-        if ln is not None and en is not None:
+    s = ensure_list("50_pre_launch")
+    # 1) 校准 env1 编辑按钮: 从顶部做固定小滑(1500ms 慢速, 不触发 fling), 记录滑动次数与坐标
+    _scroll_top()
+    edit_c = None
+    nsw = 0
+    for i in range(1, 5):
+        adb_shell("input swipe %d %d %d %d 1300" % (W // 2, int(H * 0.72), W // 2, int(H * 0.645)), timeout=20)
+        time.sleep(0.5)
+        nsw = i
+        sc = snap("50_k_calib_edit_%d" % i)
+        en = sc.find("编辑环境 " + nm, True, cls="Button")
+        if en and en.get("_c") and sc.visible(en):
+            edit_c = en["_c"]
             break
-        swipe_content("down" if ln is None else "up")
-        s = snap("50_pre_launch_scroll")
-    if ln is None or en is None:
-        add("K0", "未同时找到 cu-blank 启动按钮与 env1 编辑按钮", "FAIL", "launch=%s edit=%s texts=%s" % (ln, en, s.texts()[:15]))
+    if edit_c is None:
+        add("K0", "校准: 小滑后未看到 env1 编辑按钮", "FAIL", "nsw=%d texts=%s" % (nsw, sc.texts()[:15]))
+        return
+    ex, ey = edit_c
+    log("calibrated edit after %d swipes: (%d,%d)" % (nsw, ex, ey))
+    # 2) 找到 cu-blank 启动按钮当前坐标
+    ln = None
+    for t in ("启动环境 cu-blank", "打开环境 cu-blank", "切换环境 cu-blank"):
+        ln, s = find_scroll(t, True, timeout=25, start_dir="down", cls="Button")
+        if ln and ln.get("_c") and s.visible(ln):
+            break
+        ln = None
+    if ln is None:
+        add("K0", "找不到 cu-blank 启动按钮", "FAIL", "texts=" + str(s.texts()[:15]))
         return
     ctx["launch_target_label"] = ln.get("content-desc")
     lx, ly = ln["_c"]
-    ex, ey = en["_c"]
     nx, ny = name_xy
-    log("chain taps: launch(%d,%d) edit(%d,%d) name(%d,%d)" % (lx, ly, ex, ey, nx, ny))
-    cmd = ("input tap %d %d; sleep 0.25; input tap %d %d; sleep 0.2; input tap %d %d; sleep 0.15; "
-           "input keyevent KEYCODE_MOVE_END; sleep 0.1; input text Z") % (lx, ly, ex, ey, nx, ny)
-    adb_shell(cmd, timeout=60)
-    time.sleep(0.5)
+    log("K chain: launch(%d,%d) -> am start Console -> %d slow swipes -> edit(%d,%d) -> name(%d,%d) -> Z" % (lx, ly, nsw, ex, ey, nx, ny))
+    parts = ["input tap %d %d" % (lx, ly), "sleep 0.25",
+             "am start -n %s >/dev/null 2>&1" % CONSOLE, "sleep 0.6"]
+    for _ in range(nsw):
+        parts += ["input swipe %d %d %d %d 1300" % (W // 2, int(H * 0.72), W // 2, int(H * 0.645)), "sleep 0.15"]
+    parts += ["input tap %d %d" % (ex, ey), "sleep 0.85",
+              "input tap %d %d" % (nx, ny), "sleep 0.25",
+              "input keyevent KEYCODE_MOVE_END", "sleep 0.1", "input text Z"]
+    adb_cmd("logcat", "-c")
+    adb_shell("; ".join(parts), timeout=90)
+    time.sleep(0.3)
     s = snap("51_after_chain")
     opened = bool(s.find("覆盖统计", True))
-    # 若编辑器没打开或 Z 没输入,做一次补救
     if not opened:
-        log("chain did not open editor; retry via fresh find_scroll")
-        en2, s = find_scroll("编辑环境 " + nm, cls="Button", start_dir="up")
+        log("chain did not open editor; retry via find_scroll")
+        en2, s = find_scroll("编辑环境 " + nm, cls="Button", start_dir="down")
         if en2:
             tap_node(en2, 0.9)
             s = snap("51_after_retry_open")
@@ -1275,7 +1363,6 @@ def stage_k_launch_callback():
         typed = ne.get("text") if ne else None
         log("after chain name text:", typed)
         if typed == nm:
-            # 编辑器在点击之后才打开,补输入 Z
             nname = s.find("环境名称", True, cls="EditText")
             if nname and nname.get("_c"):
                 adb_shell("input tap %d %d" % nname["_c"])
@@ -1288,7 +1375,9 @@ def stage_k_launch_callback():
     ctx["typed_name"] = typed
     check("K1", "编辑器已打开且未保存修改落地(环境名称 %s → %r)" % (nm, typed), opened and typed == nm + "Z",
           "name=%r" % typed, "opened=%s name=%r" % (opened, typed))
-    # 等回调(最多 30s)
+    if not opened:
+        return
+    # 等回调(最多 32s)
     skip_line = None
     env_line = None
     req_line = None
@@ -1296,22 +1385,21 @@ def stage_k_launch_callback():
     while time.time() < end:
         lines = logcat_all().splitlines()
         for l in lines:
-            if "env_request sent" in l and ctx.get("blank", "") in l:
+            if "env_request sent" in l and blank in l:
                 req_line = l
-            if ("env_ready envId=%s" % ctx.get("blank", "")) in l or ("env_ready_failed envId=%s" % ctx.get("blank", "")) in l or ("env_wait_timeout envId=%s" % ctx.get("blank", "")) in l:
+            if ("env_ready envId=%s" % blank) in l or ("env_ready_failed envId=%s" % blank) in l or ("env_wait_timeout envId=%s" % blank) in l:
                 env_line = l
             if ("render skipped: editor active envId=%s" % env1) in l:
                 skip_line = l
-        if skip_line:
+        if env_line and skip_line:
             break
         time.sleep(1.0)
     log("K logs: req=", req_line, "\n  env=", env_line, "\n  skip=", skip_line)
-    check("K2", "logcat: env_request sent(启动 cu-blank 请求已发出)", bool(req_line), req_line or "", "未找到 env_request sent; tail=" + str(logcat_filtered()[-5:]))
+    check("K2", "logcat: env_request sent(启动 cu-blank 请求已发出)", bool(req_line), req_line or "", "未找到 env_request sent; tail=" + str(logcat_filtered()[-6:]))
     check("K3", "logcat: 启动终态回调到达(env_ready / env_ready_failed / env_wait_timeout)", bool(env_line), env_line or "",
-          "32s 内未见 env_ready*; 最后 Aurora 日志=" + str(logcat_filtered()[-6:]))
-    m = re.search(r"reason=(launch-[a-z]+)", skip_line or "")
+          "32s 内未见 env_ready*; 最后 Aurora 日志=" + str(logcat_filtered()[-8:]))
     check("K4", "logcat: 回调被编辑器拦截 render skipped: editor active envId=<env1> reason=launch-*", skip_line is not None,
-          (skip_line or "") + " reason=" + (m.group(1) if m else "?"), "未出现 render skipped; 相关日志=" + str([l for l in logcat_filtered() if "render skipped" in l or "screen=" in l][-6:]))
+          skip_line or "", "未出现 render skipped; 相关日志=" + str([l for l in logcat_filtered() if "render skipped" in l or "screen=" in l or "launch" in l][-10:]))
     # 回管理台(同一 singleTask Activity, onNewIntent 时 mEditing!=null → 不重绘)
     time.sleep(1.0)
     adb_shell("am start -W -n %s" % CONSOLE, timeout=120)
@@ -1329,7 +1417,7 @@ def stage_k_launch_callback():
     aur = [l for l in full if "AuroraConsole" in l]
     idx_skip = None
     for i, l in enumerate(aur):
-        if "render skipped: editor active envId=%s" % env1 in l:
+        if ("render skipped: editor active envId=%s" % env1) in l:
             idx_skip = i
             break
     after = aur[idx_skip + 1:] if idx_skip is not None else []
@@ -1348,7 +1436,7 @@ def stage_k_launch_callback():
     rec = reg_envs(reg).get(nm)
     p = get_profile(env1) or {}
     check("K7", "取消后环境名仍未保存(registry name=%s)且 profile 未变(width=1080, revision=初始+1)" % nm,
-          bool(s.find("Aurora 环境")) and rec is not None and rec.get("name") == nm and (p.get("persona") or {}).get("screen", {}).get("width") == 1080 and p.get("revision") == (ctx.get("env1_rev_initial") or 0) + 1,
+          bool(s.find("Aurora 环境")) and rec is not None and rec.get("name") == nm and ((p.get("persona") or {}).get("screen") or {}).get("width") == 1080 and p.get("revision") == (ctx.get("env1_rev_initial") or 0) + 1,
           "registry name=%s width=%s rev=%s" % (rec.get("name") if rec else None, ((p.get("persona") or {}).get("screen") or {}).get("width"), p.get("revision")),
           "registry record=%s profile rev=%s width=%s texts=%s" % (rec, p.get("revision"), ((p.get("persona") or {}).get("screen") or {}).get("width"), s.texts()[:10]))
     lines = logcat_save("launch-callback-final")
