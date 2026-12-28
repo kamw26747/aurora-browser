@@ -1388,25 +1388,23 @@ def stage_k_launch_callback():
         nx, ny = name_xy
         # 点 EditText 右侧让光标落在文末, 省去 KEYCODE_MOVE_END 的一次 input 进程启动
         nx_end = 940
-        log("K chain(tall H=%d): launch(%d,%d) -> am start Console -> sleep -> edit(%d,%d) -> sleep -> name_right(%d,%d) -> Z" % (H, lx, ly, ex, ey, nx_end, ny))
+        log("K chain(tall H=%d): launch(%d,%d) -> edit(%d,%d) -> name_right(%d,%d) -> Z -> am start Console" % (H, lx, ly, ex, ey, nx_end, ny))
+        # 时序(实测): env_request handler 在 launch tap 后 ~30ms 派发, 环境任务 OPEN 转场
+        # 在 ~360-385ms 完成并把焦点交给 AuroraEnv1Activity(其 InputSink 吃掉后续点击);
+        # env_ready 轮询在请求后 ~620-650ms 到达。故 launch tap 后不再先 am start(它会在
+        # 转场收集期间被吞掉, Console 仍被压到后台), 而是立刻连发 edit/name/input(每个
+        # input 进程启动 ~90ms, 3 条在 ~300ms 内完成), 赶在转场抢焦点前打开编辑器并输入 Z。
+        # 转场完成后(此时 mEditing!=null, onNewIntent/onResume 均不重绘)再 am start 拉回
+        # Console; 随后 env_ready 回调 renderUnlessEditing("launch-ready") 命中 editor active 跳过。
         parts = [
-            "log -t CUCHAIN t0_launch_tap",
             "input tap %d %d" % (lx, ly),
-            # 先等点击 handler 把 AuroraEnv1Activity 的 START 派发出去,再拉回 Console:
-            # 若 am start 早于启动请求,环境任务后来居上会把 Console 压到后台,点击全部落到
-            # 尚未就绪的环境窗口(InputSink)上;顺序反过来后 Console 在环境任务之后回前台。
-            "sleep 0.07",
-            "log -t CUCHAIN t1_am_start",
-            "am start -n %s >/dev/null 2>&1" % CONSOLE,
-            "sleep 0.18",
-            "log -t CUCHAIN t2_edit_tap",
             "input tap %d %d" % (ex, ey),
-            "sleep 0.16",
-            "log -t CUCHAIN t3_name_tap",
             "input tap %d %d" % (nx_end, ny),
-            "log -t CUCHAIN t4_text_z",
             "input text Z",
-            "log -t CUCHAIN t5_done",
+            "sleep 0.10",
+            "am start -n %s >/dev/null 2>&1" % CONSOLE,
+            "sleep 0.35",
+            "am start -n %s >/dev/null 2>&1" % CONSOLE,
         ]
         adb_cmd("logcat", "-c")
         adb_shell("; ".join(parts), timeout=90)
