@@ -413,9 +413,31 @@ def sweep_editor(prefix):
     return [agg[k] for k in order]
 
 
-def _scroll_top():
-    for _ in range(5):
+def _scroll_top(max_sw=30):
+    """向上滚到顶: 连续两次 swipe 后 XML 不再变化即认为到顶(固定次数不够, 编辑器很长)。"""
+    prev = None
+    same = 0
+    for _ in range(max_sw):
         swipe_content("up")
+        s = Snap(raw_dump())
+        if s.xml == prev:
+            same += 1
+            if same >= 2:
+                break
+        else:
+            same = 0
+            prev = s.xml
+
+
+def read_validation():
+    """回到顶部读「一致性检查」条(仅存在于页面顶部, 不随滚动吸顶)。"""
+    s = Snap(raw_dump())
+    t = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+    if t:
+        return t
+    _scroll_top()
+    s = Snap(raw_dump())
+    return (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
 
 
 def is_editor_snap(s):
@@ -1591,7 +1613,7 @@ def stage_l_screen_orientation():
     rb = s.find("倒横屏（landscape-secondary）", True, cls="RadioButton")
     check("L4", "点选 倒横屏（landscape-secondary）后 radio checked=true", rb is not None and rb.get("checked") == "true",
           "checked=true", "rb=%s" % rb)
-    val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+    val = read_validation()
     check("L5", "选倒横屏(横分辨率)后一致性检查通过(无 R4 反向误报)",
           "一致性检查通过" in val, val, "val=%r" % val)
     n, s = find_scroll("保存环境", cls="Button", start_dir="down")
@@ -1644,7 +1666,7 @@ def stage_l_screen_orientation():
     s = snap("54_tab_orient_portrait_primary")
     shot("54_tab_orient_portrait_primary")
     rb = s.find("竖屏（portrait-primary）", True, cls="RadioButton")
-    val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+    val = read_validation()
     check("L9", "改 1200×1920 并选竖屏（portrait-primary）: 校验通过(portrait 与 宽<高 自洽)",
           rb is not None and rb.get("checked") == "true" and "一致性检查通过" in val,
           "rb checked=true; %s" % val, "rb=%s val=%r" % (rb, val))
@@ -1678,7 +1700,7 @@ def stage_l_screen_orientation():
             tap_node(n, 0.7)
         s = snap("56_tab_orient_back_landscape")
         shot("56_tab_orient_back_landscape")
-        val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+        val = read_validation()
         n, s = find_scroll("保存环境", cls="Button", start_dir="down")
         if n:
             tap_node(n, 1.3)
@@ -1747,7 +1769,7 @@ def stage_l_screen_orientation():
     tap_node(n, 0.7)
     s = snap("61_desk_orient_portrait")
     shot("61_desk_orient_portrait")
-    val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+    val = read_validation()
     add("L15v", "桌面仿真选竖屏后一致性检查原文", "INFO", val[:400].replace("\n", " | "))
     check("L15", "桌面仿真选竖屏（portrait-primary）: 一致性检查报 R6「desktop_emulated 只允许横屏」ERROR",
           "desktop_emulated 只允许横屏" in val and "ERROR " in val and "ERROR 0" not in val,
