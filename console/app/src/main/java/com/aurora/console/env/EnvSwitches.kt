@@ -154,23 +154,40 @@ object EnvSwitches {
         val n = profile.noise
         // 0022 传感器读数伪装:面开着就下发开关(真实传感器值不出内核,
         // 页面拿到种子合成的稳定读数流);关掉时走下面的 disable-spoofing。
+        val sensorsJitter = boundedDecimal(n.sensorsJitter, 0.0, 0.5)
         if (n.sensorsEnabled) {
             lines += "--fingerprint-sensors"
+            // 0095:传感器 Wave 幅度缩放;0 只保留种子常量偏移。
+            lines += "--fingerprint-sensor-jitter=${formatDecimal(sensorsJitter)}"
         }
-        val disabled = ArrayList<String>(4)
-        if (n.canvasEnabled && n.canvasAmplitude > 0) {
+        val disabled = ArrayList<String>(5)
+        val canvasAmplitude = n.canvasAmplitude.coerceIn(0, 8)
+        if (n.canvasEnabled && canvasAmplitude > 0) {
             lines += "--fingerprinting-canvas-image-data-noise"
+            // 0092:Canvas 读回扰动幅度(0..8 LSB),与内核开关同名语义。
+            lines += "--fingerprint-canvas-noise=$canvasAmplitude"
         } else {
             disabled += FACE_CANVAS
         }
-        if (n.textMetricsEnabled && n.textWidthScalePpm > 0.0) {
+        val textWidthScalePpm = boundedDecimal(n.textWidthScalePpm, 0.0, 2000.0)
+        if (n.textMetricsEnabled && textWidthScalePpm > 0.0) {
             lines += "--fingerprinting-canvas-measuretext-noise"
+            // 0096:measureText 宽度缩放 ppm(0..2000;缺省内核 10)。
+            lines += "--fingerprint-textmetrics-noise=${formatDecimal(textWidthScalePpm)}"
         }
+        // 0093:WebGL readPixels 幅度(0..4 LSB)。即使 webgl 被 disable-spoofing
+        // 关掉也显式发 0——0009 的启用门只看 canvas,不发 0 噪声仍会生效。
+        val webglAmplitude = if (n.webglEnabled) n.webglAmplitude.coerceIn(0, 4) else 0
+        lines += "--fingerprint-webgl-noise=$webglAmplitude"
         if (!n.webglEnabled) {
             disabled += FACE_GPU
         }
         if (!n.audioEnabled) {
             disabled += FACE_AUDIO
+        } else {
+            // 0094:AudioBuffer 噪声幅度 ppm(0..1000;缺省内核 1.0)。
+            val audioPpm = boundedDecimal(n.audioAmplitudePpm, 0.0, 1000.0)
+            lines += "--fingerprint-audio-noise=${formatDecimal(audioPpm)}"
         }
         if (!n.sensorsEnabled) {
             disabled += FACE_SENSORS
@@ -408,6 +425,10 @@ object EnvSwitches {
     /** 物理像素 → CSS px(四舍五入,至少 1)。 */
     fun cssPixels(physical: Int, dpr: Double): Int =
         (physical / dpr).roundToInt().coerceAtLeast(1)
+
+    /** 夹到协议范围并吞掉 NaN(旧配置里的坏值按 0 处理)。 */
+    private fun boundedDecimal(value: Double, min: Double, max: Double): Double =
+        if (value.isNaN()) min else value.coerceIn(min, max)
 
     /** 小数转成不带多余 0 的点号字符串("2.625"、"3"),不受系统 Locale 影响。 */
     fun formatDecimal(value: Double): String {

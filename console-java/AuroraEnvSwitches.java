@@ -157,26 +157,52 @@ final class AuroraEnvSwitches {
         JSONObject noise = optObject(profile, "noise");
         JSONObject canvas = optObject(noise, "canvas2d");
         boolean canvasEnabled = canvas.optBoolean("enabled", true);
-        int canvasAmplitude = canvas.optInt("amplitude", 2);
+        int canvasAmplitude = clampInt(canvas.optInt("amplitude", 2), 0, 8);
         JSONObject textMetrics = optObject(noise, "text_metrics");
         boolean textMetricsEnabled = textMetrics.optBoolean("enabled", true);
-        double textWidthScalePpm = textMetrics.optDouble("width_scale_ppm", 150.0);
-        boolean webglEnabled = optObject(noise, "webgl").optBoolean("enabled", true);
-        boolean audioEnabled = optObject(noise, "audio").optBoolean("enabled", true);
-        boolean sensorsEnabled = optObject(noise, "sensors").optBoolean("enabled", true);
+        double textWidthScalePpm =
+                clampDouble(textMetrics.optDouble("width_scale_ppm", 150.0), 0.0, 2000.0);
+        JSONObject webgl = optObject(noise, "webgl");
+        boolean webglEnabled = webgl.optBoolean("enabled", true);
+        int webglAmplitude = clampInt(webgl.optInt("amplitude", 1), 0, 4);
+        JSONObject audio = optObject(noise, "audio");
+        boolean audioEnabled = audio.optBoolean("enabled", true);
+        double audioAmplitudePpm =
+                clampDouble(audio.optDouble("amplitude_ppm", 1.5), 0.0, 1000.0);
+        JSONObject sensors = optObject(noise, "sensors");
+        boolean sensorsEnabled = sensors.optBoolean("enabled", true);
+        double sensorsJitter =
+                clampDouble(sensors.optDouble("jitter", 0.02), 0.0, 0.5);
 
-        if (sensorsEnabled) lines.add("--fingerprint-sensors");
-        List<String> disabled = new ArrayList<>(4);
+        if (sensorsEnabled) {
+            lines.add("--fingerprint-sensors");
+            // 0095:传感器 Wave 幅度缩放;0 只保留种子常量偏移。
+            lines.add("--fingerprint-sensor-jitter=" + formatDecimal(sensorsJitter));
+        }
+        List<String> disabled = new ArrayList<>(5);
         if (canvasEnabled && canvasAmplitude > 0) {
             lines.add("--fingerprinting-canvas-image-data-noise");
+            // 0092:Canvas 读回扰动幅度(0..8 LSB),与内核开关同名语义。
+            lines.add("--fingerprint-canvas-noise=" + canvasAmplitude);
         } else {
             disabled.add(FACE_CANVAS);
         }
         if (textMetricsEnabled && textWidthScalePpm > 0.0) {
             lines.add("--fingerprinting-canvas-measuretext-noise");
+            // 0096:measureText 宽度缩放 ppm(0..2000;缺省内核 10)。
+            lines.add("--fingerprint-textmetrics-noise=" + formatDecimal(textWidthScalePpm));
         }
+        // 0093:WebGL readPixels 幅度(0..4 LSB)。即使 webgl 被 disable-spoofing
+        // 关掉也显式发 0——0009 的启用门只看 canvas,不发 0 噪声仍会生效。
+        lines.add("--fingerprint-webgl-noise="
+                + (webglEnabled ? webglAmplitude : 0));
         if (!webglEnabled) disabled.add(FACE_GPU);
-        if (!audioEnabled) disabled.add(FACE_AUDIO);
+        if (!audioEnabled) {
+            disabled.add(FACE_AUDIO);
+        } else {
+            // 0094:AudioBuffer 噪声幅度 ppm(0..1000;缺省内核 1.0)。
+            lines.add("--fingerprint-audio-noise=" + formatDecimal(audioAmplitudePpm));
+        }
         if (!sensorsEnabled) disabled.add(FACE_SENSORS);
         if (!disabled.isEmpty()) {
             lines.add("--disable-spoofing=" + String.join(",", disabled));
@@ -388,6 +414,17 @@ final class AuroraEnvSwitches {
 
     static int cssPixels(int physical, double dpr) {
         return Math.max(1, (int) Math.round(physical / dpr));
+    }
+
+    static int clampInt(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    static double clampDouble(double value, double min, double max) {
+        if (Double.isNaN(value)) return min;
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
     }
 
     static String formatDecimal(double value) {

@@ -345,22 +345,27 @@ final class AuroraFieldSpecs {
         out.add(new Section("指纹噪声开关", noise));
 
         List<Spec> noiseAdv = new ArrayList<>();
-        noiseAdv.add(stored("noise.canvas2d.amplitude", "Canvas 幅度 noise.canvas2d.amplitude",
-                "Canvas 幅度", "内核硬编码幅度,无 CLI 参数;仅保留原值。"));
-        noiseAdv.add(stored("noise.webgl.amplitude", "WebGL 幅度 noise.webgl.amplitude",
-                "WebGL 幅度", "内核硬编码幅度,无 CLI 参数;仅保留原值。"));
+        noiseAdv.add(num("noise.canvas2d.amplitude", "Canvas 幅度 noise.canvas2d.amplitude",
+                "Canvas 幅度", "0..8", Input.INTEGER, true,
+                "0092:内核 --fingerprint-canvas-noise=<0..8 LSB>;0=不改像素,缺省/非法=1(旧 ±1 LSB)。"));
+        noiseAdv.add(num("noise.webgl.amplitude", "WebGL 幅度 noise.webgl.amplitude",
+                "WebGL 幅度", "0..4", Input.INTEGER, true,
+                "0093:内核 --fingerprint-webgl-noise=<0..4 LSB>;0=不改 WebGL readPixels,缺省=1。"));
         noiseAdv.add(stored("noise.webgl.spoof_params", "WebGL spoof_params",
                 "WebGL spoof_params", "内核未消费该布尔值;仅保留原值。"));
         noiseAdv.add(noKernelStored("noise.webgpu.spoof_adapter", "WebGPU spoof_adapter",
                 "WebGPU spoof_adapter", "内核无 WebGPU 噪声实现;仅保留原值。"));
-        noiseAdv.add(stored("noise.audio.amplitude_ppm", "Audio ppm noise.audio.amplitude_ppm",
-                "Audio ppm", "内核硬编码 ppm,无 CLI 参数;仅保留原值。"));
-        noiseAdv.add(stored("noise.sensors.jitter", "传感器抖动 noise.sensors.jitter",
-                "传感器抖动", "内核硬编码周期/幅度,无 CLI 参数;仅保留原值。"));
-        noiseAdv.add(stored("noise.text_metrics.width_scale_ppm",
+        noiseAdv.add(num("noise.audio.amplitude_ppm", "Audio ppm noise.audio.amplitude_ppm",
+                "Audio ppm", "0..1000 ppm", Input.DECIMAL, true,
+                "0094:内核 --fingerprint-audio-noise=<0..1000 ppm>;缺省=1.0(旧 ±1e-6)。"));
+        noiseAdv.add(num("noise.sensors.jitter", "传感器抖动 noise.sensors.jitter",
+                "传感器抖动", "0..0.5", Input.DECIMAL, true,
+                "0095:内核 --fingerprint-sensor-jitter=<0..0.5>;缺省=0.02(旧幅度),0=只留种子常量偏移。"));
+        noiseAdv.add(num("noise.text_metrics.width_scale_ppm",
                 "TextMetrics ppm noise.text_metrics.width_scale_ppm", "TextMetrics ppm",
-                "内核硬编码 ppm,无 CLI 参数;仅保留原值。"));
-        out.add(new Section("噪声高级参数（当前内核未消费，仅保留原值）", noiseAdv));
+                "0..2000 ppm", Input.DECIMAL, true,
+                "0096:内核 --fingerprint-textmetrics-noise=<0..2000 ppm>;缺省=10(旧 ±1e-5),0=精确宽度。"));
+        out.add(new Section("噪声高级参数（0092~0096 内核开关已接入）", noiseAdv));
 
         List<Spec> media = new ArrayList<>();
         media.add(num("media.device_count", "媒体设备数量（0..8）", "媒体设备数量", "2",
