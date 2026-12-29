@@ -18,12 +18,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Official x64 build #103 (run 52350938700) from m/m2b-dual-slot head 3c163853:
+  # Official x64 build #104 (run 52454094970) from m/m2b-dual-slot head d65a67f9 (includes BOOL fix f01dea3b + ui.py harness fix d65a67f9):
   # republished tag aurora-b31e66e88d4469faff21e27111387f2879f31d89.
   APK_TAG: aurora-b31e66e88d4469faff21e27111387f2879f31d89
-  APK_SHA256: 3a5d43c1f8b027e574be759f25825544f1b239f23a476436e2547604c648b7e2
+  APK_SHA256: 282fb022fef13b4676466556ff156f2467ea1200edb7330bdda2514d26dc902a
   APK_SIZE: "413485505"
-  BUILD_RUN_ID: "52350938700"
+  BUILD_RUN_ID: "52454094970"
 
 jobs:
   console-ui-verify:
