@@ -1,0 +1,51 @@
+From 6c5c13e046c8345589f251beed8c4814f7c45d7a Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:34:52 +0000
+Subject: [PATCH] Aurora(0088): allow AOSP desktop font aliases on Android
+
+CreepJS compares 18 desktop font names against monospace and reported 0
+installed fonts on Android (Trust Score lie, weight 2): 0017's
+IsStockAndroidFontFamily only accepts Roboto/Noto/Droid/demo prefixes, and
+0080 added a desktop whitelist only for Windows personas. AOSP fonts.xml
+maps arial/helvetica/tahoma/verdana to sans-serif, times/times new
+roman/georgia/palatino to serif, monaco to monospace and courier/courier
+new to serif-monospace, so a stock device resolves these aliases.
+
+Allow exactly those 11 alias names (case-insensitive) in
+IsStockAndroidFontFamily; OEM families stay filtered. Replayed on
+0001~0087; needs the next kernel build + device re-verify.
+---
+ .../blink/renderer/platform/fonts/font_cache.cc | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 9a26e32..3f43c43 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -200,6 +200,23 @@ bool IsStockAndroidFontFamily(const std::string& family) {
+       return true;
+     }
+   }
++  // Aurora(0088): AOSP fonts.xml declares desktop-looking aliases on top of the
++  // stock families above: sans-serif <- arial/helvetica/tahoma/verdana, serif
++  // <- times/times new roman/georgia/palatino, monospace <- monaco, and
++  // serif-monospace <- courier/courier new. A stock Android device resolves
++  // them, while the prefix list rejects every one of them, so CreepJS's
++  // desktop font probe measured 0 fonts. Allow exactly these alias names
++  // (case-insensitive) without opening up OEM family prefixes.
++  static const char* const kAospAliases[] = {
++      "arial",   "helvetica", "tahoma",  "verdana",
++      "times",   "times new roman", "georgia", "palatino",
++      "monaco",  "courier",   "courier new",
++  };
++  for (const char* alias : kAospAliases) {
++    if (lower == alias) {
++      return true;
++    }
++  }
+   return false;
+ }
+ 
+-- 
+2.39.5
+
