@@ -1,0 +1,203 @@
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 973b38f..375062b 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -141,6 +141,9 @@ const char kFingerprintScreenHeight[] = "fingerprint-screen-height";
+ // Aurora(0092): Canvas 2D noise amplitude in LSBs.
+ const char kFingerprintCanvasNoise[] = "fingerprint-canvas-noise";
+ 
++// Aurora(0093): WebGL readPixels() noise amplitude in LSBs.
++const char kFingerprintWebglNoise[] = "fingerprint-webgl-noise";
++
+ // Aurora(0090): mask screen.orientation type/angle.
+ const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index e26f1cb..b88533c 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -113,6 +113,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenHeight[];
+ // while keeping --fingerprint active for other surfaces.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintCanvasNoise[];
+ 
++// Aurora(0093): WebGL readPixels() noise amplitude in LSBs, "0".."4". Same
++// seed-derived perturbation as 0009/0011 but with its own strength; absent
++// keeps the 0011 +-1 LSB, "0" leaves WebGL readbacks untouched.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglNoise[];
++
+ // Aurora(0090): mask screen.orientation type/angle for the configured profile.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index add4ba9..9359583 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -49,6 +49,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintScreenHeight,
+     // Aurora(0092): Canvas 2D noise amplitude in LSBs (renderer consumes).
+     switches::kFingerprintCanvasNoise,
++    // Aurora(0093): WebGL readPixels() noise amplitude in LSBs.
++    switches::kFingerprintWebglNoise,
+     // Aurora(0090): screen.orientation type/angle for the renderer.
+     switches::kFingerprintScreenOrientation,
+     switches::kFingerprintScreenWidth,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 17668b4..b6fbad7 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4096,6 +4096,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintScreenHeight,
+       // Aurora(0092): Canvas 2D noise amplitude in LSBs, renderer consumes.
+       switches::kFingerprintCanvasNoise,
++      // Aurora(0093): WebGL readPixels() noise amplitude in LSBs.
++      switches::kFingerprintWebglNoise,
+       switches::kFingerprintScreenOrientation,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 6a019ab..6f45709 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -5607,7 +5607,10 @@ void WebGLRenderingContextBase::ReadPixelsHelper(GLint x,
+       if (supported && width > 0 && height > 0) {
+         const SkImageInfo image_info =
+             SkImageInfo::Make(width, height, color_type, kUnpremul_SkAlphaType);
+-        StaticBitmapImage::ShuffleSubchannelColorData(data, image_info, 0, 0);
++        // Aurora(0093): WebGL readback uses its own amplitude switch
++        // (--fingerprint-webgl-noise, 0..4 LSB) via the shared 0011 core.
++        StaticBitmapImage::ShuffleWebglSubchannelColorData(data, image_info, 0,
++                                                            0);
+       }
+     }
+   }
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+index 0e934ea..20c9c0f 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -138,31 +138,42 @@ bool IsProtectedPixel(const uint8_t* p, SkColorType ct) {
+   }
+ }
+ 
+-// Aurora(0092): Canvas 2D noise amplitude ("--fingerprint-canvas-noise"), an
+-// integer in [0, 8]. Absent or unparsable keeps the 0011 legacy +-1 LSB.
++// Aurora(0092): Canvas 2D noise amplitude ("--fingerprint-canvas-noise") and
++// Aurora(0093) WebGL readback amplitude ("--fingerprint-webgl-noise"), each an
++// integer in [0, max]. Absent or unparsable keeps the 0011 legacy +-1 LSB.
+ constexpr int kMaxCanvasNoiseAmplitude = 8;
++constexpr int kMaxWebglNoiseAmplitude = 4;
+ 
+-int GetCanvasNoiseAmplitude() {
++int GetBoundedNoiseAmplitude(const char* switch_name, int max_amplitude) {
+   const base::CommandLine* command_line =
+       base::CommandLine::ForCurrentProcess();
+-  if (!command_line->HasSwitch(switches::kFingerprintCanvasNoise)) {
++  if (!command_line->HasSwitch(switch_name)) {
+     return 1;
+   }
+   int amplitude = 1;
+   if (!base::StringToInt(
+-          command_line->GetSwitchValueASCII(switches::kFingerprintCanvasNoise),
+-          &amplitude)) {
++          command_line->GetSwitchValueASCII(switch_name), &amplitude)) {
+     return 1;
+   }
+   if (amplitude < 0) {
+     return 0;
+   }
+-  if (amplitude > kMaxCanvasNoiseAmplitude) {
+-    return kMaxCanvasNoiseAmplitude;
++  if (amplitude > max_amplitude) {
++    return max_amplitude;
+   }
+   return amplitude;
+ }
+ 
++int GetCanvasNoiseAmplitude() {
++  return GetBoundedNoiseAmplitude(switches::kFingerprintCanvasNoise,
++                                  kMaxCanvasNoiseAmplitude);
++}
++
++int GetWebglNoiseAmplitude() {
++  return GetBoundedNoiseAmplitude(switches::kFingerprintWebglNoise,
++                                  kMaxWebglNoiseAmplitude);
++}
++
+ // Signed delta in [-|amplitude|, +|amplitude|] from the low bits of |bits|,
+ // applied with saturation so the channel stays in [0, 255].
+ void AdjustChannel(uint8_t* channel, uint64_t bits, int amplitude) {
+@@ -226,19 +237,15 @@ bool StaticBitmapImage::IsCanvasFingerprintNoiseEnabled() {
+   return GetCanvasNoiseSeed(&seed);
+ }
+ 
+-// static
+-void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+-                                                   const SkImageInfo& info,
+-                                                   int srcX,
+-                                                   int srcY) {
+-  (void)srcX;
+-  (void)srcY;
++namespace {
++
++// Aurora(0092/0093): shared perturbation core, parameterized by |amplitude| in
++// LSBs (1 keeps the 0011 legacy +-1 path byte-for-byte).
++void ShuffleSubchannelColorDataImpl(const void* addr,
++                                    const SkImageInfo& info,
++                                    int amplitude) {
+   uint64_t seed = 0;
+-  if (!addr || !GetCanvasNoiseSeed(&seed)) {
+-    return;
+-  }
+-  const int amplitude = GetCanvasNoiseAmplitude();
+-  if (amplitude <= 0) {
++  if (!addr || !GetCanvasNoiseSeed(&seed) || amplitude <= 0) {
+     return;
+   }
+   const int width = info.width();
+@@ -340,6 +347,28 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+   }
+ }
+ 
++}  // namespace
++
++// static
++void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
++                                                   const SkImageInfo& info,
++                                                   int srcX,
++                                                   int srcY) {
++  (void)srcX;
++  (void)srcY;
++  ShuffleSubchannelColorDataImpl(addr, info, GetCanvasNoiseAmplitude());
++}
++
++// static
++void StaticBitmapImage::ShuffleWebglSubchannelColorData(const void* addr,
++                                                        const SkImageInfo& info,
++                                                        int srcX,
++                                                        int srcY) {
++  (void)srcX;
++  (void)srcY;
++  ShuffleSubchannelColorDataImpl(addr, info, GetWebglNoiseAmplitude());
++}
++
+ scoped_refptr<StaticBitmapImage> StaticBitmapImage::Create(
+     PaintImage image,
+     ImageOrientation orientation) {
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.h b/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
+index 8da65e8..d14b27d 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.h
+@@ -141,6 +141,14 @@ class PLATFORM_EXPORT StaticBitmapImage : public Image {
+                                          int srcX,
+                                          int srcY);
+ 
++  // Aurora(0093): same perturbation as ShuffleSubchannelColorData but driven
++  // by --fingerprint-webgl-noise (0..4 LSB; absent keeps the 0011 +-1 LSB)
++  // instead of --fingerprint-canvas-noise. WebGL readPixels() uses this entry.
++  static void ShuffleWebglSubchannelColorData(const void* addr,
++                                              const SkImageInfo& info,
++                                              int srcX,
++                                              int srcY);
++
+   virtual gfx::Size GetSize() const = 0;
+   virtual SkAlphaType GetAlphaType() const = 0;
+   virtual gfx::ColorSpace GetColorSpace() const = 0;
