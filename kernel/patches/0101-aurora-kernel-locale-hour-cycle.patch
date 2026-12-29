@@ -1,0 +1,89 @@
+From 893ed8d28bbb808b59bd6fb8e6e19d676d958e57 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:42:17 +0000
+Subject: [PATCH] Aurora(0101): consume persona.locale.hour_cycle via Intl
+ default locale extension
+
+---
+ components/ungoogled/ungoogled_switches.cc            |  1 +
+ components/ungoogled/ungoogled_switches.h             |  1 +
+ content/browser/renderer_host/aurora_env_switches.cc  |  2 ++
+ .../browser/renderer_host/render_process_host_impl.cc |  2 ++
+ content/renderer/renderer_main.cc                     | 11 +++++++++++
+ 5 files changed, 17 insertions(+)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index d45b139..f33fc55 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -134,6 +134,7 @@ const char kFingerprintSensors[] = "fingerprint-sensors";
+ const char kFingerprintLanguage[] = "fingerprint-language";
+ const char kFingerprintLocaleCalendar[] = "fingerprint-locale-calendar";
+ const char kFingerprintLocaleNumberingSystem[] = "fingerprint-locale-numbering-system";
++const char kFingerprintLocaleHourCycle[] = "fingerprint-locale-hour-cycle";
+ 
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 5a4f107..5f3a662 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -106,6 +106,7 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintSensors[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLanguage[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocaleCalendar[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocaleNumberingSystem[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocaleHourCycle[];
+ 
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 27e0657..43d7a7c 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -47,6 +47,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintLocaleCalendar,
+     // Aurora(0100): Intl 默认数字系统(渲染进程 ICU).
+     switches::kFingerprintLocaleNumberingSystem,
++    // Aurora(0101): Intl 默认小时制(渲染进程 ICU).
++    switches::kFingerprintLocaleHourCycle,
+     // Aurora(0028): 补齐 0022 遗漏 —— 传感器开关也属于环境开关白名单。
+     switches::kFingerprintSensors,
+     switches::kFingerprintLocation,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 2c79565..48aa308 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4096,6 +4096,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintLocaleCalendar,
+       // Aurora(0100): default Intl numbering system (renderer consumes).
+       switches::kFingerprintLocaleNumberingSystem,
++      // Aurora(0101): default Intl hour cycle (renderer consumes).
++      switches::kFingerprintLocaleHourCycle,
+       switches::kFingerprintLocation,
+       switches::kFingerprintPlatform,
+       switches::kFingerprintPlatformVersion,
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+index eacc4ab..9806c89 100644
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -202,6 +202,17 @@ int RendererMain(MainFunctionParams parameters) {
+                   << numbering_system;
+         }
+       }
++      if (command_line.HasSwitch(::switches::kFingerprintLocaleHourCycle)) {
++        const std::string hour_cycle = command_line.GetSwitchValueASCII(
++            ::switches::kFingerprintLocaleHourCycle);
++        if (hour_cycle == "h12" || hour_cycle == "h23") {
++          unicode_extension += "-hc-" + hour_cycle;
++        } else {
++          VLOG(1) << "Aurora: ignoring invalid "
++                     "--fingerprint-locale-hour-cycle="
++                  << hour_cycle;
++        }
++      }
+       if (!unicode_extension.empty()) {
+         primary += "-u" + unicode_extension;
+       }
+-- 
+2.39.5
+

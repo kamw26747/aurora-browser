@@ -134,6 +134,8 @@ final class AuroraEnvSwitches {
         lines.add("--fingerprint-locale-calendar=" + localeCalendarOf(locale));
         // 0100:Intl 默认数字系统(-u-nu-*),只接受 schema 枚举,缺省 latn。
         lines.add("--fingerprint-locale-numbering-system=" + localeNumberingSystemOf(locale));
+        // 0101:Intl 默认小时制(-u-hc-*),只接受 schema 枚举(h12/h23),缺省 h23。
+        lines.add("--fingerprint-locale-hour-cycle=" + localeHourCycleOf(locale));
         // Kernel 0027 derives Accept-Language from --fingerprint-language with
         // its own deterministic q ladder; persona.accept_language is a derived
         // display/validation field, so keep it in lockstep with that algorithm.
@@ -388,6 +390,15 @@ final class AuroraEnvSwitches {
             return raw;
         }
         throw new IllegalArgumentException("不支持的日历系统: " + raw);
+    }
+
+    /** persona.locale.hour_cycle(schema enum h12/h23,缺省 h23);非法值直接抛 IllegalArgumentException。 */
+    static String localeHourCycleOf(JSONObject locale) {
+        String raw = clean(locale.optString("hour_cycle", "h23"));
+        if (raw.equals("h12") || raw.equals("h23")) {
+            return raw;
+        }
+        throw new IllegalArgumentException("不支持的小时制: " + raw);
     }
 
     /** persona.locale.numbering_system(schema enum,缺省 latn);非法值直接抛 IllegalArgumentException。 */

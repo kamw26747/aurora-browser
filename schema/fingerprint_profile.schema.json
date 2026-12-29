@@ -126,7 +126,7 @@
             "default": { "type": "string", "pattern": "^[a-z]{2}(-[A-Za-z]{2,4})?$" },
             "calendar": { "type": "string", "enum": ["gregory", "buddhist", "japanese", "roc", "islamic"], "default": "gregory" },
             "numbering_system": { "type": "string", "enum": ["latn", "arab", "deva"], "default": "latn" },
-            "hour_cycle": { "type": "string", "enum": ["h12", "h23"] }
+            "hour_cycle": { "type": "string", "enum": ["h12", "h23"], "default": "h23" }
           }
         }
       }

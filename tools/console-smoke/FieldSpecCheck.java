@@ -158,7 +158,6 @@ public final class FieldSpecCheck {
         disabledExpected.add("persona.fonts.allow_local_font_access");
         disabledExpected.add("noise.webgpu.enabled");
         disabledExpected.add("noise.webgpu.spoof_adapter");
-        disabledExpected.add("persona.locale.hour_cycle");
         for (String path : disabledExpected) {
             AuroraFieldSpecs.Spec s = AuroraFieldSpecs.specByPath(path);
             check("disabled field exists: " + path, s != null);
@@ -237,6 +236,12 @@ public final class FieldSpecCheck {
         check("accept_language DERIVED readonly", acc != null && !acc.enabled
                 && acc.kind == AuroraFieldSpecs.Kind.DERIVED
                 && acc.support == AuroraFieldSpecs.Support.DERIVED);
+        AuroraFieldSpecs.Spec hourCycle = AuroraFieldSpecs.specByPath("persona.locale.hour_cycle");
+        check("hour_cycle 0101 KERNEL radio", hourCycle != null && hourCycle.enabled
+                && hourCycle.support == AuroraFieldSpecs.Support.KERNEL
+                && hourCycle.kind == AuroraFieldSpecs.Kind.RADIO
+                && java.util.Arrays.equals(hourCycle.options, new String[] {"h23", "h12"})
+                && AuroraFieldSpecs.supportNote(hourCycle).contains("0101"));
         AuroraFieldSpecs.Spec numbering = AuroraFieldSpecs.specByPath("persona.locale.numbering_system");
         check("numbering_system 0100 KERNEL radio", numbering != null && numbering.enabled
                 && numbering.support == AuroraFieldSpecs.Support.KERNEL

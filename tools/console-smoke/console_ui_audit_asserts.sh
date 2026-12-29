@@ -159,6 +159,11 @@ require_anchors "registry/editor: numbering_system 为可编辑 KERNEL radio(010
 require_anchors "kernel switch: JS 默认 locale 加 -u-nu- 扩展(0100)" "$F_KERNEL100" \
   '-nu-' \
   'kFingerprintLocaleNumberingSystem'
+require_anchors "registry/editor: hour_cycle 为可编辑 KERNEL radio(0101)" "$F_SPECS" \
+  'radio("persona.locale.hour_cycle", "小时制", "小时制", new String[] {"h23", "h12"},'
+require_anchors "kernel switch: JS 默认 locale 加 -u-hc- 扩展(0101)" "$F_KERNEL101" \
+  '-hc-' \
+  'kFingerprintLocaleHourCycle'
 require_anchors "editor: DERIVED/STORED 不走可编辑控件" "$F_EDITOR" \
   '&& spec.kind != AuroraFieldSpecs.Kind.STORED' \
   '&& spec.kind != AuroraFieldSpecs.Kind.DERIVED' \

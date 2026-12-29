@@ -54,6 +54,13 @@ object EnvSwitches {
         return v
     }
 
+    /** persona.locale.hour_cycle 存储值(schema enum h12/h23),非法值直接抛 IllegalArgumentException。 */
+    fun hourCycleOf(raw: String): String {
+        val v = raw.trim()
+        require(v == "h12" || v == "h23") { "不支持的小时制: $raw" }
+        return v
+    }
+
     /** persona.locale.numbering_system 存储值(schema enum),非法值直接抛 IllegalArgumentException。 */
     fun numberingSystemOf(raw: String): String {
         val v = raw.trim()
@@ -153,6 +160,8 @@ object EnvSwitches {
         lines += "--fingerprint-locale-calendar=${calendarOf(p.calendar)}"
         // 0100:Intl 默认数字系统(-u-nu-*),只接受 schema 枚举,缺省 latn。
         lines += "--fingerprint-locale-numbering-system=${numberingSystemOf(p.numberingSystem)}"
+        // 0101:Intl 默认小时制(-u-hc-*),只接受 schema 枚举(h12/h23),缺省 h23。
+        lines += "--fingerprint-locale-hour-cycle=${hourCycleOf(p.hourCycle)}"
         // WebRTC 出口策略(0019):与 schema network.webrtc_policy 对齐,另支持 relay。
         lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
 
