@@ -154,8 +154,6 @@ public final class FieldSpecCheck {
 
     private static void supportLevels() {
         Set<String> disabledExpected = new HashSet<>();
-        disabledExpected.add("persona.gpu.vendor");
-        disabledExpected.add("persona.gpu.renderer");
         disabledExpected.add("persona.gpu.tier");
         disabledExpected.add("persona.fonts.allow_local_font_access");
         disabledExpected.add("noise.webgpu.enabled");
@@ -211,6 +209,19 @@ public final class FieldSpecCheck {
         eq("KERNEL fields are enabled", 0, kernelDisabled);
         eq("no editable NO_KERNEL/DERIVED/STORED-kind field", 0, enabledNonKernelKind);
         eq("editable STORED_ONLY fields carry 仅记录 note", 0, storedEditableWithKernelNote);
+        // 0084/0097:persona.gpu.renderer / persona.gpu.vendor 已由内核开关消费,不再"仅记录"。
+        for (String gpuPath : new String[] {"persona.gpu.vendor", "persona.gpu.renderer"}) {
+            AuroraFieldSpecs.Spec gpu = AuroraFieldSpecs.specByPath(gpuPath);
+            check("gpu field exists: " + gpuPath, gpu != null);
+            if (gpu == null) continue;
+            eq(gpuPath + " is KERNEL", AuroraFieldSpecs.Support.KERNEL, gpu.support);
+            check(gpuPath + " editable TEXT", gpu.enabled
+                    && gpu.kind == AuroraFieldSpecs.Kind.TEXT);
+            String gpuNote = AuroraFieldSpecs.supportNote(gpu);
+            check(gpuPath + " note no longer stale",
+                    !gpuNote.contains("仅记录") && !gpuNote.contains("未生效")
+                            && gpuNote.contains("WebGL"));
+        }
         AuroraFieldSpecs.Spec tier = AuroraFieldSpecs.specByPath("persona.gpu.tier");
         if (tier != null) {
             eq("gpu.tier ENUM_ONLY", AuroraFieldSpecs.Support.ENUM_ONLY, tier.support);

@@ -233,11 +233,15 @@ final class AuroraFieldSpecs {
                 "内存档位", "8", Input.DECIMAL, true,
                 "非合法档位保存时按 R7 向下夹取并提示：6→4、0/缺→0.25、>8→8。"));
         device.add(text("persona.gpu.vendor", "GPU 厂商", "GPU 厂商", "ARM",
-                Support.STORED_ONLY, false, true,
-                "内核按 seed 从静态 GPU 池选取(0008),此项仅记录原值,修改不会改变实际 WebGL 指纹。"));
+                Support.KERNEL, true, true,
+                "0097 已生效:内核按 --fingerprint-webgl-vendor 在平台 WebGL 池中精确匹配"
+                        + " UNMASKED_VENDOR_WEBGL 并整份选用池配置(masked vendor 随 0089 同取"
+                        + "池值);未命中池项时回落 seed 选取。"));
         device.add(text("persona.gpu.renderer", "GPU 渲染器", "GPU 渲染器", "Mali-G715",
-                Support.STORED_ONLY, false, true,
-                "内核按 seed 从静态 GPU 池选取(0008),此项仅记录原值,修改不会改变实际 WebGL 指纹。"));
+                Support.KERNEL, true, true,
+                "0084 已生效:内核按 --fingerprint-webgl-renderer 在平台 WebGL 池中精确匹配"
+                        + " UNMASKED_RENDERER_WEBGL 并整份选用池配置(同时给厂商时渲染器优先);"
+                        + "未命中池项时回落 seed 选取。"));
         device.add(radio("persona.gpu.tier", "GPU 档位（flagship / high / mid / low）", "GPU 档位",
                 new String[] {"flagship", "high", "mid", "low"}, new String[] {
                     "flagship", "high", "mid", "low",
