@@ -1,0 +1,107 @@
+diff --git a/components/ungoogled/aurora_sensor_spoof.h b/components/ungoogled/aurora_sensor_spoof.h
+index 910ce62..b803042 100644
+--- a/components/ungoogled/aurora_sensor_spoof.h
++++ b/components/ungoogled/aurora_sensor_spoof.h
+@@ -70,9 +70,34 @@ inline double Unit01(uint64_t seed) {
+          static_cast<double>(1ULL << 53);
+ }
+ 
+-// 单周期正弦分量:offset + amplitude * sin(2π t / period + phase)。
++// Aurora(0095): --fingerprint-sensor-jitter (0..0.5, 0.02 = 0022 的原始幅度).
++// 返回相对 0.02 的幅度缩放系数;缺省/非法值返回 1.0,保持旧行为逐位不变。
++// 0 时所有 Wave 只剩种子派生的常量偏移(读数不再随时间摆动,仍是确定性的)。
++inline double SensorJitterScale() {
++  if (!ungoogled::HasFingerprintSwitch(switches::kFingerprintSensorJitter)) {
++    return 1.0;
++  }
++  double jitter = 0.02;
++  if (!base::StringToDouble(
++          ungoogled::GetFingerprintSwitchValue(
++              switches::kFingerprintSensorJitter),
++          &jitter) ||
++      !std::isfinite(jitter)) {
++    return 1.0;
++  }
++  if (jitter <= 0.0) {
++    return 0.0;
++  }
++  if (jitter > 0.5) {
++    jitter = 0.5;
++  }
++  return jitter / 0.02;
++}
++
++// 单周期正弦分量:offset + amplitude * scale * sin(2π t / period + phase)。
+ // t 取当前墙钟(秒):同环境同一时刻读数一致(重放 = 复现函数),
+ // 不同环境的相位/基准由种子派生,互不可关联。
++// Aurora(0095): scale 来自 --fingerprint-sensor-jitter。
+ inline double Wave(const std::string& subkey,
+                    uint64_t salt,
+                    double period_seconds,
+@@ -81,8 +106,8 @@ inline double Wave(const std::string& subkey,
+   const double phase =
+       Unit01(PhaseSeed(subkey, salt)) * 2 * std::numbers::pi;
+   const double t = base::Time::Now().InSecondsFSinceUnixEpoch();
+-  return offset +
+-         amplitude * std::sin(2 * std::numbers::pi * t / period_seconds + phase);
++  return offset + amplitude * SensorJitterScale() *
++                      std::sin(2 * std::numbers::pi * t / period_seconds + phase);
+ }
+ 
+ inline double Clamp(double v, double lo, double hi) {
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 15a1150..2d507e9 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -147,6 +147,9 @@ const char kFingerprintWebglNoise[] = "fingerprint-webgl-noise";
+ // Aurora(0094): AudioBuffer noise amplitude in ppm.
+ const char kFingerprintAudioNoise[] = "fingerprint-audio-noise";
+ 
++// Aurora(0095): sensor spoofing jitter amplitude.
++const char kFingerprintSensorJitter[] = "fingerprint-sensor-jitter";
++
+ // Aurora(0090): mask screen.orientation type/angle.
+ const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index a38daf2..a3ce45c 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -123,6 +123,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglNoise[];
+ // 0016 legacy +-1e-6 (1 ppm), "0" leaves samples untouched.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintAudioNoise[];
+ 
++// Aurora(0095): sensor spoofing jitter amplitude (0..0.5, default 0.02 = the
++// 0022 legacy amplitudes). Scales every synthetic Wave amplitude; "0" keeps
++// the seed-derived constant offsets but removes the time-varying swing.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintSensorJitter[];
++
+ // Aurora(0090): mask screen.orientation type/angle for the configured profile.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index f30bae2..2c3f8c7 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -53,6 +53,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintWebglNoise,
+     // Aurora(0094): AudioBuffer noise amplitude in ppm (renderer consumes).
+     switches::kFingerprintAudioNoise,
++    // Aurora(0095): sensor spoofing jitter amplitude (renderer consumes).
++    switches::kFingerprintSensorJitter,
+     // Aurora(0090): screen.orientation type/angle for the renderer.
+     switches::kFingerprintScreenOrientation,
+     switches::kFingerprintScreenWidth,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index ba915a6..1e639e3 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4100,6 +4100,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintWebglNoise,
+       // Aurora(0094): AudioBuffer noise amplitude in ppm, renderer consumes.
+       switches::kFingerprintAudioNoise,
++      // Aurora(0095): sensor spoofing jitter amplitude, renderer consumes.
++      switches::kFingerprintSensorJitter,
+       switches::kFingerprintScreenOrientation,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
