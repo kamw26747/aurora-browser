@@ -41,6 +41,8 @@ class EnvSwitchesTest {
         // 模板存物理像素 1344x2992 @3x -> CSS px 448x997
         assertTrue("--fingerprint-screen-width=448" in lines)
         assertTrue("--fingerprint-screen-height=997" in lines)
+        // 0090:存储的 screen.orientation 需下发,平板/桌面模板同样
+        assertTrue("--fingerprint-screen-orientation=portrait-primary" in lines)
         assertTrue("--fingerprint-device-scale-factor=3" in lines)
         assertTrue("--fingerprint-hardware-concurrency=9" in lines)
         // 0058 / R7:模板 PHONE 的 memory_gb=8 是合法档位,原样下发
@@ -117,6 +119,7 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-platform-version=14.0.0" in tLines)
         assertTrue("--fingerprint-screen-width=1280" in tLines) // 1920 / 1.5
         assertTrue("--fingerprint-screen-height=800" in tLines) // 1200 / 1.5
+        assertTrue("--fingerprint-screen-orientation=landscape-primary" in tLines)
         assertTrue("--fingerprint-device-scale-factor=1.5" in tLines)
         assertTrue("--fingerprint-device-model=SM-X110" in tLines)
         assertTrue("--fingerprint-form-factors=tablet" in tLines)
@@ -129,9 +132,45 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-platform-version=19.0.0" in dLines)
         assertTrue("--fingerprint-screen-width=1920" in dLines)
         assertTrue("--fingerprint-screen-height=1080" in dLines)
+        assertTrue("--fingerprint-screen-orientation=landscape-primary" in dLines)
         assertTrue("--fingerprint-device-scale-factor=1" in dLines)
         assertTrue("--fingerprint-device-model=Desktop PC" in dLines)
         assertTrue("--fingerprint-form-factors=desktop" in dLines)
+    }
+
+    @Test
+    fun screenOrientationSwitchFollowsStoredValueAndRejectsInvalid() {
+        // 0090:schema 的 4 个枚举值原样通过并 trim;非法/空值在渲染前拒绝
+        for (o in listOf("portrait-primary", "landscape-primary", "portrait-secondary", "landscape-secondary")) {
+            assertEquals(o, EnvSwitches.orientationOf(o))
+            assertEquals(o, EnvSwitches.orientationOf("  $o  "))
+        }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.orientationOf("landscape") }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.orientationOf("") }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.orientationOf("PORTRAIT-PRIMARY") }
+
+        // 竖屏平板必须自己把分辨率也改成 1200x1920 + portrait-primary,开关照实下发
+        val tablet = templateProfile(TemplateKind.TABLET, envId, "t")
+        val portraitTablet = tablet.copy(
+            persona = tablet.persona.copy(
+                screenWidth = 1200,
+                screenHeight = 1920,
+                orientation = "portrait-primary",
+            ),
+        )
+        assertTrue(
+            "--fingerprint-screen-orientation=portrait-primary" in
+                switchLines(EnvSwitches.render(portraitTablet, seed)),
+        )
+        val rotatedTablet = tablet.copy(persona = tablet.persona.copy(orientation = "landscape-secondary"))
+        assertTrue(
+            "--fingerprint-screen-orientation=landscape-secondary" in
+                switchLines(EnvSwitches.render(rotatedTablet, seed)),
+        )
+
+        // 非法 orientation 直接抛,不静默落盘
+        val bad = phone().copy(persona = phone().persona.copy(orientation = "portrait"))
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.render(bad, seed) }
     }
 
     @Test

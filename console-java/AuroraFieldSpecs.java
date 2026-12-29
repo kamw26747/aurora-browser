@@ -39,6 +39,10 @@ final class AuroraFieldSpecs {
     private static final String PERSONA_TABLET_ID = "android_tablet";
     private static final String PERSONA_DESKTOP_ID = "desktop_emulated";
 
+    /** 只对 desktop_emulated 成立的提示句;手机/平板人格不应看到。 */
+    static final String DESKTOP_ONLY_ORIENTATION_NOTE =
+            "桌面仿真(class=desktop_emulated)只允许横屏(landscape-*)。";
+
     private static String personaLabel(String persona) {
         if (persona.equals(PERSONA_TABLET_ID)) return "平板 · Galaxy Tab A9";
         if (persona.equals(PERSONA_DESKTOP_ID)) return "桌面仿真 · Windows 11";
@@ -259,8 +263,7 @@ final class AuroraFieldSpecs {
             "横屏（landscape-primary）",
             "倒竖屏（portrait-secondary）",
             "倒横屏（landscape-secondary）",
-        }, Support.KERNEL, true, true,
-                "桌面仿真(class=desktop_emulated)只允许横屏(landscape-*)。"));
+        }, Support.KERNEL, true, true, DESKTOP_ONLY_ORIENTATION_NOTE));
         screen.add(stored("persona.screen.color_depth", "色深 color_depth", "色深",
                 "固定 24,内核不读取该字段;只读展示。"));
         out.add(new Section("屏幕", screen));
@@ -417,6 +420,28 @@ final class AuroraFieldSpecs {
         if (head.isEmpty()) return s.extraNote;
         if (s.extraNote.isEmpty()) return head;
         return head + " " + s.extraNote;
+    }
+
+    /**
+     * 按 persona class 过滤 supportNote 里的 class 专属句:当前唯一一处是
+     * persona.screen.orientation 的「桌面仿真只允许横屏」,只应显示给
+     * desktop_emulated;手机/平板人格(index 里的 class 是 android_phone /
+     * android_tablet)看不到这句,但 KERNEL 支持级本身不变(内核 0090 已消费)。
+     * 保留原 {@link #supportNote(Spec)} 不变,供既有审计锚点与其他调用方使用。
+     */
+    static String supportNoteForPersonaClass(Spec s, String personaClass) {
+        return filterNoteForPersonaClass(s, supportNote(s), personaClass);
+    }
+
+    /** 把已取到的 supportNote 文本按 persona class 过滤(class 专属句目前仅方向项一条)。 */
+    static String filterNoteForPersonaClass(Spec s, String note, String personaClass) {
+        if (note == null || note.isEmpty()) return note;
+        if (!"persona.screen.orientation".equals(s.path)) return note;
+        if (PERSONA_DESKTOP_ID.equals(personaClass == null ? "" : personaClass.trim())) {
+            return note;
+        }
+        String filtered = note.replace(DESKTOP_ONLY_ORIENTATION_NOTE, "").trim();
+        return filtered;
     }
 
     /**

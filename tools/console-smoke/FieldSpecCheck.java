@@ -54,6 +54,7 @@ public final class FieldSpecCheck {
         normalizeForCompare();
         jsonPathHelpers();
         mediaNotes();
+        orientationNotesByPersonaClass();
 
         System.out.println("FieldSpecCheck: " + sPassed + " passed, "
                 + FAILURES.size() + " failed");
@@ -361,4 +362,39 @@ public final class FieldSpecCheck {
         check("device_count exists and is INT", count != null && count.kind
                 == AuroraFieldSpecs.Kind.INT);
     }
+
+    private static void orientationNotesByPersonaClass() {
+        AuroraFieldSpecs.Spec orientation = AuroraFieldSpecs.specByPath("persona.screen.orientation");
+        check("orientation field exists", orientation != null);
+        if (orientation == null) return;
+        eq("orientation support is KERNEL", AuroraFieldSpecs.Support.KERNEL, orientation.support);
+        // 原 supportNote 保持不动(audit 锚点 + 桌面人格提示依赖它)
+        check(
+            "raw supportNote keeps desktop-only orientation sentence",
+            AuroraFieldSpecs.supportNote(orientation).contains("只允许横屏")
+                && AuroraFieldSpecs.supportNote(orientation).contains("desktop_emulated"));
+        // 桌面人格保留提示
+        check(
+            "desktop class keeps orientation desktop-only note",
+            AuroraFieldSpecs.supportNoteForPersonaClass(orientation, "desktop_emulated")
+                .contains("只允许横屏"));
+        // 手机/平板人格不能看到"桌面仿真只允许横屏"
+        for (String cls : new String[] {"android_phone", "android_tablet", ""}) {
+            String note = AuroraFieldSpecs.supportNoteForPersonaClass(orientation, cls);
+            check(
+                "class " + cls + " hides desktop-only orientation note",
+                !note.contains("只允许横屏") && !note.contains("desktop_emulated"));
+            eq("class " + cls + " orientation note becomes blank", "", note);
+        }
+        // filter 只对方向项生效,其他字段原样保留
+        AuroraFieldSpecs.Spec dpr = AuroraFieldSpecs.specByPath("persona.screen.dpr");
+        check("dpr field exists", dpr != null);
+        if (dpr != null) {
+            eq(
+                "non-orientation note unchanged by class filter",
+                AuroraFieldSpecs.supportNote(dpr),
+                AuroraFieldSpecs.supportNoteForPersonaClass(dpr, "android_phone"));
+        }
+    }
+
 }

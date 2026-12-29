@@ -20,6 +20,12 @@ import org.json.JSONObject;
  */
 final class AuroraEnvSwitches {
     private static final double[] DEVICE_MEMORY_TIERS = {0.25, 0.5, 1.0, 2.0, 4.0, 8.0};
+    private static final String[] SCREEN_ORIENTATIONS = {
+        "portrait-primary",
+        "landscape-primary",
+        "portrait-secondary",
+        "landscape-secondary",
+    };
     private static final String FACE_CANVAS = "canvas";
     private static final String FACE_GPU = "gpu";
     private static final String FACE_AUDIO = "audio";
@@ -56,6 +62,7 @@ final class AuroraEnvSwitches {
         if (Double.isNaN(dpr) || dpr <= 0.0 || dpr > 10.0) {
             throw new IllegalArgumentException("DPR 超出范围(0,10]: " + dpr);
         }
+        String orientation = orientationOf(screen.optString("orientation", ""));
 
         String platform = platformOf(os.optString("name", ""));
         int revision = profile.optInt("revision", 1);
@@ -87,6 +94,8 @@ final class AuroraEnvSwitches {
         }
         lines.add("--fingerprint-screen-width=" + cssPixels(screenWidth, dpr));
         lines.add("--fingerprint-screen-height=" + cssPixels(screenHeight, dpr));
+        // 0090:screen.orientation 由内核消费,与 Console EnvSwitches.kt 同一套枚举校验。
+        lines.add("--fingerprint-screen-orientation=" + orientation);
         lines.add("--fingerprint-device-scale-factor=" + formatDecimal(dpr));
         int cpuCores = device.optInt("cpu_cores", 0);
         if (cpuCores > 0) {
@@ -332,6 +341,17 @@ final class AuroraEnvSwitches {
             throw new IllegalArgumentException("DoH 模板不能含空白: " + v);
         }
         return v;
+    }
+
+    /** screen.orientation 存储值(schema enum),非法值直接抛 IllegalArgumentException。 */
+    static String orientationOf(String raw) {
+        String v = raw == null ? "" : raw.trim();
+        for (String allowed : SCREEN_ORIENTATIONS) {
+            if (allowed.equals(v)) return v;
+        }
+        throw new IllegalArgumentException(
+                "屏幕方向非法: " + raw
+                        + "(允许: portrait-primary, landscape-primary, portrait-secondary, landscape-secondary)");
     }
 
     static String platformOf(String osName) {

@@ -420,6 +420,7 @@ final class AuroraEnvEditor {
 
     private void addNote(LinearLayout root, AuroraFieldSpecs.Spec spec) {
         String note = AuroraFieldSpecs.supportNote(spec);
+        note = AuroraFieldSpecs.filterNoteForPersonaClass(spec, note, personaClass());
         if (note == null || note.isEmpty()) return;
         int color = MUTED;
         if (spec.support != AuroraFieldSpecs.Support.KERNEL) color = DISABLED_TEXT;
@@ -436,6 +437,12 @@ final class AuroraEnvEditor {
     }
 
     // ---------------------------------------------------------------- value/state helpers
+
+    /** 当前编辑中 Profile 的 persona.class(用于按 class 过滤字段提示)。 */
+    private String personaClass() {
+        Object v = AuroraFieldSpecs.getPath(mBase, "persona.class");
+        return v == null ? "" : String.valueOf(v).trim();
+    }
 
     private Object rawValue(AuroraFieldSpecs.Spec spec) {
         Object v = AuroraFieldSpecs.getPath(mBase, spec.path);

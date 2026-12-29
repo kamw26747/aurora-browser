@@ -213,6 +213,12 @@ object ConsistencyValidator {
                 "orientation=portrait 但 ${p.screenWidth}x${p.screenHeight} 是横向(宽>高)",
             )
         }
+        if (p.screenWidth < p.screenHeight && p.orientation.startsWith("landscape")) {
+            v += Violation(
+                "R4", Severity.ERROR,
+                "orientation=landscape 但 ${p.screenWidth}x${p.screenHeight} 是纵向(宽<高)",
+            )
+        }
         if (p.dpr !in OFFICIAL_DPR) {
             v += Violation("R4", Severity.ERROR, "dpr=${p.dpr} 不是官方取值(允许: $OFFICIAL_DPR)")
         }
@@ -249,6 +255,13 @@ object ConsistencyValidator {
             v += Violation(
                 "R6", Severity.ERROR,
                 "desktop_emulated 的 dpr=${p.dpr} 超出桌面常见范围(<=2.0)",
+            )
+        }
+        if (!p.orientation.startsWith("landscape")) {
+            v += Violation(
+                "R6", Severity.ERROR,
+                "desktop_emulated 只允许横屏(orientation=landscape-*),当前是 " +
+                    p.orientation.ifEmpty { "空" },
             )
         }
         return v

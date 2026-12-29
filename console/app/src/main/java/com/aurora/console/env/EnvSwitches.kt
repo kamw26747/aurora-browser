@@ -25,6 +25,25 @@ import kotlin.math.roundToInt
 object EnvSwitches {
 
     private val SEED_HEX_RE = Regex("^[0-9a-f]{64}$")
+    private val SCREEN_ORIENTATIONS = setOf(
+        "portrait-primary",
+        "landscape-primary",
+        "portrait-secondary",
+        "landscape-secondary",
+    )
+
+    /**
+     * screen.orientation 存储值(schema enum,4 个值)。内核 0090 的
+     * --fingerprint-screen-orientation 只认这四个字符串;非法值直接抛
+     * IllegalArgumentException,避免把宿主方向静默留给内核兜底。
+     */
+    fun orientationOf(raw: String): String {
+        val v = raw.trim()
+        require(v in SCREEN_ORIENTATIONS) {
+            "屏幕方向非法: $raw(允许: portrait-primary, landscape-primary, portrait-secondary, landscape-secondary)"
+        }
+        return v
+    }
 
     /**
      * 渲染**落盘用**清单内容(以 `\n` 结尾,无 BOM)。
@@ -77,6 +96,9 @@ object EnvSwitches {
         }
         lines += "--fingerprint-screen-width=${cssPixels(p.screenWidth, p.dpr)}"
         lines += "--fingerprint-screen-height=${cssPixels(p.screenHeight, p.dpr)}"
+        // 0090:screen.orientation(type/angle)由内核消费;此前只发宽高/DPR,Android 上
+        // 平板模板的 landscape-primary 从未生效,页面看到的是宿主 portrait-primary/90。
+        lines += "--fingerprint-screen-orientation=${orientationOf(p.orientation)}"
         lines += "--fingerprint-device-scale-factor=${formatDecimal(p.dpr)}"
         if (p.cpuCores > 0) {
             lines += "--fingerprint-hardware-concurrency=${p.cpuCores}"

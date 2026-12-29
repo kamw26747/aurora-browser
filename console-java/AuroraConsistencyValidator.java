@@ -225,6 +225,10 @@ final class AuroraConsistencyValidator {
             out.add(new Violation("R4", Severity.ERROR,
                     "orientation=portrait 但 " + w + "x" + h + " 是横向（宽>高）"));
         }
+        if (w < h && orientation.startsWith("landscape")) {
+            out.add(new Violation("R4", Severity.ERROR,
+                    "orientation=landscape 但 " + w + "x" + h + " 是纵向（宽<高）"));
+        }
         if (!isOfficialDpr(dpr)) {
             out.add(new Violation("R4", Severity.ERROR,
                     "dpr=" + AuroraEnvSwitches.formatDecimal(dpr)
@@ -264,6 +268,12 @@ final class AuroraConsistencyValidator {
             out.add(new Violation("R6", Severity.ERROR,
                     "desktop_emulated 的 dpr=" + AuroraEnvSwitches.formatDecimal(dpr)
                             + " 超出桌面常见范围（<=2.0）"));
+        }
+        String orientation = screen == null ? "" : screen.optString("orientation", "").trim();
+        if (!orientation.startsWith("landscape")) {
+            out.add(new Violation("R6", Severity.ERROR,
+                    "desktop_emulated 只允许横屏（orientation=landscape-*），当前是 "
+                            + (orientation.isEmpty() ? "空" : orientation)));
         }
     }
 
