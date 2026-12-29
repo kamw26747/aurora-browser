@@ -127,6 +127,9 @@ require_anchors "editor: 语言列表显示值 JSONArray→逗号拼接(displayV
 require_anchors "editor: 覆盖判定默认值按展示串比较(与输入框回读一致)" "$F_EDITOR" \
   'ui.spec, displayValue(ui.spec, defaultValue(ui.spec)));'
 
+require_anchors "registry: 布尔覆盖判定同时识别 Boolean 与展示串 true/false" "$F_SPECS" \
+  'if (spec.kind == Kind.BOOL) return String.valueOf(Boolean.parseBoolean(String.valueOf(value)));'
+
 # ---------------------------------------------------------------- 只读 / 灰显
 require_anchors "registry: accept_language 为 DERIVED 只读派生" "$F_SPECS" \
   'derived("persona.accept_language",' \

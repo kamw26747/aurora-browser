@@ -521,8 +521,9 @@ final class AuroraFieldSpecs {
     /** 值 → 可比较的规范化字符串(覆盖判定用):数值按 double 归一,布尔 "true"/"false"。 */
     static String normalizeForCompare(Spec spec, Object value) {
         if (value == null || value == JSONObject.NULL) return "";
-        if (spec.kind == Kind.BOOL) return String.valueOf(Boolean.parseBoolean(
-                value instanceof Boolean ? String.valueOf((Boolean) value) : "false"));
+        // 布尔字段的默认值可能已由 displayValue 转成展示串 "true"/"false"，
+        // 这里对 Boolean 与字符串统一按 Boolean.parseBoolean 归一，避免 true 被误当成 false。
+        if (spec.kind == Kind.BOOL) return String.valueOf(Boolean.parseBoolean(String.valueOf(value)));
         if (spec.kind == Kind.INT || spec.kind == Kind.DECIMAL) {
             try {
                 double d = value instanceof Number ? ((Number) value).doubleValue()
