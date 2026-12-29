@@ -45,6 +45,12 @@ object EnvSwitches {
         return v
     }
 
+    /** screen.color_depth 存储值(schema enum 24/30,缺省 24),与内核 0098 白名单一致。 */
+    fun colorDepthOf(raw: Int): Int {
+        require(raw == 24 || raw == 30) { "屏幕色深仅支持 24 或 30: $raw" }
+        return raw
+    }
+
     /**
      * 渲染**落盘用**清单内容(以 `\n` 结尾,无 BOM)。
      *
@@ -104,6 +110,8 @@ object EnvSwitches {
         // 0090:screen.orientation(type/angle)由内核消费;此前只发宽高/DPR,Android 上
         // 平板模板的 landscape-primary 从未生效,页面看到的是宿主 portrait-primary/90。
         lines += "--fingerprint-screen-orientation=${orientationOf(p.orientation)}"
+        // 0098:screen.colorDepth()/pixelDepth() 覆盖(24/30,缺省 24)。
+        lines += "--fingerprint-screen-color-depth=${colorDepthOf(p.colorDepth)}"
         lines += "--fingerprint-device-scale-factor=${formatDecimal(p.dpr)}"
         if (p.cpuCores > 0) {
             lines += "--fingerprint-hardware-concurrency=${p.cpuCores}"

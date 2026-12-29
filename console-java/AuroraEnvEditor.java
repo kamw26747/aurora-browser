@@ -791,7 +791,12 @@ final class AuroraEnvEditor {
             } else if (ui.control instanceof RadioGroup) {
                 String value = selectedValue(
                         (RadioGroup) ui.control, String.valueOf(defaultValue(spec)));
-                AuroraFieldSpecs.putPath(profile, path, value);
+                if (spec.input == AuroraFieldSpecs.Input.INTEGER) {
+                    // 0098:color_depth 等整数枚举用 radio 控件,落盘仍写 JSON 整数。
+                    AuroraFieldSpecs.putPath(profile, path, parseInt(spec.desc, value));
+                } else {
+                    AuroraFieldSpecs.putPath(profile, path, value);
+                }
             } else if (ui.control instanceof EditText) {
                 EditText input = (EditText) ui.control;
                 String raw = trimEdit(input);

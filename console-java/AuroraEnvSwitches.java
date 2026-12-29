@@ -101,6 +101,8 @@ final class AuroraEnvSwitches {
         lines.add("--fingerprint-screen-height=" + cssPixels(screenHeight, dpr));
         // 0090:screen.orientation 由内核消费,与 Console EnvSwitches.kt 同一套枚举校验。
         lines.add("--fingerprint-screen-orientation=" + orientation);
+        // 0098:screen.color_depth 24/30;与 EnvSwitches.kt 同一套枚举校验。
+        lines.add("--fingerprint-screen-color-depth=" + colorDepthOf(screen));
         lines.add("--fingerprint-device-scale-factor=" + formatDecimal(dpr));
         int cpuCores = device.optInt("cpu_cores", 0);
         if (cpuCores > 0) {
@@ -372,6 +374,13 @@ final class AuroraEnvSwitches {
             throw new IllegalArgumentException("DoH 模板不能含空白: " + v);
         }
         return v;
+    }
+
+    /** screen.color_depth(schema enum 24/30,缺省 24);非法值直接抛 IllegalArgumentException。 */
+    static int colorDepthOf(JSONObject screen) {
+        int raw = screen.optInt("color_depth", 24);
+        if (raw == 24 || raw == 30) return raw;
+        throw new IllegalArgumentException("屏幕色深仅支持 24 或 30: " + raw);
     }
 
     /** screen.orientation 存储值(schema enum),非法值直接抛 IllegalArgumentException。 */

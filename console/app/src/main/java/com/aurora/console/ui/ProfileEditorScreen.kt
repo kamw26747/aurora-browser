@@ -316,6 +316,12 @@ fun ProfileEditorScreen(
                         selected = draft.persona.orientation,
                         onSelect = { draft = draft.copy(persona = draft.persona.copy(orientation = it)) },
                     )
+                    ChipRow(
+                        label = "色深",
+                        options = listOf("24" to "24 位", "30" to "30 位"),
+                        selected = draft.persona.colorDepth.toString(),
+                        onSelect = { draft = draft.copy(persona = draft.persona.copy(colorDepth = it.toInt())) },
+                    )
                     LabeledField(
                         label = "字体档案",
                         value = draft.persona.fontProfile,

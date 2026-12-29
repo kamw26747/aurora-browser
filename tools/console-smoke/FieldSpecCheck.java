@@ -238,8 +238,12 @@ public final class FieldSpecCheck {
                 && acc.kind == AuroraFieldSpecs.Kind.DERIVED
                 && acc.support == AuroraFieldSpecs.Support.DERIVED);
         AuroraFieldSpecs.Spec depth = AuroraFieldSpecs.specByPath("persona.screen.color_depth");
-        check("color_depth STORED readonly", depth != null && !depth.enabled
-                && depth.kind == AuroraFieldSpecs.Kind.STORED);
+        check("color_depth 0098 KERNEL radioInt", depth != null && depth.enabled
+                && depth.support == AuroraFieldSpecs.Support.KERNEL
+                && depth.kind == AuroraFieldSpecs.Kind.RADIO
+                && depth.input == AuroraFieldSpecs.Input.INTEGER
+                && java.util.Arrays.equals(depth.options, new String[] {"24", "30"})
+                && AuroraFieldSpecs.supportNote(depth).contains("0098"));
         AuroraFieldSpecs.Spec font = AuroraFieldSpecs.specByPath(
                 "persona.fonts.allow_local_font_access");
         if (font != null) {

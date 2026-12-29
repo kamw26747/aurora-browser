@@ -439,8 +439,9 @@ std::vector<std::string> ValidateCoherence(const FingerprintConfig& cfg) {
   if (p.dpr < 1.0 || p.dpr > 5.0) {
     issues.push_back("R3: devicePixelRatio 超出合理范围(1~5)");
   }
-  if (p.color_depth != 24) {
-    issues.push_back("R3: color_depth 应为 24(当前移动/桌面设备默认值)");
+  if (p.color_depth != 24 && p.color_depth != 30) {
+    issues.push_back("R3: color_depth 应为 24 或 30(移动/桌面设备常见值),当前 " +
+                     std::to_string(p.color_depth));
   }
   if (p.gpu_vendor.empty() || p.gpu_renderer.empty()) {
     issues.push_back("R3: 缺少 GPU vendor/renderer");

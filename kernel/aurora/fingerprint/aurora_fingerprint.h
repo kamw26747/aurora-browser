@@ -115,7 +115,7 @@ struct Persona {
   int screen_width = 1080;
   int screen_height = 2400;
   double dpr = 2.625;
-  int color_depth = 24;
+  int color_depth = 24;  // 24 或 30(R3);缺省 24
 
   int max_touch_points = 5;  // 桌面仿真人格为 0
 

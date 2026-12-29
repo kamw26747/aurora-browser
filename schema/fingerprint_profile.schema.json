@@ -89,7 +89,7 @@
             "width": { "type": "integer", "minimum": 320, "maximum": 4000 },
             "height": { "type": "integer", "minimum": 320, "maximum": 4500 },
             "dpr": { "type": "number", "minimum": 1.0, "maximum": 5.0 },
-            "color_depth": { "const": 24 },
+            "color_depth": { "type": "integer", "enum": [24, 30], "default": 24 },
             "orientation": {
               "type": "string",
               "enum": ["portrait-primary", "portrait-secondary", "landscape-primary", "landscape-secondary"]

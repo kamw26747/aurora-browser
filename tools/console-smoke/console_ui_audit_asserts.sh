@@ -141,8 +141,11 @@ require_anchors "editor: accept_language 只读框 + 实时重算" "$F_EDITOR" \
   'String derived = AuroraFieldSpecs.deriveAcceptLanguage(langs);' \
   'acc.valueView.setText(derived.isEmpty() ? "（语言列表为空）" : derived);'
 
-require_anchors "registry/editor: color_depth 为 STORED 只读" "$F_SPECS" \
-  'stored("persona.screen.color_depth",'
+require_anchors "registry/editor: color_depth 为可编辑 radioInt(0098)" "$F_SPECS" \
+  'radioInt("persona.screen.color_depth",'
+require_anchors "editor: Integer radio 落盘为 JSON 整数(0098)" "$F_EDITOR" \
+  'if (spec.input == AuroraFieldSpecs.Input.INTEGER) {' \
+  'AuroraFieldSpecs.putPath(profile, path, parseInt(spec.desc, value));'
 require_anchors "editor: DERIVED/STORED 不走可编辑控件" "$F_EDITOR" \
   '&& spec.kind != AuroraFieldSpecs.Kind.STORED' \
   '&& spec.kind != AuroraFieldSpecs.Kind.DERIVED' \

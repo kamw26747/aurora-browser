@@ -1,0 +1,130 @@
+From 8b8136dc24a24e87123139661a6c6954485e316a Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:32:45 +0000
+Subject: [PATCH] Aurora(0098): honor persona.screen.color_depth via
+ --fingerprint-screen-color-depth
+
+persona.screen.color_depth was pinned to 24 in the schema and Console;
+screen.cc always returned the host ScreenInfo depth. Add the
+--fingerprint-screen-color-depth switch, register it in the env whitelist
+and the browser->renderer forwarding list, and make Screen::colorDepth()
+(and pixelDepth(), which shares the same path) return the configured
+24 or 30 when the value is present and valid. Invalid/absent values, or
+--disable-spoofing=screen, keep the previous ScreenInfo fallback.
+
+Static only so far: verify.sh fast; needs the next kernel build and
+on-device re-verify.
+---
+ components/ungoogled/ungoogled_switches.cc    |  3 ++
+ components/ungoogled/ungoogled_switches.h     |  4 +++
+ .../renderer_host/aurora_env_switches.cc      |  2 ++
+ .../renderer_host/render_process_host_impl.cc |  2 ++
+ .../blink/renderer/core/frame/screen.cc       | 30 +++++++++++++++++++
+ 5 files changed, 41 insertions(+)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 4cd736b..8a6a341 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -160,6 +160,9 @@ const char kFingerprintTextMetricsNoise[] = "fingerprint-textmetrics-noise";
+ // Aurora(0090): mask screen.orientation type/angle.
+ const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
+ 
++// Aurora(0098): screen.colorDepth()/pixelDepth() override (24 or 30).
++const char kFingerprintScreenColorDepth[] = "fingerprint-screen-color-depth";
++
+ // Specify the device scale factor
+ const char kFingerprintDeviceScaleFactor[] = "fingerprint-device-scale-factor";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 6b9ee12..0257b3a 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -143,6 +143,10 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTextMetricsNoise[];
+ // Aurora(0090): mask screen.orientation type/angle for the configured profile.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
+ 
++// Aurora(0098): screen.colorDepth()/pixelDepth() override ("24" or "30").
++// Absent keeps the host ScreenInfo depth; invalid values are ignored.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenColorDepth[];
++
+ // Specify the device scale factor
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceScaleFactor[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 7b36dc1..2ef793c 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -61,6 +61,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintTextMetricsNoise,
+     // Aurora(0090): screen.orientation type/angle for the renderer.
+     switches::kFingerprintScreenOrientation,
++    // Aurora(0098): screen.colorDepth()/pixelDepth() override (24/30).
++    switches::kFingerprintScreenColorDepth,
+     switches::kFingerprintScreenWidth,
+     switches::kFingerprintTimezone,
+     switches::kFingerprintWebrtcPolicy,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index bb280e8..d3d508c 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4107,6 +4107,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       // Aurora(0096): measureText() width noise amplitude in ppm.
+       switches::kFingerprintTextMetricsNoise,
+       switches::kFingerprintScreenOrientation,
++      // Aurora(0098): screen color depth override (renderer consumes).
++      switches::kFingerprintScreenColorDepth,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+       switches::kFingerprintWebrtcPolicy,
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index 70e5d8f..cba80ec 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -80,6 +80,32 @@ bool GetFingerprintScreenSize(int* width, int* height) {
+   return true;
+ }
+ 
++// Aurora(0098): --fingerprint-screen-color-depth overrides colorDepth() and
++// pixelDepth() for the environment. Only the realistic 24/30-bit values are
++// accepted; absent/invalid or --disable-spoofing=screen falls back to the host
++// ScreenInfo depth (the pre-0098 behaviour).
++unsigned GetFingerprintColorDepth() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(::switches::kFingerprint) ||
++      !command_line->HasSwitch(::switches::kFingerprintScreenColorDepth)) {
++    return 0;
++  }
++  if (command_line->HasSwitch(::switches::kDisableSpoofing) &&
++      command_line->GetSwitchValueASCII(::switches::kDisableSpoofing)
++              .find("screen") != std::string::npos) {
++    return 0;
++  }
++  int depth = 0;
++  if (!base::StringToInt(command_line->GetSwitchValueASCII(
++                             ::switches::kFingerprintScreenColorDepth),
++                         &depth) ||
++      (depth != 24 && depth != 30)) {
++    return 0;
++  }
++  return static_cast<unsigned>(depth);
++}
++
+ // Aurora(0085): desktop personas have a bottom taskbar, so availHeight is the
+ // screen height minus 48 CSS px (availWidth stays full width). Mobile/tablet
+ // keep the 0018 behaviour (avail == full screen, no taskbar offset).
+@@ -173,6 +199,10 @@ unsigned Screen::colorDepth() const {
+   if (!DomWindow()) {
+     return unknown_color_depth;
+   }
++  const unsigned fingerprint_depth = GetFingerprintColorDepth();
++  if (fingerprint_depth != 0) {
++    return fingerprint_depth;
++  }
+   return GetScreenInfo().depth == 0
+              ? unknown_color_depth
+              : base::saturated_cast<unsigned>(GetScreenInfo().depth);
+-- 
+2.39.5
+

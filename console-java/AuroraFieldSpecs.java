@@ -159,6 +159,19 @@ final class AuroraFieldSpecs {
                 options, optionLabels, extraNote, false);
     }
 
+    /** RADIO 但底层 JSON 值为整数(如 color_depth 24/30),options 仍用十进制字符串。 */
+    private static Spec radioInt(
+            String path,
+            String label,
+            String desc,
+            String[] options,
+            String[] optionLabels,
+            boolean tracked,
+            String extraNote) {
+        return new Spec(path, label, desc, "", Kind.RADIO, Support.KERNEL, true, tracked,
+                Input.INTEGER, options, optionLabels, extraNote, false);
+    }
+
     private static Spec bool(
             String path,
             String label,
@@ -268,8 +281,11 @@ final class AuroraFieldSpecs {
             "倒竖屏（portrait-secondary）",
             "倒横屏（landscape-secondary）",
         }, Support.KERNEL, true, true, DESKTOP_ONLY_ORIENTATION_NOTE));
-        screen.add(stored("persona.screen.color_depth", "色深 color_depth", "色深",
-                "固定 24,内核不读取该字段;只读展示。"));
+        screen.add(radioInt("persona.screen.color_depth", "色深 color_depth", "色深",
+                new String[] {"24", "30"}, new String[] {"24 位（8 bit/通道）", "30 位（10 bit/通道）"},
+                true,
+                "0098 已生效:内核按 --fingerprint-screen-color-depth 覆盖 screen.colorDepth()"
+                        + " 与 pixelDepth();仅接受 24/30,缺省 24。"));
         out.add(new Section("屏幕", screen));
 
         List<Spec> fonts = new ArrayList<>();

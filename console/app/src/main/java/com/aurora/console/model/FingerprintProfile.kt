@@ -84,6 +84,7 @@ data class Persona(
     val screenHeight: Int,
     val dpr: Double,
     val orientation: String,
+    val colorDepth: Int = 24,
     val fontProfile: String,
     val timezone: String,
     val languages: List<String>,
@@ -111,7 +112,7 @@ data class Persona(
             put("width", screenWidth)
             put("height", screenHeight)
             put("dpr", dpr)
-            put("color_depth", 24)
+            put("color_depth", colorDepth)
             put("orientation", orientation)
         })
         put("fonts", JSONObject().put("profile", fontProfile).put("allow_local_font_access", false))
@@ -155,6 +156,7 @@ data class Persona(
                 screenHeight = screen.getInt("height"),
                 dpr = screen.getDouble("dpr"),
                 orientation = screen.getString("orientation"),
+                colorDepth = screen.optInt("color_depth", 24),
                 fontProfile = fonts.getString("profile"),
                 timezone = o.getString("timezone"),
                 languages = (0 until langs.length()).map { langs.getString(it) },
