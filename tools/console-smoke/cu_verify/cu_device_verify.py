@@ -1539,12 +1539,225 @@ def stage_k_launch_callback():
         log("re-enable %s -> %s" % (comp, again.strip().replace("\n", " ")[:160]))
 
 
+ORIENT_LABELS = ["竖屏（portrait-primary）", "横屏（landscape-primary）",
+                 "倒竖屏（portrait-secondary）", "倒横屏（landscape-secondary）"]
+
+
+def stage_l_screen_orientation():
+    log("\n========== STAGE L 0090 屏幕方向: class 提示/下拉保存/内核开关/非法值 ==========")
+    tab = ctx.get("tab")
+    if not tab:
+        add("L0", "cu-tab 已存在", "FAIL", "ctx.tab missing")
+        return
+    ok, s = open_env_editor("cu-tab", "50_tab_editor_orient_top")
+    if not ok:
+        add("L0", "打开 cu-tab 编辑器", "FAIL", "cover stats not found texts=" + str(s.texts()[:15]))
+        return
+    nodes = sweep_editor("51_tab_editor_orient_full")
+    grp = agg_find(nodes, desc="屏幕方向", cls="RadioGroup")
+    missing = [o for o in ORIENT_LABELS if not agg_find(nodes, target=o, cls="RadioButton")]
+    tab_note = note_text(nodes, "屏幕方向")
+    tab_edit = agg_find(nodes, desc="屏幕方向", cls="EditText")
+    check("L1", "平板编辑器 屏幕方向: 仅 4 个 schema 枚举 radio(无其它非法值, 无自由输入)",
+          grp is not None and grp.get("enabled") == "true" and not missing and tab_edit is None,
+          "options=4 group enabled=true", "missing=%s group=%s edit=%s" % (missing, grp, tab_edit))
+    add("L1n", "平板编辑器 屏幕方向提示原文", "INFO", repr(tab_note))
+    check("L2", "平板(class=android_tablet) 屏幕方向提示不含「只允许横屏」/desktop_emulated",
+          tab_note is None or ("只允许横屏" not in tab_note and "desktop_emulated" not in tab_note),
+          "note=%r" % (tab_note,), "note=%r" % (tab_note,))
+    per = get_profile(tab) or {}
+    scr = per.get("screen") or {}
+    ctx["tab_screen_before_l"] = scr
+    check("L3", "进入 stage L 时 cu-tab 落盘 orientation=landscape-primary(模板默认; E2 未动方向)",
+          scr.get("orientation") == "landscape-primary",
+          "orientation=landscape-primary w=%s h=%s" % (scr.get("width"), scr.get("height")),
+          "screen=%s" % json.dumps(scr, ensure_ascii=False))
+    # ---- 1) 选 倒横屏（landscape-secondary）并保存 ----
+    n, s = find_scroll("倒横屏（landscape-secondary）", cls="RadioButton", start_dir="down")
+    if not n:
+        add("L4", "选择 倒横屏（landscape-secondary）", "FAIL", "radio not found texts=" + str(s.texts()[:20]))
+        return
+    tap_node(n, 0.7)
+    s = snap("52_tab_orient_landscape_secondary")
+    shot("52_tab_orient_landscape_secondary")
+    rb = s.find("倒横屏（landscape-secondary）", True, cls="RadioButton")
+    check("L4", "点选 倒横屏（landscape-secondary）后 radio checked=true", rb is not None and rb.get("checked") == "true",
+          "checked=true", "rb=%s" % rb)
+    val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+    check("L5", "选倒横屏(横分辨率)后一致性检查通过(无 R4 反向误报)",
+          "一致性检查通过" in val, val, "val=%r" % val)
+    n, s = find_scroll("保存环境", cls="Button", start_dir="down")
+    if not n:
+        add("L6", "保存 cu-tab(orientation=landscape-secondary)", "FAIL", "保存环境 not found")
+        return
+    tap_node(n, 1.3)
+    wait_for("Aurora 环境", timeout=12)
+    per = get_profile(tab) or {}
+    scr = per.get("screen") or {}
+    sw = get_switches(tab)
+    with open(os.path.join(OUT, "cu-tab-orient.switches.txt"), "w") as f:
+        f.write(sw)
+    sw_o = [l for l in sw.splitlines() if "orient" in l]
+    check("L6", "保存后 profile screen.orientation=landscape-secondary",
+          scr.get("orientation") == "landscape-secondary",
+          "orientation=landscape-secondary", "screen=%s" % json.dumps(scr, ensure_ascii=False))
+    _dp = float(scr.get("dpr") or 1)
+    _sww = "--fingerprint-screen-width=%d" % max(1, int(round((scr.get("width") or 0) / _dp)))
+    _swh = "--fingerprint-screen-height=%d" % max(1, int(round((scr.get("height") or 0) / _dp)))
+    check("L7", "保存后 switches 下发 --fingerprint-screen-orientation=landscape-secondary(仍含 width/height)",
+          "--fingerprint-screen-orientation=landscape-secondary" in sw and _sww in sw and _swh in sw,
+          "orient=%s width=%s height=%s" % (sw_o, _sww, _swh),
+          "sw orient=%s screen=%s" % (sw_o, [l for l in sw.splitlines() if "screen" in l]))
+    # ---- 2) 重开编辑器: 下拉回显 ----
+    ok, s = open_env_editor("cu-tab", "53_tab_editor_reopen_orient")
+    n, s = find_scroll("倒横屏（landscape-secondary）", cls="RadioButton", start_dir="down")
+    rb = s.find("倒横屏（landscape-secondary）", True, cls="RadioButton")
+    check("L8", "重开编辑器: 屏幕方向回显 倒横屏（landscape-secondary）(下拉选择已保存)",
+          bool(ok) and rb is not None and rb.get("checked") == "true",
+          "checked=true", "ok=%s rb=%s texts=%s" % (ok, rb, s.texts()[:15]))
+    # ---- 3) 切竖屏: 1200×1920 + 竖屏（portrait-primary） ----
+    n, s = find_scroll("屏幕宽度", cls="EditText", start_dir="up")
+    if not n:
+        add("L9", "改 1200×1920 + 竖屏（portrait-primary）", "FAIL", "屏幕宽度 not found")
+        return
+    clear_type_node(n, "1200")
+    time.sleep(0.3)
+    n, s = find_scroll("屏幕高度", cls="EditText", start_dir="down")
+    if not n:
+        add("L9", "改高度 1920", "FAIL", "屏幕高度 not found")
+        return
+    clear_type_node(n, "1920")
+    time.sleep(0.3)
+    n, s = find_scroll("竖屏（portrait-primary）", cls="RadioButton", start_dir="down")
+    if not n:
+        add("L9", "选竖屏（portrait-primary）", "FAIL", "radio not found")
+        return
+    tap_node(n, 0.7)
+    s = snap("54_tab_orient_portrait_primary")
+    shot("54_tab_orient_portrait_primary")
+    rb = s.find("竖屏（portrait-primary）", True, cls="RadioButton")
+    val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+    check("L9", "改 1200×1920 并选竖屏（portrait-primary）: 校验通过(portrait 与 宽<高 自洽)",
+          rb is not None and rb.get("checked") == "true" and "一致性检查通过" in val,
+          "rb checked=true; %s" % val, "rb=%s val=%r" % (rb, val))
+    n, s = find_scroll("保存环境", cls="Button", start_dir="down")
+    if n:
+        tap_node(n, 1.3)
+        wait_for("Aurora 环境", timeout=12)
+    per = get_profile(tab) or {}
+    scr = per.get("screen") or {}
+    sw = get_switches(tab)
+    _dp = float(scr.get("dpr") or 1)
+    _sww = "--fingerprint-screen-width=%d" % max(1, int(round(1200 / _dp)))
+    _swh = "--fingerprint-screen-height=%d" % max(1, int(round(1920 / _dp)))
+    check("L10", "保存后: width=1200 height=1920 orientation=portrait-primary 且 switches=--fingerprint-screen-orientation=portrait-primary",
+          scr.get("width") == 1200 and scr.get("height") == 1920 and scr.get("orientation") == "portrait-primary"
+          and "--fingerprint-screen-orientation=portrait-primary" in sw and _sww in sw and _swh in sw,
+          "screen=1200x1920 portrait-primary; switches width=%s height=%s ok" % (_sww, _swh),
+          "screen=%s sw=%s" % (json.dumps(scr, ensure_ascii=False), [l for l in sw.splitlines() if "screen" in l]))
+    # ---- 4) 切回横屏: 1920×1200 + 横屏（landscape-primary） ----
+    ok, s = open_env_editor("cu-tab", "55_tab_editor_back_landscape")
+    n, s = find_scroll("屏幕宽度", cls="EditText", start_dir="up")
+    if n:
+        clear_type_node(n, "1920")
+        time.sleep(0.3)
+        n, s = find_scroll("屏幕高度", cls="EditText", start_dir="down")
+        if n:
+            clear_type_node(n, "1200")
+            time.sleep(0.3)
+        n, s = find_scroll("横屏（landscape-primary）", cls="RadioButton", start_dir="down")
+        if n:
+            tap_node(n, 0.7)
+        s = snap("56_tab_orient_back_landscape")
+        shot("56_tab_orient_back_landscape")
+        val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+        n, s = find_scroll("保存环境", cls="Button", start_dir="down")
+        if n:
+            tap_node(n, 1.3)
+            wait_for("Aurora 环境", timeout=12)
+    per = get_profile(tab) or {}
+    scr = per.get("screen") or {}
+    sw = get_switches(tab)
+    _dp = float(scr.get("dpr") or 1)
+    _sww = "--fingerprint-screen-width=%d" % max(1, int(round((scr.get("width") or 0) / _dp)))
+    _swh = "--fingerprint-screen-height=%d" % max(1, int(round((scr.get("height") or 0) / _dp)))
+    check("L11", "切回横屏保存: 1920×1200 orientation=landscape-primary switches=--fingerprint-screen-orientation=landscape-primary",
+          scr.get("width") == 1920 and scr.get("height") == 1200 and scr.get("orientation") == "landscape-primary"
+          and "--fingerprint-screen-orientation=landscape-primary" in sw and _sww in sw and _swh in sw,
+          "screen=1920x1200 landscape-primary; switches width=%s height=%s ok" % (_sww, _swh),
+          "screen=%s sw=%s ok=%s" % (json.dumps(scr, ensure_ascii=False), [l for l in sw.splitlines() if "screen" in l], ok))
+    # ---- 5) 桌面仿真环境: 提示仅 desktop 显示 + 选竖屏触发 R6 ----
+    s = ensure_list("57_list_before_desk")
+    if not reg_envs().get("cu-desk"):
+        n = s.find("＋ 新建环境", True, cls="Button")
+        if n is None:
+            n, s = find_scroll("新建环境", cls="Button", start_dir="down")
+        tap_node(n, 0.9)
+        s = snap("57_new_dialog_desk")
+        rb = s.find_pred(lambda x: x.get("text") == "桌面仿真 · Windows 11" and "RadioButton" in x.get("class", ""))
+        if rb is not None:
+            tap_node(rb, 0.5)
+            s = snap("57_new_dialog_desk2")
+            name_node = s.find_pred(lambda x: "EditText" in x.get("class", "") and x.get("text", "").startswith("我的环境"))
+            if name_node is not None:
+                clear_type_node(name_node, "cu-desk")
+                s = snap("58_new_dialog_desk_named")
+                cbtn = s.find("创建", True, cls="Button")
+                tap_node(cbtn, 1.2)
+                wait_reg(lambda r: "cu-desk" in [e.get("name") for e in r.get("environments", [])], timeout=15)
+    reg = load_reg() or {}
+    e = reg_envs(reg).get("cu-desk")
+    if not e:
+        add("L12", "新建桌面仿真环境 cu-desk", "FAIL", "registry envs=" + str(list(reg_envs(reg).keys())))
+        return
+    ctx["desk"] = e.get("envId")
+    per = get_profile(e.get("envId")) or {}
+    pper = per.get("persona") or {}
+    check("L12", "新建桌面环境 cu-desk: persona.class=desktop_emulated 且模板方向 landscape-primary",
+          pper.get("class") == "desktop_emulated" and (pper.get("screen") or {}).get("orientation") == "landscape-primary",
+          "class=desktop_emulated orientation=landscape-primary",
+          "per=" + json.dumps({k: pper.get(k) for k in ("class", "screen")}, ensure_ascii=False))
+    ok, s = open_env_editor("cu-desk", "59_desk_editor_top")
+    if not ok:
+        add("L13", "打开 cu-desk 编辑器", "FAIL", "texts=" + str(s.texts()[:15]))
+        return
+    nodes = sweep_editor("60_desk_editor_full")
+    dnote = note_text(nodes, "屏幕方向")
+    add("L13n", "桌面仿真编辑器 屏幕方向提示原文", "INFO", repr(dnote))
+    check("L13", "桌面仿真(class=desktop_emulated) 屏幕方向提示含「只允许横屏」",
+          bool(dnote) and "只允许横屏" in dnote and "desktop_emulated" in dnote,
+          "note=%r" % (dnote,), "note=%r" % (dnote,))
+    grp = agg_find(nodes, desc="屏幕方向", cls="RadioGroup")
+    missing = [o for o in ORIENT_LABELS if not agg_find(nodes, target=o, cls="RadioButton")]
+    check("L14", "桌面仿真编辑器 屏幕方向 仍只有 4 个 schema 枚举选项(无其它非法值)",
+          grp is not None and not missing, "options=4", "missing=%s group=%s" % (missing, grp))
+    n, s = find_scroll("竖屏（portrait-primary）", cls="RadioButton", start_dir="down")
+    if not n:
+        add("L15", "桌面仿真编辑器定位 竖屏 radio", "FAIL", "not found")
+        return
+    tap_node(n, 0.7)
+    s = snap("61_desk_orient_portrait")
+    shot("61_desk_orient_portrait")
+    val = (s.find_pred(lambda x: x.get("content-desc") == "一致性检查") or {}).get("text", "")
+    add("L15v", "桌面仿真选竖屏后一致性检查原文", "INFO", val[:400].replace("\n", " | "))
+    check("L15", "桌面仿真选竖屏（portrait-primary）: 一致性检查报 R6「desktop_emulated 只允许横屏」ERROR",
+          "desktop_emulated 只允许横屏" in val and "ERROR " in val and "ERROR 0" not in val,
+          val[:200].replace("\n", " "), "val=%r" % val)
+    tap_cancel_editor()
+    wait_for("Aurora 环境", timeout=12)
+    per2 = get_profile(e.get("envId")) or {}
+    scr2 = (per2.get("persona") or {}).get("screen") or {}
+    check("L16", "取消编辑后 cu-desk 磁盘仍为 landscape-primary(非法方向未落盘)",
+          scr2.get("orientation") == "landscape-primary", "orientation=landscape-primary",
+          "screen=%s" % json.dumps(scr2, ensure_ascii=False))
+
+
 def main():
     init_screen()
     stages = [("A", stage_a_onboarding), ("B", stage_b_list), ("C", stage_c_search),
               ("D", stage_d_blank_from_template_dialog), ("E", stage_e_normal_new_tablet), ("E2", stage_e2_probe_save_width_only), ("F", stage_f_chips),
               ("G", stage_g_editor_inspect), ("H", stage_h_override_restore_reset),
-              ("I", stage_i_save_tpl_and_r5), ("J", stage_j_custom_template_new), ("K", stage_k_launch_callback)]
+              ("I", stage_i_save_tpl_and_r5), ("J", stage_j_custom_template_new), ("K", stage_k_launch_callback), ("L", stage_l_screen_orientation)]
     only = os.environ.get("CU_ONLY", "").strip()
     for tag, fn in stages:
         if only and tag not in only.split(","):
@@ -1575,3 +1788,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
