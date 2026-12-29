@@ -18,12 +18,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Official x64 build #106 (run 52514259780) from m/m2b-dual-slot head 15587bc (0090 kernel+console, 0089 webgl masked vendor, 0088 AOSP font aliases):
+  # Official x64 build #107 (run 52556111463) from m/m2b-dual-slot head 03a8001 (0091 worker UA scope, 0090 screen orientation, 0089 webgl masked vendor, 0088 AOSP font aliases):
   # republished tag aurora-b31e66e88d4469faff21e27111387f2879f31d89.
   APK_TAG: aurora-b31e66e88d4469faff21e27111387f2879f31d89
-  APK_SHA256: 27792786da50928b36af165b41f0bd1e52aa5fc9896ae2e8ad1e7e087c94b31a
+  APK_SHA256: a55791c3831598c2b4d0f64168db83ce9714338cbd58f6a9526714d3ea8ca598
   APK_SIZE: "413485505"
-  BUILD_RUN_ID: "52514259780"
+  BUILD_RUN_ID: "52556111463"
 
 jobs:
   console-ui-verify:
