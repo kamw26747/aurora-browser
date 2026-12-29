@@ -944,8 +944,8 @@ def stage_g_editor_inspect():
           "模板默认=%d 已覆盖=%s badge总数=%d" % (len(deft), over, len(badges)))
     restores = [n.get("content-desc") for n in nodes if n.get("content-desc", "").startswith("恢复默认 ")]
     ctx["restore_buttons"] = len(restores)
-    check("G7", "每个 tracked 可编辑字段都有「恢复默认」按钮", len(restores) >= 15 and "恢复默认 屏幕宽度" in restores and "恢复默认 语言列表" in restores,
-          "按钮数=%d 例:%s" % (len(restores), restores[:5]), "按钮数=%d restores=%s" % (len(restores), restores))
+    check("G7", "模板默认状态下列表没有可见的单字段「恢复默认」按钮(设计:仅已覆盖字段显示; 覆盖后出现见 H2/H6)", len(restores) == 0,
+          "模板默认 restore 可见数=0", "按钮数=%d restores=%s" % (len(restores), restores))
     # 只读派生 Accept-Language
     acc = agg_find(nodes, desc="Accept-Language", cls="TextView")
     acc_txt = acc.get("text", "") if acc else None
@@ -1019,11 +1019,18 @@ def stage_g_editor_inspect():
     # RadioButton 的 desc 被 option label 覆盖, RadioGroup desc=字段 desc
     check("G19", "摄像头/麦克风 radio 可编辑(选择器未灰显)", cam_rg is not None and cam_rg.get("enabled") == "true",
           "RadioGroup 摄像头模式 enabled=true", "cam_rg=%s" % cam_rg)
-    # 底部按钮
+    # 底部按钮(sweep_editor 在「保存环境」首次可见处即停, 取消编辑在其下方, 继续下滚补齐)
+    all_nodes = list(nodes)
+    for _ in range(6):
+        if agg_find(all_nodes, desc="取消编辑", cls="Button") is not None:
+            break
+        swipe_content("down")
+        sb = snap("22_editor_bottom_buttons")
+        all_nodes.extend(sb.nodes)
     check("G20", "编辑器底部按钮 保存环境/另存为模板/重置为模板/取消编辑 均在",
-          all(agg_find(nodes, target=x, cls="Button") for x in ["保存", "另存为模板", "重置为模板", "取消"])
-          and agg_find(nodes, desc="保存环境", cls="Button") is not None and agg_find(nodes, desc="取消编辑", cls="Button") is not None,
-          "buttons ok", "save=%s cancel=%s" % (bool(agg_find(nodes, desc="保存环境")), bool(agg_find(nodes, desc="取消编辑"))))
+          all(agg_find(all_nodes, target=x, cls="Button") for x in ["保存", "另存为模板", "重置为模板", "取消"])
+          and agg_find(all_nodes, desc="保存环境", cls="Button") is not None and agg_find(all_nodes, desc="取消编辑", cls="Button") is not None,
+          "buttons ok", "save=%s cancel=%s" % (bool(agg_find(all_nodes, desc="保存环境")), bool(agg_find(all_nodes, desc="取消编辑"))))
     ctx["editor_top_snap_done"] = shot("20_editor_top")
 
 
@@ -1554,6 +1561,7 @@ def stage_l_screen_orientation():
         add("L0", "打开 cu-tab 编辑器", "FAIL", "cover stats not found texts=" + str(s.texts()[:15]))
         return
     nodes = sweep_editor("51_tab_editor_orient_full")
+    _scroll_top()
     grp = agg_find(nodes, desc="屏幕方向", cls="RadioGroup")
     missing = [o for o in ORIENT_LABELS if not agg_find(nodes, target=o, cls="RadioButton")]
     tab_note = note_text(nodes, "屏幕方向")
@@ -1565,7 +1573,7 @@ def stage_l_screen_orientation():
     check("L2", "平板(class=android_tablet) 屏幕方向提示不含「只允许横屏」/desktop_emulated",
           tab_note is None or ("只允许横屏" not in tab_note and "desktop_emulated" not in tab_note),
           "note=%r" % (tab_note,), "note=%r" % (tab_note,))
-    per = get_profile(tab) or {}
+    per = (get_profile(tab) or {}).get("persona") or {}
     scr = per.get("screen") or {}
     ctx["tab_screen_before_l"] = scr
     check("L3", "进入 stage L 时 cu-tab 落盘 orientation=landscape-primary(模板默认; E2 未动方向)",
@@ -1592,7 +1600,7 @@ def stage_l_screen_orientation():
         return
     tap_node(n, 1.3)
     wait_for("Aurora 环境", timeout=12)
-    per = get_profile(tab) or {}
+    per = (get_profile(tab) or {}).get("persona") or {}
     scr = per.get("screen") or {}
     sw = get_switches(tab)
     with open(os.path.join(OUT, "cu-tab-orient.switches.txt"), "w") as f:
@@ -1644,7 +1652,7 @@ def stage_l_screen_orientation():
     if n:
         tap_node(n, 1.3)
         wait_for("Aurora 环境", timeout=12)
-    per = get_profile(tab) or {}
+    per = (get_profile(tab) or {}).get("persona") or {}
     scr = per.get("screen") or {}
     sw = get_switches(tab)
     _dp = float(scr.get("dpr") or 1)
@@ -1657,7 +1665,7 @@ def stage_l_screen_orientation():
           "screen=%s sw=%s" % (json.dumps(scr, ensure_ascii=False), [l for l in sw.splitlines() if "screen" in l]))
     # ---- 4) 切回横屏: 1920×1200 + 横屏（landscape-primary） ----
     ok, s = open_env_editor("cu-tab", "55_tab_editor_back_landscape")
-    n, s = find_scroll("屏幕宽度", cls="EditText", start_dir="up")
+    n, s = find_scroll("屏幕宽度", cls="EditText", start_dir="down")
     if n:
         clear_type_node(n, "1920")
         time.sleep(0.3)
@@ -1675,7 +1683,7 @@ def stage_l_screen_orientation():
         if n:
             tap_node(n, 1.3)
             wait_for("Aurora 环境", timeout=12)
-    per = get_profile(tab) or {}
+    per = (get_profile(tab) or {}).get("persona") or {}
     scr = per.get("screen") or {}
     sw = get_switches(tab)
     _dp = float(scr.get("dpr") or 1)
@@ -1722,6 +1730,7 @@ def stage_l_screen_orientation():
         add("L13", "打开 cu-desk 编辑器", "FAIL", "texts=" + str(s.texts()[:15]))
         return
     nodes = sweep_editor("60_desk_editor_full")
+    _scroll_top()
     dnote = note_text(nodes, "屏幕方向")
     add("L13n", "桌面仿真编辑器 屏幕方向提示原文", "INFO", repr(dnote))
     check("L13", "桌面仿真(class=desktop_emulated) 屏幕方向提示含「只允许横屏」",
