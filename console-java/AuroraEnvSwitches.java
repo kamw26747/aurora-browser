@@ -88,6 +88,11 @@ final class AuroraEnvSwitches {
             deviceModel = clean(deviceModel);
             if (!deviceModel.isEmpty()) lines.add("--fingerprint-device-model=" + deviceModel);
         }
+        String gpuVendor = clean(gpu.optString("vendor", ""));
+        if (!gpuVendor.isEmpty()) {
+            // 0097:WebGL 厂商精确选池(masked vendor 随 0089 与 unmasked 同取池值)。
+            lines.add("--fingerprint-webgl-vendor=" + gpuVendor);
+        }
         String gpuRenderer = clean(gpu.optString("renderer", ""));
         if (!gpuRenderer.isEmpty()) {
             lines.add("--fingerprint-webgl-renderer=" + gpuRenderer);

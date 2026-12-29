@@ -94,6 +94,11 @@ object EnvSwitches {
         clean(p.gpuRenderer).takeIf { it.isNotEmpty() }?.let {
             lines += "--fingerprint-webgl-renderer=$it"
         }
+        // 0097:WebGL UNMASKED_VENDOR_WEBGL 精确选池(整份选用池配置,0089 保证
+        // masked/unmasked vendor 同取池中值);未命中内核池条目时回退种子选池。
+        clean(p.gpuVendor).takeIf { it.isNotEmpty() }?.let {
+            lines += "--fingerprint-webgl-vendor=$it"
+        }
         lines += "--fingerprint-screen-width=${cssPixels(p.screenWidth, p.dpr)}"
         lines += "--fingerprint-screen-height=${cssPixels(p.screenHeight, p.dpr)}"
         // 0090:screen.orientation(type/angle)由内核消费;此前只发宽高/DPR,Android 上

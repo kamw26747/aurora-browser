@@ -38,6 +38,9 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-brand=chrome" in lines)
         assertTrue("--fingerprint-brand-version=162.0.8228.27" in lines)
         assertTrue("--fingerprint-device-model=Pixel 8 Pro" in lines)
+        // 0084/0097:模板 PHONE 的 GPU 厂商/渲染器由内核精确选池开关消费
+        assertTrue("--fingerprint-webgl-vendor=ARM" in lines)
+        assertTrue("--fingerprint-webgl-renderer=Mali-G715" in lines)
         // 模板存物理像素 1344x2992 @3x -> CSS px 448x997
         assertTrue("--fingerprint-screen-width=448" in lines)
         assertTrue("--fingerprint-screen-height=997" in lines)
@@ -403,6 +406,35 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-media-audio-count=0" in camLines)
         // 0036:无麦克风仍有扬声器,上限仍为 device_count=1
         assertTrue("--fingerprint-media-audio-output-count=1" in camLines)
+    }
+
+    @Test
+    fun gpuVendorAndRendererSwitchesFollowStoredValues() {
+        // 0097:vendor 走 --fingerprint-webgl-vendor;0097+0089 对齐由内核保证 masked==unmasked。
+        val gpu = phone().copy(
+            persona = phone().persona.copy(
+                gpuVendor = "Qualcomm",
+                gpuRenderer = "Adreno (TM) 740",
+            )
+        )
+        val lines = switchLines(EnvSwitches.render(gpu, seed))
+        assertTrue("--fingerprint-webgl-vendor=Qualcomm" in lines)
+        assertTrue("--fingerprint-webgl-renderer=Adreno (TM) 740" in lines)
+        // 桌面模板:NVIDIA 厂商 + ANGLE 渲染器原文均下发
+        val desktop = switchLines(
+            EnvSwitches.render(templateProfile(TemplateKind.DESKTOP, envId, "US-Desktop-01"), seed),
+        )
+        assertTrue("--fingerprint-webgl-vendor=Google Inc. (NVIDIA)" in desktop)
+        assertTrue(desktop.any {
+            it.startsWith("--fingerprint-webgl-renderer=ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU")
+        })
+        // 空值不下发(避免内核读到空串或产生空参数)
+        val blank = phone().copy(
+            persona = phone().persona.copy(gpuVendor = "  ", gpuRenderer = "  ")
+        )
+        val blankLines = switchLines(EnvSwitches.render(blank, seed))
+        assertTrue(blankLines.none { it.startsWith("--fingerprint-webgl-vendor=") })
+        assertTrue(blankLines.none { it.startsWith("--fingerprint-webgl-renderer=") })
     }
 
     @Test
