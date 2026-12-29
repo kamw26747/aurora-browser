@@ -5,6 +5,11 @@ Emulator: API 34 google_apis x86_64 (started by reactivecircus/android-emulator-
 Slot: :env0 (AuroraEnv0Activity), envId env_01JQZPRBANDRD000000000000A, slot 0.
 Probe page is served by server.py on the host 127.0.0.1:18079 and reached from the
 emulator through `adb reverse tcp:18079 tcp:18079` (http://localhost:18079 = secure context).
+
+fp-verify-8 (build #106, 0088/0089/0090): adds S10-S14 (screen orientation:
+portrait-primary/landscape-primary/landscape-secondary on tablet + desktop) and
+pass/fail CHECKS for the 11 AOSP desktop font aliases (0088), masked vs unmasked
+WebGL vendor (0089) and screen.orientation type/angle vs screen width/height (0090).
 """
 import hashlib
 import json
@@ -105,6 +110,11 @@ def build_switches(**k):
         "--fingerprint-screen-width=%d" % k.get("screen_w", 1920),
         "--fingerprint-screen-height=%d" % k.get("screen_h", 1080),
         "--fingerprint-device-scale-factor=%s" % k.get("dpr", "1"),
+    ]
+    if k.get("orientation"):
+        # Aurora(0090): explicit screen.orientation for the renderer.
+        lines.append("--fingerprint-screen-orientation=%s" % k["orientation"])
+    lines += [
         "--fingerprint-hardware-concurrency=%d" % k.get("cpu", 16),
         "--fingerprint-device-memory=%s" % k.get("memory", "8"),
         "--timezone=%s" % k.get("timezone", "America/Los_Angeles"),
@@ -153,6 +163,25 @@ SCENARIOS = [
     ("S7", dict(MOBILE, model="Pixel 7", screen_w=412, screen_h=915, dpr="2.625"), {}),
     ("S8", dict(video=0, audio=0, audio_out=1), {}),
     ("S9", dict(screen_w=2560, screen_h=1440, dpr="1.25"), {}),
+    # Aurora(0090): screen orientation scenarios. "orient" = expected
+    # [type, angle, screen.width, screen.height].
+    ("S10", dict(MOBILE, model="SM-X110", screen_w=1920, screen_h=1200, dpr="1.5", orientation="landscape-primary"),
+     {"orient": ["landscape-primary", 90, 1920, 1200]}),
+    ("S11", dict(MOBILE, model="SM-X110", screen_w=1200, screen_h=1920, dpr="1.5", orientation="portrait-primary"),
+     {"orient": ["portrait-primary", 0, 1200, 1920]}),
+    ("S12", dict(MOBILE, model="SM-X110", screen_w=1920, screen_h=1200, dpr="1.5", orientation="landscape-secondary"),
+     {"orient": ["landscape-secondary", 270, 1920, 1200]}),
+    ("S13", dict(screen_w=1920, screen_h=1080, dpr="1", orientation="landscape-primary"),
+     {"orient": ["landscape-primary", 0, 1920, 1080]}),
+    ("S14", dict(screen_w=1920, screen_h=1080, dpr="1", orientation="landscape-secondary"),
+     {"orient": ["landscape-secondary", 180, 1920, 1080]}),
+]
+
+# Aurora(0088): AOSP desktop font aliases whitelisted on Android
+# (kernel/patches/0088-aurora-kernel-font-android-aosp-aliases.patch).
+AOSP_FONT_ALIASES = [
+    "Arial", "Helvetica", "Tahoma", "Verdana", "Times", "Times New Roman",
+    "Georgia", "Palatino", "Monaco", "Courier", "Courier New",
 ]
 
 ALLOW_TEXTS = (
@@ -514,7 +543,7 @@ def _hget(headers, key):
 
 
 def write_summary():
-    summary = {"expected": {}, "scenarios": {}}
+    summary = {"expected": {}, "scenarios": {}, "checks": {}}
     step, factor = expected_measure_factor()
     summary["expected"]["measuretext_step"] = step
     summary["expected"]["measuretext_factor"] = factor
@@ -577,6 +606,41 @@ def write_summary():
             "media_devices_final": (md.get("enumerateFinal") or {}).get("devices"),
         }
         summary["scenarios"][name] = entry
+        # ---- fp-verify-8 CHECKS (0088/0089/0090) ----
+        wchecks = []
+        for api in ("webgl1", "webgl2"):
+            w = entry.get(api) or {}
+            mv, uv = w.get("VENDOR"), w.get("UNMASKED_VENDOR_WEBGL")
+            wchecks.append({
+                "api": api, "available": bool(w.get("available")),
+                "masked_vendor": mv, "unmasked_vendor": uv,
+                "masked_renderer": w.get("RENDERER"),
+                "unmasked_renderer": w.get("UNMASKED_RENDERER_WEBGL"),
+                "vendor_equal": bool(w.get("available")) and mv is not None and mv == uv,
+            })
+        ocheck = None
+        exp = extra.get("orient")
+        if exp:
+            ocheck = {
+                "expect_type": exp[0], "expect_angle": exp[1],
+                "expect_width": exp[2], "expect_height": exp[3],
+                "got_type": sc.get("orientationType"), "got_angle": sc.get("orientationAngle"),
+                "got_width": sc.get("width"), "got_height": sc.get("height"),
+                "pass": (sc.get("orientationType") == exp[0] and sc.get("orientationAngle") == exp[1]
+                         and sc.get("width") == exp[2] and sc.get("height") == exp[3]),
+            }
+        fcheck = None
+        if opts.get("platform") == "android":
+            fb = fm.get("fallback") or {}
+            lc = fm.get("local") or {}
+            hits = [f for f in AOSP_FONT_ALIASES if isinstance(fb.get(f), dict) and fb[f].get("detected")]
+            lhits = [f for f in AOSP_FONT_ALIASES if isinstance(lc.get(f), dict) and lc[f].get("status") == "loaded"]
+            fcheck = {
+                "detected": hits, "detected_count": len(hits),
+                "local_loaded": lhits, "local_loaded_count": len(lhits),
+                "pass": len(hits) >= 5,
+            }
+        summary["checks"][name] = {"webgl": wchecks, "orientation": ocheck, "fonts_0088": fcheck}
         lines.append("\n[%s]" % name)
         lines.append("  accept-language header=%r languages=%r" % (entry["accept_language_header"], entry["languages"]))
         lines.append("  ua=%r" % entry["ua"])
@@ -606,10 +670,41 @@ def write_summary():
             json.dumps(sorted([k for k, v in lc.items() if isinstance(v, dict) and v.get("status") == "loaded"])),
             json.dumps(sorted([k for k, v in lc.items() if isinstance(v, dict) and v.get("status") != "loaded"]))))
         lines.append("  fonts render=%s nz=%s renderBaseline=%s" % (json.dumps(fm.get("render")), json.dumps(fm.get("nz")), json.dumps(fm.get("renderBaseline"))))
+        lines.append("  CHECKS webgl vendor=%s" % json.dumps(
+            [(c["api"], c["masked_vendor"], c["unmasked_vendor"], c["vendor_equal"]) for c in wchecks], ensure_ascii=False))
+        lines.append("  CHECKS webgl renderer=%s" % json.dumps(
+            [(c["api"], c["masked_renderer"], c["unmasked_renderer"]) for c in wchecks], ensure_ascii=False))
+        if ocheck is not None:
+            lines.append("  CHECKS orientation %s %s" % ("PASS" if ocheck["pass"] else "FAIL", json.dumps(ocheck, ensure_ascii=False)))
+        if fcheck is not None:
+            lines.append("  CHECKS fonts_0088 %s detected=%d %s local_loaded=%d %s" % (
+                "PASS" if fcheck["pass"] else "FAIL", fcheck["detected_count"], json.dumps(fcheck["detected"]),
+                fcheck["local_loaded_count"], json.dumps(fcheck["local_loaded"])))
         if md.get("gumAudio") is not None:
             lines.append("  perms afterAudio=%s afterVideo=%s" % (json.dumps(r.get("permissionsAfterAudio")), json.dumps(r.get("permissionsAfterVideo"))))
             lines.append("  media devices after=%s" % json.dumps([(d.get("kind"), d.get("label"), d.get("deviceIdLen")) for d in ((md.get("enumerateAfter") or {}).get("devices") or [])]))
             lines.append("  media devices final=%s" % json.dumps([(d.get("kind"), d.get("label"), d.get("deviceIdLen")) for d in ((md.get("enumerateFinal") or {}).get("devices") or [])]))
+    lines.append("\n===== CHECKS (0088 fonts / 0089 webgl vendor / 0090 orientation) =====")
+    all_pass = True
+    for name, ch in summary["checks"].items():
+        for c in ch["webgl"]:
+            st = "PASS" if c["vendor_equal"] else "FAIL"
+            all_pass = all_pass and bool(c["vendor_equal"])
+            lines.append("CHECK %s webgl_vendor_%s %s masked=%r unmasked=%r" % (name, c["api"], st, c["masked_vendor"], c["unmasked_vendor"]))
+        oc = ch.get("orientation")
+        if oc is not None:
+            st = "PASS" if oc["pass"] else "FAIL"
+            all_pass = all_pass and bool(oc["pass"])
+            lines.append("CHECK %s orientation %s got=%s/%s %sx%s expect=%s/%s %sx%s" % (
+                name, st, oc["got_type"], oc["got_angle"], oc["got_width"], oc["got_height"],
+                oc["expect_type"], oc["expect_angle"], oc["expect_width"], oc["expect_height"]))
+        fc = ch.get("fonts_0088")
+        if fc is not None:
+            st = "PASS" if fc["pass"] else "FAIL"
+            all_pass = all_pass and bool(fc["pass"])
+            lines.append("CHECK %s fonts_0088 %s detected=%d/11 (%s)" % (name, st, fc["detected_count"], ",".join(fc["detected"])))
+    summary["checks_all_pass"] = all_pass
+    lines.append("CHECKS_ALL_PASS=%s" % ("true" if all_pass else "false"))
     with open(os.path.join(OUT, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     with open(os.path.join(OUT, "verify_summary.txt"), "w") as f:

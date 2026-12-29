@@ -8,7 +8,7 @@
     'Arial', 'Calibri', 'Cambria', 'Comic Sans MS', 'Consolas', 'Courier New', 'Georgia',
     'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana',
     'Arial Black', 'Helvetica', 'Roboto', 'Noto Sans', 'Dancing Script', 'Carrois Gothic SC',
-    'Courier', 'Times', 'Segoe UI Emoji', 'Segoe UI Light',
+    'Courier', 'Times', 'Palatino', 'Monaco', 'Segoe UI Emoji', 'Segoe UI Light',
     'sans-serif', 'serif', 'monospace'
   ];
 

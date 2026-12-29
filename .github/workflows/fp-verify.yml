@@ -24,8 +24,8 @@ jobs:
     env:
       APK_TAG: aurora-b31e66e88d4469faff21e27111387f2879f31d89
       APK_EXPECT_SIZE: "413485505"
-      APK_EXPECT_SHA256: "4168e3486958b0baefaf8a7b265f8c5c7e286e413fb13e49910bb88e5f9f4320"
-      APK_EXPECT_RUN_ID: "52263802609"
+      APK_EXPECT_SHA256: "27792786da50928b36af165b41f0bd1e52aa5fc9896ae2e8ad1e7e087c94b31a"
+      APK_EXPECT_RUN_ID: "52514259780"
       FP_OUT: /tmp/fp-verify-out
       FP_APK: /tmp/fp-apk/aurora-chrome-x64.apk
     steps:
@@ -88,7 +88,7 @@ jobs:
       - name: Run emulator + probe scenarios (FP_ONLY S0,S1,S1b)
         id: emulator
         env:
-          FP_ONLY: "S0,S1,S1b"
+          FP_ONLY: "S0,S1,S1b,S10,S11,S12,S13,S14"
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: 38
         with:
@@ -130,6 +130,10 @@ jobs:
             echo "#### Driver log"
             echo '```'
             tail -n 60 /tmp/fp-verify-out/driver.log 2>/dev/null || echo "(driver.log missing)"
+            echo '```'
+            echo "#### CHECKS (0088 fonts / 0089 webgl vendor / 0090 orientation)"
+            echo '```'
+            grep -E "^(CHECK |CHECKS_ALL_PASS)|^  CHECKS " /tmp/fp-verify-out/verify_summary.txt 2>/dev/null | head -c 48000 || echo "(checks missing)"
             echo '```'
             echo "#### Digest"
             echo '```'
