@@ -1,0 +1,105 @@
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 2d507e9..1502294 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -150,6 +150,9 @@ const char kFingerprintAudioNoise[] = "fingerprint-audio-noise";
+ // Aurora(0095): sensor spoofing jitter amplitude.
+ const char kFingerprintSensorJitter[] = "fingerprint-sensor-jitter";
+ 
++// Aurora(0096): Canvas measureText() width noise amplitude in ppm.
++const char kFingerprintTextMetricsNoise[] = "fingerprint-textmetrics-noise";
++
+ // Aurora(0090): mask screen.orientation type/angle.
+ const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index a3ce45c..5dce1ec 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -128,6 +128,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintAudioNoise[];
+ // the seed-derived constant offsets but removes the time-varying swing.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintSensorJitter[];
+ 
++// Aurora(0096): Canvas measureText() width noise amplitude in parts-per-million
++// (0..2000). The scale factor stays deterministic per seed and bounded by
++// +-ppm/1e6; absent keeps the 0014 legacy 10 ppm (+-1e-5), "0" disables it.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintTextMetricsNoise[];
++
+ // Aurora(0090): mask screen.orientation type/angle for the configured profile.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 2c3f8c7..6c0ccde 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -55,6 +55,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintAudioNoise,
+     // Aurora(0095): sensor spoofing jitter amplitude (renderer consumes).
+     switches::kFingerprintSensorJitter,
++    // Aurora(0096): measureText() width noise amplitude in ppm.
++    switches::kFingerprintTextMetricsNoise,
+     // Aurora(0090): screen.orientation type/angle for the renderer.
+     switches::kFingerprintScreenOrientation,
+     switches::kFingerprintScreenWidth,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 1e639e3..90bcefb 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4102,6 +4102,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintAudioNoise,
+       // Aurora(0095): sensor spoofing jitter amplitude, renderer consumes.
+       switches::kFingerprintSensorJitter,
++      // Aurora(0096): measureText() width noise amplitude in ppm.
++      switches::kFingerprintTextMetricsNoise,
+       switches::kFingerprintScreenOrientation,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 1bdabf5..bf7ab57 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -30,6 +30,7 @@
+ #include "base/notreached.h"
+ #include "base/numerics/checked_math.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -2398,12 +2399,31 @@ TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
+       !(command_line->HasSwitch(switches::kDisableSpoofing) &&
+         command_line->GetSwitchValueASCII(switches::kDisableSpoofing)
+                 .find("canvas") != std::string::npos);
++  // Aurora(0096): width_scale_ppm amplitude ("--fingerprint-textmetrics-noise")
++  // in [0, 2000], defaulting to the 0014 legacy 10 ppm (+-1e-5).
+   if (text.length() > 0 && measure_text_noise_enabled) {
+-    const uint32_t step =
+-        ungoogled::fingerprint::SeedSelect("canvas:measuretext", 1000001u);
+-    const double factor =
+-        1.0 + (static_cast<double>(step) / 1000000.0 - 0.5) * 2e-5;
+-    text_metrics->Shuffle(factor);
++    constexpr double kMaxTextMetricsNoisePpm = 2000.0;
++    double amplitude_ppm = 10.0;
++    if (command_line->HasSwitch(switches::kFingerprintTextMetricsNoise)) {
++      double parsed = 10.0;
++      if (base::StringToDouble(
++              command_line->GetSwitchValueASCII(
++                  switches::kFingerprintTextMetricsNoise),
++              &parsed) &&
++          parsed >= 0.0) {
++        amplitude_ppm =
++            parsed > kMaxTextMetricsNoisePpm ? kMaxTextMetricsNoisePpm : parsed;
++      }
++    }
++    if (amplitude_ppm > 0.0) {
++      const uint32_t step =
++          ungoogled::fingerprint::SeedSelect("canvas:measuretext", 1000001u);
++      const double factor =
++          1.0 +
++          (static_cast<double>(step) / 1000000.0 - 0.5) * 2.0 *
++              (amplitude_ppm / 1000000.0);
++      text_metrics->Shuffle(factor);
++    }
+   }
+   return text_metrics;
+ }
