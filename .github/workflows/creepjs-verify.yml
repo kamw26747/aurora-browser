@@ -1,0 +1,180 @@
+name: creepjs-verify (upstream CreepJS fork, x64 APK #106, API34 emulator, 3 default templates)
+
+on:
+  push:
+    branches:
+      - verify/creepjs
+    paths:
+      - ".github/verify/creepjs/**"
+      - ".github/workflows/creepjs-verify.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: creepjs-verify-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  creepjs-verify:
+    name: creepjs (kamw26747/creepjs fork, docs/ unmodified) on API 34 x86_64 (port 5558)
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      APK_TAG: aurora-b31e66e88d4469faff21e27111387f2879f31d89
+      APK_EXPECT_SIZE: "413485505"
+      APK_EXPECT_SHA256: "27792786da50928b36af165b41f0bd1e52aa5fc9896ae2e8ad1e7e087c94b31a"
+      APK_EXPECT_RUN_ID: "52514259780"
+      CREEPJS_REPO: kamw26747/creepjs
+      CREEPJS_SHA: "4bf01463ff0db78de5d3c5c74123ef3cc820be78"
+      CREEP_EXPECT_CREEP_SHA256: "80f43f364bd973bc03cb5b82de033ce28b2bbb145cb04237632a46ef040a92be"
+      CREEP_EXPECT_INDEX_SHA256: "e59328901b58f9cd77776a282a9de8c01aa57e4ea36b3e94283050807ae28b59"
+      CREEP_OUT: /tmp/creepjs-out
+      CREEP_APK: /tmp/creep-apk/aurora-chrome-x64.apk
+      CREEP_DOCS: /tmp/creepjs-docs
+    steps:
+      - name: Checkout verify branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          if [ ! -c /dev/kvm ]; then
+            echo "/dev/kvm is missing on this runner"
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 0666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Download APK, verify size / sha256 / build-info run_id
+        run: |
+          set -euo pipefail
+          unset https_proxy http_proxy HTTP_PROXY HTTPS_PROXY all_proxy no_proxy NO_PROXY || true
+          mkdir -p /tmp/creep-apk /tmp/creepjs-out
+          BASE="https://github.com/kamw26747/aurora-browser/releases/download/${APK_TAG}"
+          for f in aurora-chrome-x64.apk aurora-chrome-x64.apk.sha256 aurora-build-info-chrome-x64.txt; do
+            echo "downloading $f"
+            curl --http1.1 --noproxy '*' --proto '=https' --tlsv1.2 -fL --retry 6 --retry-all-errors --retry-delay 5 --connect-timeout 30 -o "/tmp/creep-apk/$f" "$BASE/$f"
+            ls -l "/tmp/creep-apk/$f"
+          done
+          SIZE="$(stat -c%s /tmp/creep-apk/aurora-chrome-x64.apk)"
+          ACTUAL="$(sha256sum /tmp/creep-apk/aurora-chrome-x64.apk | awk '{print $1}')"
+          FILEHASH="$(grep -oE '[0-9a-fA-F]{64}' /tmp/creep-apk/aurora-chrome-x64.apk.sha256 | head -1 | tr 'A-F' 'a-f')"
+          {
+            echo "tag=${APK_TAG}"
+            echo "apk_size=${SIZE} expected_size=${APK_EXPECT_SIZE}"
+            echo "apk_sha256=${ACTUAL}"
+            echo "apk_sha256_expected=${APK_EXPECT_SHA256}"
+            echo "apk_sha256_file=${FILEHASH}"
+            echo "--- aurora-build-info-chrome-x64.txt"
+            cat /tmp/creep-apk/aurora-build-info-chrome-x64.txt
+          } | tee /tmp/creepjs-out/downloads.txt
+          cp /tmp/creep-apk/aurora-build-info-chrome-x64.txt /tmp/creepjs-out/
+          test "$SIZE" = "$APK_EXPECT_SIZE" || { echo "SIZE MISMATCH: $SIZE != $APK_EXPECT_SIZE"; exit 1; }
+          test "$ACTUAL" = "$APK_EXPECT_SHA256" || { echo "SHA256 MISMATCH (recomputed vs task)"; exit 1; }
+          test "$FILEHASH" = "$APK_EXPECT_SHA256" || { echo "SHA256 MISMATCH (release .sha256 vs task)"; exit 1; }
+          grep -q "run_id=${APK_EXPECT_RUN_ID}" /tmp/creep-apk/aurora-build-info-chrome-x64.txt || { echo "build-info run_id mismatch"; exit 1; }
+          echo "APK verified OK"
+
+      - name: Fetch pinned CreepJS fork docs (kamw26747/creepjs, upstream code unmodified)
+        run: |
+          set -euo pipefail
+          unset https_proxy http_proxy HTTP_PROXY HTTPS_PROXY all_proxy no_proxy NO_PROXY || true
+          cd /tmp
+          rm -rf /tmp/creepjs-src /tmp/creepjs-docs
+          curl --http1.1 --noproxy '*' --proto '=https' --tlsv1.2 -fL --retry 6 --retry-all-errors --retry-delay 5 --connect-timeout 30 -o /tmp/creepjs.tar.gz "https://codeload.github.com/${CREEPJS_REPO}/tar.gz/${CREEPJS_SHA}"
+          mkdir -p /tmp/creepjs-src
+          tar -xzf /tmp/creepjs.tar.gz -C /tmp/creepjs-src --strip-components=1
+          cp -r /tmp/creepjs-src/docs /tmp/creepjs-docs
+          CREEP_HASH="$(sha256sum /tmp/creepjs-docs/creep.js | awk '{print $1}')"
+          INDEX_HASH="$(sha256sum /tmp/creepjs-docs/index.html | awk '{print $1}')"
+          {
+            echo "creepjs_repo=${CREEPJS_REPO} sha=${CREEPJS_SHA}"
+            echo "docs/creep.js sha256=${CREEP_HASH} expected=${CREEP_EXPECT_CREEP_SHA256}"
+            echo "docs/index.html sha256=${INDEX_HASH} expected=${CREEP_EXPECT_INDEX_SHA256}"
+            echo "upstream HEAD (pre-fork-note) 10aa6724cd; fork master HEAD after docs-only note=${CREEPJS_SHA}"
+            echo "--- AURORA-VERIFY.md"
+            cat /tmp/creepjs-src/AURORA-VERIFY.md 2>/dev/null || echo "(missing)"
+            echo "--- README.md head"
+            head -n 4 /tmp/creepjs-src/README.md 2>/dev/null || true
+            echo "--- LICENSE head"
+            head -n 3 /tmp/creepjs-src/LICENSE 2>/dev/null || true
+            echo "--- docs listing"
+            find /tmp/creepjs-docs -maxdepth 2 -type f -printf '%s %P\n' | sort -k2
+          } | tee /tmp/creepjs-out/creepjs_source.txt
+          test "$CREEP_HASH" = "$CREEP_EXPECT_CREEP_SHA256" || { echo "creep.js hash mismatch (must stay byte-identical to upstream)"; exit 1; }
+          test "$INDEX_HASH" = "$CREEP_EXPECT_INDEX_SHA256" || { echo "index.html hash mismatch"; exit 1; }
+          test -f /tmp/creepjs-src/AURORA-VERIFY.md || { echo "fork note missing"; exit 1; }
+          echo "CreepJS fork docs verified OK"
+
+      - name: Syntax check helper scripts
+        run: |
+          set -euo pipefail
+          python3 -m py_compile .github/verify/creepjs/server.py .github/verify/creepjs/run_creepjs.py .github/verify/creepjs/summarize.py
+          node --check .github/verify/creepjs/harvest.js
+          ls -l .github/verify/creepjs/envs/
+          grep -c . .github/verify/creepjs/envs/*.switches.txt
+          echo "syntax OK"
+
+      - name: Run emulator + upstream CreepJS (phone, tablet, desktop)
+        id: emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 42
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 4
+          ram-size: 4096
+          emulator-port: 5558
+          disable-animations: true
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -no-metrics -camera-back emulated -camera-front emulated
+          script: |
+            unset https_proxy http_proxy HTTP_PROXY HTTPS_PROXY all_proxy no_proxy NO_PROXY || true
+            python3 .github/verify/creepjs/run_creepjs.py
+
+      - name: Summarize CreepJS results
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 .github/verify/creepjs/summarize.py /tmp/creepjs-out | tee /tmp/creepjs-out/checks.txt || echo "summarize found no results"
+
+      - name: Upload creepjs-verify artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: creepjs-verify-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/creepjs-out
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish verify summary
+        if: always()
+        run: |
+          {
+            echo "### creepjs-verify — upstream CreepJS (\`${CREEPJS_REPO}\` @ \`${CREEPJS_SHA}\`, docs/ unmodified) on x64 APK #106, API 34 x86_64"
+            echo "- run: ${{ github.run_id }} attempt ${{ github.run_attempt }}, sha: ${{ github.sha }}"
+            echo "- emulator step outcome: ${{ steps.emulator.outcome }}"
+            echo "- fork Pages mirror: https://kamw26747.github.io/creepjs/"
+            echo ""
+            echo "#### CHECKS (x64 template envs vs CreepJS observed values)"
+            echo '```'
+            cat /tmp/creepjs-out/checks.txt 2>/dev/null || echo "(checks missing)"
+            echo '```'
+            echo "#### Driver log"
+            echo '```'
+            tail -n 80 /tmp/creepjs-out/driver.log 2>/dev/null || echo "(driver.log missing)"
+            echo '```'
+            echo "#### CreepJS summary (digest)"
+            echo '```'
+            head -c 60000 /tmp/creepjs-out/creepjs_summary.txt 2>/dev/null || echo "(creepjs_summary.txt missing)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

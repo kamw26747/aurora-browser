@@ -1,0 +1,98 @@
+{
+ "schema_version": 1,
+ "env_slot": 0,
+ "seed_ref": "vault://env/env_01JQZPRBANDRD00000000TAB1T/seed",
+ "env_id": "env_01JQZPRBANDRD00000000TAB1T",
+ "persona": {
+  "os": {
+   "name": "Android",
+   "version": "14"
+  },
+  "languages": [
+   "ja-JP",
+   "en-US"
+  ],
+  "fonts": {
+   "allow_local_font_access": false,
+   "profile": "android_14_samsung"
+  },
+  "timezone": "Asia/Tokyo",
+  "browser": {
+   "major": 162,
+   "full_version": "162.0.8228.27",
+   "channel": "stable"
+  },
+  "accept_language": "ja-JP,en-US;q=0.9,ja;q=0.8,en;q=0.7",
+  "screen": {
+   "orientation": "landscape-primary",
+   "dpr": 1.5,
+   "width": 1920,
+   "color_depth": 24,
+   "height": 1200
+  },
+  "locale": {
+   "calendar": "gregory",
+   "default": "ja-JP",
+   "hour_cycle": "h23",
+   "numbering_system": "latn"
+  },
+  "class": "android_tablet",
+  "device": {
+   "memory_gb": 8,
+   "model": "SM-X110",
+   "cpu_cores": 8,
+   "arch": "arm64",
+   "brand": "samsung"
+  },
+  "gpu": {
+   "renderer": "Mali-G610",
+   "tier": "flagship",
+   "vendor": "ARM"
+  }
+ },
+ "name": "creep-tablet",
+ "noise": {
+  "text_metrics": {
+   "width_scale_ppm": 150,
+   "enabled": true
+  },
+  "sensors": {
+   "jitter": 0.02,
+   "enabled": true
+  },
+  "webgl": {
+   "amplitude": 1,
+   "enabled": true,
+   "spoof_params": true
+  },
+  "webgpu": {
+   "enabled": true,
+   "spoof_adapter": true
+  },
+  "canvas2d": {
+   "amplitude": 2,
+   "enabled": true
+  },
+  "audio": {
+   "amplitude_ppm": 1.5,
+   "enabled": true
+  }
+ },
+ "media": {
+  "camera": "none",
+  "microphone": "virtual:silence",
+  "device_count": 1
+ },
+ "tags": [],
+ "network": {
+  "proxy": {
+   "port": 0,
+   "host": "",
+   "type": ""
+  },
+  "webrtc_policy": "disable_non_proxied_udp",
+  "quic": false,
+  "geo_align": true
+ },
+ "revision": 1
+}

@@ -1,0 +1,98 @@
+{
+ "schema_version": 1,
+ "env_slot": 0,
+ "seed_ref": "vault://env/env_01JQZPRBANDRD00000000DSK2P/seed",
+ "env_id": "env_01JQZPRBANDRD00000000DSK2P",
+ "persona": {
+  "os": {
+   "name": "Windows",
+   "version": "11"
+  },
+  "languages": [
+   "en-US",
+   "en"
+  ],
+  "fonts": {
+   "allow_local_font_access": false,
+   "profile": "windows_11_latin"
+  },
+  "timezone": "America/Los_Angeles",
+  "browser": {
+   "major": 162,
+   "full_version": "162.0.8228.27",
+   "channel": "stable"
+  },
+  "accept_language": "en-US,en;q=0.9",
+  "screen": {
+   "orientation": "landscape-primary",
+   "dpr": 1,
+   "width": 1920,
+   "color_depth": 24,
+   "height": 1080
+  },
+  "locale": {
+   "calendar": "gregory",
+   "default": "en-US",
+   "hour_cycle": "h12",
+   "numbering_system": "latn"
+  },
+  "class": "desktop_emulated",
+  "device": {
+   "memory_gb": 8,
+   "model": "Desktop PC",
+   "cpu_cores": 16,
+   "arch": "x64",
+   "brand": "Generic"
+  },
+  "gpu": {
+   "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+   "tier": "flagship",
+   "vendor": "Google Inc. (NVIDIA)"
+  }
+ },
+ "name": "creep-desktop",
+ "noise": {
+  "text_metrics": {
+   "width_scale_ppm": 150,
+   "enabled": true
+  },
+  "sensors": {
+   "jitter": 0.02,
+   "enabled": true
+  },
+  "webgl": {
+   "amplitude": 1,
+   "enabled": true,
+   "spoof_params": true
+  },
+  "webgpu": {
+   "enabled": true,
+   "spoof_adapter": true
+  },
+  "canvas2d": {
+   "amplitude": 2,
+   "enabled": true
+  },
+  "audio": {
+   "amplitude_ppm": 1.5,
+   "enabled": true
+  }
+ },
+ "media": {
+  "camera": "none",
+  "microphone": "virtual:silence",
+  "device_count": 1
+ },
+ "tags": [],
+ "network": {
+  "proxy": {
+   "port": 0,
+   "host": "",
+   "type": ""
+  },
+  "webrtc_policy": "disable_non_proxied_udp",
+  "quic": false,
+  "geo_align": true
+ },
+ "revision": 1
+}

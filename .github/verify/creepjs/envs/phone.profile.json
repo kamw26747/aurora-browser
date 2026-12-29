@@ -1,0 +1,99 @@
+{
+ "schema_version": 1,
+ "env_slot": 0,
+ "seed_ref": "vault://env/env_01JQZPRBANDRD00000000PH0NE/seed",
+ "env_id": "env_01JQZPRBANDRD00000000PH0NE",
+ "persona": {
+  "os": {
+   "name": "Android",
+   "version": "15"
+  },
+  "languages": [
+   "en-SG",
+   "en-US",
+   "zh-CN"
+  ],
+  "fonts": {
+   "allow_local_font_access": false,
+   "profile": "android_15_aosp"
+  },
+  "timezone": "Asia/Singapore",
+  "browser": {
+   "major": 162,
+   "full_version": "162.0.8228.27",
+   "channel": "stable"
+  },
+  "accept_language": "en-SG,en-US;q=0.9,zh-CN;q=0.8,en;q=0.7,zh;q=0.6",
+  "screen": {
+   "orientation": "portrait-primary",
+   "dpr": 3,
+   "width": 1344,
+   "color_depth": 24,
+   "height": 2992
+  },
+  "locale": {
+   "calendar": "gregory",
+   "default": "en-SG",
+   "hour_cycle": "h23",
+   "numbering_system": "latn"
+  },
+  "class": "android_phone",
+  "device": {
+   "memory_gb": 8,
+   "model": "Pixel 8 Pro",
+   "cpu_cores": 9,
+   "arch": "arm64",
+   "brand": "Google"
+  },
+  "gpu": {
+   "renderer": "Mali-G715",
+   "tier": "flagship",
+   "vendor": "ARM"
+  }
+ },
+ "name": "creep-phone",
+ "noise": {
+  "text_metrics": {
+   "width_scale_ppm": 150,
+   "enabled": true
+  },
+  "sensors": {
+   "jitter": 0.02,
+   "enabled": true
+  },
+  "webgl": {
+   "amplitude": 1,
+   "enabled": true,
+   "spoof_params": true
+  },
+  "webgpu": {
+   "enabled": true,
+   "spoof_adapter": true
+  },
+  "canvas2d": {
+   "amplitude": 2,
+   "enabled": true
+  },
+  "audio": {
+   "amplitude_ppm": 1.5,
+   "enabled": true
+  }
+ },
+ "media": {
+  "camera": "virtual:file",
+  "microphone": "virtual:silence",
+  "device_count": 2
+ },
+ "tags": [],
+ "network": {
+  "proxy": {
+   "port": 0,
+   "host": "",
+   "type": ""
+  },
+  "webrtc_policy": "disable_non_proxied_udp",
+  "quic": false,
+  "geo_align": true
+ },
+ "revision": 1
+}
