@@ -1,0 +1,111 @@
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 375062b..15a1150 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -144,6 +144,9 @@ const char kFingerprintCanvasNoise[] = "fingerprint-canvas-noise";
+ // Aurora(0093): WebGL readPixels() noise amplitude in LSBs.
+ const char kFingerprintWebglNoise[] = "fingerprint-webgl-noise";
+ 
++// Aurora(0094): AudioBuffer noise amplitude in ppm.
++const char kFingerprintAudioNoise[] = "fingerprint-audio-noise";
++
+ // Aurora(0090): mask screen.orientation type/angle.
+ const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index b88533c..a38daf2 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -118,6 +118,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintCanvasNoise[];
+ // keeps the 0011 +-1 LSB, "0" leaves WebGL readbacks untouched.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglNoise[];
+ 
++// Aurora(0094): AudioBuffer fingerprint noise amplitude in parts-per-million
++// (0..1000). The symmetric per-sample delta is +-ppm*1e-6; absent keeps the
++// 0016 legacy +-1e-6 (1 ppm), "0" leaves samples untouched.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintAudioNoise[];
++
+ // Aurora(0090): mask screen.orientation type/angle for the configured profile.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 9359583..f30bae2 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -51,6 +51,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintCanvasNoise,
+     // Aurora(0093): WebGL readPixels() noise amplitude in LSBs.
+     switches::kFingerprintWebglNoise,
++    // Aurora(0094): AudioBuffer noise amplitude in ppm (renderer consumes).
++    switches::kFingerprintAudioNoise,
+     // Aurora(0090): screen.orientation type/angle for the renderer.
+     switches::kFingerprintScreenOrientation,
+     switches::kFingerprintScreenWidth,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index b6fbad7..ba915a6 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4098,6 +4098,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintCanvasNoise,
+       // Aurora(0093): WebGL readPixels() noise amplitude in LSBs.
+       switches::kFingerprintWebglNoise,
++      // Aurora(0094): AudioBuffer noise amplitude in ppm, renderer consumes.
++      switches::kFingerprintAudioNoise,
+       switches::kFingerprintScreenOrientation,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+diff --git a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+index 92406b7..1eff7a1 100644
+--- a/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
++++ b/third_party/blink/renderer/modules/webaudio/audio_buffer.cc
+@@ -34,6 +34,7 @@
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/strings/string_number_conversions.h"
+ #include "components/ungoogled/fingerprint_seed.h"
+ #include "components/ungoogled/ungoogled_switches.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_audio_buffer_options.h"
+@@ -341,6 +342,24 @@ void AudioBuffer::AddFingerprintNoise() {
+     return;
+   }
+ 
++  // Aurora(0094): noise amplitude in ppm ("--fingerprint-audio-noise"), in
++  // [0, 1000]. Absent/unparsable keeps the 0016 legacy 1 ppm (+-1e-6).
++  constexpr double kMaxAudioNoisePpm = 1000.0;
++  double amplitude_ppm = 1.0;
++  if (command_line->HasSwitch(switches::kFingerprintAudioNoise)) {
++    double parsed = 1.0;
++    if (base::StringToDouble(
++            command_line->GetSwitchValueASCII(switches::kFingerprintAudioNoise),
++            &parsed) &&
++        parsed >= 0.0) {
++      amplitude_ppm = parsed > kMaxAudioNoisePpm ? kMaxAudioNoisePpm : parsed;
++    }
++  }
++  if (amplitude_ppm <= 0.0) {
++    return;
++  }
++  const float delta_scale = static_cast<float>(amplitude_ppm * 1e-6);
++
+   // FNV-1a over the seed string, then one Mix64 per (channel, sample) for the
+   // delta. Deterministic: the same environment renders the same buffer twice
+   // into byte-identical samples, different environments disagree.
+@@ -363,11 +382,13 @@ void AudioBuffer::AddFingerprintNoise() {
+       const uint64_t h = AudioNoiseMix(
+           seed ^ (static_cast<uint64_t>(channel_index) << 48) ^
+           (static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ull));
+-      // Symmetric +-1e-6 at most: below 16-bit PCM step (3e-5), so inaudible
+-      // and invisible after quantization, but it changes the float32 bit
+-      // pattern that sample-hash fingerprints look at.
++      // Symmetric +-delta_scale (1 ppm = +-1e-6 by default; 0016 value): below
++      // 16-bit PCM step (3e-5) at the default, so inaudible and invisible
++      // after quantization, but it changes the float32 bit pattern that
++      // sample-hash fingerprints look at.
+       const float delta =
+-          (static_cast<float>((h >> 32) & 0xFFFF) / 65535.0f - 0.5f) * 2e-6f;
++          (static_cast<float>((h >> 32) & 0xFFFF) / 65535.0f - 0.5f) * 2.0f *
++          delta_scale;
+       sample += delta;
+     }
+   }
