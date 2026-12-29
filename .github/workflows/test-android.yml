@@ -188,6 +188,8 @@ jobs:
               for n in root.iter("node"):
                   yield n
 
+          META_DESC_PREFIXES = ("字段状态 ", "字段说明 ", "字段提示 ", "恢复默认 ")
+
           def find(xml, target, exact=True):
               nodes = list(iter_nodes(xml))
               if exact:
@@ -196,6 +198,10 @@ jobs:
                           return n
               for n in nodes:
                   t, d = n.attrib.get("text", ""), n.attrib.get("content-desc", "")
+                  # Avoid matching editor metadata nodes such as the badge
+                  # "字段状态 屏幕宽度 模板默认" when asked for the field "屏幕宽度".
+                  if d.startswith(META_DESC_PREFIXES) and not target.startswith(META_DESC_PREFIXES):
+                      continue
                   if target in t or target in d:
                       return n
               return None
@@ -266,7 +272,7 @@ jobs:
                       if visible(pt, h):
                           return n, pt, xml
                       if pt is not None:
-                          direction = "down" if pt[1] > h else "up"
+                          direction = "down" if pt[1] > h // 2 else "up"
                   if time.time() >= end or swipes >= max_swipes:
                       return None, None, xml
                   swipe(direction, w, h)

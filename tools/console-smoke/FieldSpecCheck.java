@@ -304,6 +304,12 @@ public final class FieldSpecCheck {
                 AuroraFieldSpecs.normalizeForCompare(canvas, Boolean.FALSE));
         eq("bool invalid string falls back false", "false",
                 AuroraFieldSpecs.normalizeForCompare(canvas, "not-a-bool"));
+        // 覆盖判定默认值先经 displayValue 转成展示串("true"/"false")再归一，
+        // 字符串 "true" 必须仍为 true，不能回落成 false 导致默认 true 的布尔字段被误判已覆盖。
+        eq("bool display string 'true'", "true",
+                AuroraFieldSpecs.normalizeForCompare(canvas, "true"));
+        eq("bool display string 'false'", "false",
+                AuroraFieldSpecs.normalizeForCompare(canvas, "false"));
         eq("text trims", "Pixel 8 Pro",
                 AuroraFieldSpecs.normalizeForCompare(model, "  Pixel 8 Pro "));
         eq("null -> empty", "",
