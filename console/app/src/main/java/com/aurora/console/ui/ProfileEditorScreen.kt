@@ -267,6 +267,18 @@ fun ProfileEditorScreen(
                         )
                     }
                     ChipRow(
+                        label = "日历系统",
+                        options = listOf(
+                            "gregory" to "公历",
+                            "buddhist" to "佛历",
+                            "japanese" to "和历",
+                            "roc" to "民国历",
+                            "islamic" to "伊斯兰历",
+                        ),
+                        selected = draft.persona.calendar,
+                        onSelect = { draft = draft.copy(persona = draft.persona.copy(calendar = it)) },
+                    )
+                    ChipRow(
                         label = "小时制",
                         options = listOf("h23" to "24 小时", "h12" to "12 小时"),
                         selected = draft.persona.hourCycle,

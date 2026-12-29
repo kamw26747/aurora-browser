@@ -309,8 +309,14 @@ final class AuroraFieldSpecs {
                 "由内核 0027 规则从语言列表生成 q 阶梯,只读展示;保存时按派生结果写回。"));
         lang.add(text("persona.locale.default", "默认 Locale", "默认 Locale", "zh-CN",
                 Support.KERNEL, true, true, null));
-        lang.add(stored("persona.locale.calendar", "日历系统 locale.calendar", "日历系统",
-                "内核未消费(0027 只消费 --fingerprint-language);仅保留原值。"));
+        lang.add(radio("persona.locale.calendar", "日历系统 locale.calendar", "日历系统",
+                new String[] {"gregory", "buddhist", "japanese", "roc", "islamic"},
+                new String[] {"公历（gregory）", "佛历（buddhist）", "和历（japanese）",
+                    "民国历（roc）", "伊斯兰历（islamic）"},
+                Support.KERNEL, true, true,
+                "0099 已生效:下发 --fingerprint-locale-calendar,内核把它作为 BCP-47 -u-ca-"
+                        + " 扩展并入默认 ICU locale;Intl.DateTimeFormat 等未显式传 calendar 时"
+                        + " 按该值取默认,显式 JS options 仍优先。"));
         lang.add(stored("persona.locale.numbering_system", "数字系统 locale.numbering_system",
                 "数字系统", "内核未消费(0027 只消费 --fingerprint-language);仅保留原值。"));
         lang.add(radio("persona.locale.hour_cycle", "小时制", "小时制", new String[] {"h23", "h12"},

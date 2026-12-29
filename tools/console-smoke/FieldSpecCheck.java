@@ -237,6 +237,13 @@ public final class FieldSpecCheck {
         check("accept_language DERIVED readonly", acc != null && !acc.enabled
                 && acc.kind == AuroraFieldSpecs.Kind.DERIVED
                 && acc.support == AuroraFieldSpecs.Support.DERIVED);
+        AuroraFieldSpecs.Spec calendar = AuroraFieldSpecs.specByPath("persona.locale.calendar");
+        check("calendar 0099 KERNEL radio", calendar != null && calendar.enabled
+                && calendar.support == AuroraFieldSpecs.Support.KERNEL
+                && calendar.kind == AuroraFieldSpecs.Kind.RADIO
+                && java.util.Arrays.equals(calendar.options,
+                        new String[] {"gregory", "buddhist", "japanese", "roc", "islamic"})
+                && AuroraFieldSpecs.supportNote(calendar).contains("0099"));
         AuroraFieldSpecs.Spec depth = AuroraFieldSpecs.specByPath("persona.screen.color_depth");
         check("color_depth 0098 KERNEL radioInt", depth != null && depth.enabled
                 && depth.support == AuroraFieldSpecs.Support.KERNEL

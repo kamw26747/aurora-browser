@@ -62,6 +62,7 @@ require_regex() {
 
 F_SPECS="console-java/AuroraFieldSpecs.java"
 F_EDITOR="console-java/AuroraEnvEditor.java"
+F_KERNELS="kernel/patches/0099-aurora-kernel-locale-calendar.patch"
 F_ACT="console-java/AuroraConsoleActivity.java"
 F_STORE="console-java/AuroraProfileStore.java"
 F_VALID="console-java/AuroraConsistencyValidator.java"
@@ -146,6 +147,11 @@ require_anchors "registry/editor: color_depth 为可编辑 radioInt(0098)" "$F_S
 require_anchors "editor: Integer radio 落盘为 JSON 整数(0098)" "$F_EDITOR" \
   'if (spec.input == AuroraFieldSpecs.Input.INTEGER) {' \
   'AuroraFieldSpecs.putPath(profile, path, parseInt(spec.desc, value));'
+require_anchors "registry/editor: calendar 为可编辑 KERNEL radio(0099)" "$F_SPECS" \
+  'radio("persona.locale.calendar", "日历系统 locale.calendar", "日历系统",'
+require_anchors "kernel switch: JS 默认 locale 加 -u-ca- 扩展(0099)" "$F_KERNELS" \
+  '-ca-' \
+  'kFingerprintLocaleCalendar'
 require_anchors "editor: DERIVED/STORED 不走可编辑控件" "$F_EDITOR" \
   '&& spec.kind != AuroraFieldSpecs.Kind.STORED' \
   '&& spec.kind != AuroraFieldSpecs.Kind.DERIVED' \

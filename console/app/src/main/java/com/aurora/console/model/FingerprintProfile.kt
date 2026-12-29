@@ -90,6 +90,8 @@ data class Persona(
     val languages: List<String>,
     val acceptLanguage: String,
     val localeDefault: String,
+    val calendar: String = "gregory",
+    val numberingSystem: String = "latn",
     val hourCycle: String,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -123,6 +125,8 @@ data class Persona(
             put("default", localeDefault)
             put("calendar", "gregory")
             put("numbering_system", "latn")
+            put("calendar", calendar)
+            put("numbering_system", numberingSystem)
             put("hour_cycle", hourCycle)
         })
     }
@@ -162,6 +166,8 @@ data class Persona(
                 languages = (0 until langs.length()).map { langs.getString(it) },
                 acceptLanguage = o.getString("accept_language"),
                 localeDefault = locale.getString("default"),
+                calendar = locale.optString("calendar", "gregory"),
+                numberingSystem = locale.optString("numbering_system", "latn"),
                 hourCycle = locale.getString("hour_cycle"),
             )
         }
