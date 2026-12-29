@@ -63,6 +63,8 @@ require_regex() {
 F_SPECS="console-java/AuroraFieldSpecs.java"
 F_EDITOR="console-java/AuroraEnvEditor.java"
 F_KERNELS="kernel/patches/0099-aurora-kernel-locale-calendar.patch"
+F_KERNEL100="kernel/patches/0100-aurora-kernel-locale-numbering-system.patch"
+F_KERNEL101="kernel/patches/0101-aurora-kernel-locale-hour-cycle.patch"
 F_ACT="console-java/AuroraConsoleActivity.java"
 F_STORE="console-java/AuroraProfileStore.java"
 F_VALID="console-java/AuroraConsistencyValidator.java"
@@ -152,6 +154,11 @@ require_anchors "registry/editor: calendar 为可编辑 KERNEL radio(0099)" "$F_
 require_anchors "kernel switch: JS 默认 locale 加 -u-ca- 扩展(0099)" "$F_KERNELS" \
   '-ca-' \
   'kFingerprintLocaleCalendar'
+require_anchors "registry/editor: numbering_system 为可编辑 KERNEL radio(0100)" "$F_SPECS" \
+  'radio("persona.locale.numbering_system", "数字系统 locale.numbering_system",'
+require_anchors "kernel switch: JS 默认 locale 加 -u-nu- 扩展(0100)" "$F_KERNEL100" \
+  '-nu-' \
+  'kFingerprintLocaleNumberingSystem'
 require_anchors "editor: DERIVED/STORED 不走可编辑控件" "$F_EDITOR" \
   '&& spec.kind != AuroraFieldSpecs.Kind.STORED' \
   '&& spec.kind != AuroraFieldSpecs.Kind.DERIVED' \

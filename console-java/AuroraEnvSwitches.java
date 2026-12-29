@@ -132,6 +132,8 @@ final class AuroraEnvSwitches {
         }
         // 0099:Intl 默认日历系统(-u-ca-*),只接受 schema 枚举,缺省 gregory。
         lines.add("--fingerprint-locale-calendar=" + localeCalendarOf(locale));
+        // 0100:Intl 默认数字系统(-u-nu-*),只接受 schema 枚举,缺省 latn。
+        lines.add("--fingerprint-locale-numbering-system=" + localeNumberingSystemOf(locale));
         // Kernel 0027 derives Accept-Language from --fingerprint-language with
         // its own deterministic q ladder; persona.accept_language is a derived
         // display/validation field, so keep it in lockstep with that algorithm.
@@ -386,6 +388,15 @@ final class AuroraEnvSwitches {
             return raw;
         }
         throw new IllegalArgumentException("不支持的日历系统: " + raw);
+    }
+
+    /** persona.locale.numbering_system(schema enum,缺省 latn);非法值直接抛 IllegalArgumentException。 */
+    static String localeNumberingSystemOf(JSONObject locale) {
+        String raw = clean(locale.optString("numbering_system", "latn"));
+        if (raw.equals("latn") || raw.equals("arab") || raw.equals("deva")) {
+            return raw;
+        }
+        throw new IllegalArgumentException("不支持的数字系统: " + raw);
     }
 
     /** screen.color_depth(schema enum 24/30,缺省 24);非法值直接抛 IllegalArgumentException。 */

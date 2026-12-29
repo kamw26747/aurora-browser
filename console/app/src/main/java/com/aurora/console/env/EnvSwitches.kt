@@ -54,6 +54,13 @@ object EnvSwitches {
         return v
     }
 
+    /** persona.locale.numbering_system 存储值(schema enum),非法值直接抛 IllegalArgumentException。 */
+    fun numberingSystemOf(raw: String): String {
+        val v = raw.trim()
+        require(v in setOf("latn", "arab", "deva")) { "不支持的数字系统: $raw" }
+        return v
+    }
+
     /** screen.color_depth 存储值(schema enum 24/30,缺省 24),与内核 0098 白名单一致。 */
     fun colorDepthOf(raw: Int): Int {
         require(raw == 24 || raw == 30) { "屏幕色深仅支持 24 或 30: $raw" }
@@ -144,6 +151,8 @@ object EnvSwitches {
         }
         // 0099:Intl 默认 calendar(-u-ca-*),只接受 schema 枚举,缺省 gregory。
         lines += "--fingerprint-locale-calendar=${calendarOf(p.calendar)}"
+        // 0100:Intl 默认数字系统(-u-nu-*),只接受 schema 枚举,缺省 latn。
+        lines += "--fingerprint-locale-numbering-system=${numberingSystemOf(p.numberingSystem)}"
         // WebRTC 出口策略(0019):与 schema network.webrtc_policy 对齐,另支持 relay。
         lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
 

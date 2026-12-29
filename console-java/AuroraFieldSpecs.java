@@ -317,8 +317,13 @@ final class AuroraFieldSpecs {
                 "0099 已生效:下发 --fingerprint-locale-calendar,内核把它作为 BCP-47 -u-ca-"
                         + " 扩展并入默认 ICU locale;Intl.DateTimeFormat 等未显式传 calendar 时"
                         + " 按该值取默认,显式 JS options 仍优先。"));
-        lang.add(stored("persona.locale.numbering_system", "数字系统 locale.numbering_system",
-                "数字系统", "内核未消费(0027 只消费 --fingerprint-language);仅保留原值。"));
+        lang.add(radio("persona.locale.numbering_system", "数字系统 locale.numbering_system",
+                "数字系统", new String[] {"latn", "arab", "deva"},
+                new String[] {"拉丁数字（latn）", "阿拉伯-印度数字（arab）", "天城文数字（deva）"},
+                Support.KERNEL, true, true,
+                "0100 已生效:下发 --fingerprint-locale-numbering-system,内核把它作为 BCP-47 -u-nu-"
+                        + " 扩展并入默认 ICU locale;Intl.NumberFormat/DateTimeFormat 等未显式传"
+                        + " numberingSystem 时按该值取默认,显式 JS options 仍优先。"));
         lang.add(radio("persona.locale.hour_cycle", "小时制", "小时制", new String[] {"h23", "h12"},
                 new String[] {"24 小时制（h23）", "12 小时制（h12）"}, Support.STORED_ONLY, false,
                 true, "内核未消费(小时制随 ICU 默认 locale);仅保留原值。"));

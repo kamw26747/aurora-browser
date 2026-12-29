@@ -237,6 +237,12 @@ public final class FieldSpecCheck {
         check("accept_language DERIVED readonly", acc != null && !acc.enabled
                 && acc.kind == AuroraFieldSpecs.Kind.DERIVED
                 && acc.support == AuroraFieldSpecs.Support.DERIVED);
+        AuroraFieldSpecs.Spec numbering = AuroraFieldSpecs.specByPath("persona.locale.numbering_system");
+        check("numbering_system 0100 KERNEL radio", numbering != null && numbering.enabled
+                && numbering.support == AuroraFieldSpecs.Support.KERNEL
+                && numbering.kind == AuroraFieldSpecs.Kind.RADIO
+                && java.util.Arrays.equals(numbering.options, new String[] {"latn", "arab", "deva"})
+                && AuroraFieldSpecs.supportNote(numbering).contains("0100"));
         AuroraFieldSpecs.Spec calendar = AuroraFieldSpecs.specByPath("persona.locale.calendar");
         check("calendar 0099 KERNEL radio", calendar != null && calendar.enabled
                 && calendar.support == AuroraFieldSpecs.Support.KERNEL

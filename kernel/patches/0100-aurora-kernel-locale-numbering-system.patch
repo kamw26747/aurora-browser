@@ -1,0 +1,91 @@
+From 757695053799db6d7c82612af01fc2d41ab51973 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:42:12 +0000
+Subject: [PATCH] Aurora(0100): consume persona.locale.numbering_system via
+ Intl default locale extension
+
+---
+ components/ungoogled/ungoogled_switches.cc          |  1 +
+ components/ungoogled/ungoogled_switches.h           |  1 +
+ .../browser/renderer_host/aurora_env_switches.cc    |  2 ++
+ .../renderer_host/render_process_host_impl.cc       |  2 ++
+ content/renderer/renderer_main.cc                   | 13 +++++++++++++
+ 5 files changed, 19 insertions(+)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 95144e7..d45b139 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -133,6 +133,7 @@ const char kFingerprintSensors[] = "fingerprint-sensors";
+ // the Accept-Language header of this environment's network context.
+ const char kFingerprintLanguage[] = "fingerprint-language";
+ const char kFingerprintLocaleCalendar[] = "fingerprint-locale-calendar";
++const char kFingerprintLocaleNumberingSystem[] = "fingerprint-locale-numbering-system";
+ 
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 1bd54d9..5a4f107 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -105,6 +105,7 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintSensors[];
+ // Forwarded to renderers by 0002 and allowed in aurora-env.switches by 0003.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLanguage[];
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocaleCalendar[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocaleNumberingSystem[];
+ 
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 00725cd..27e0657 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -45,6 +45,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintLanguage,
+     // Aurora(0099): Intl 默认日历系统(渲染进程 ICU).
+     switches::kFingerprintLocaleCalendar,
++    // Aurora(0100): Intl 默认数字系统(渲染进程 ICU).
++    switches::kFingerprintLocaleNumberingSystem,
+     // Aurora(0028): 补齐 0022 遗漏 —— 传感器开关也属于环境开关白名单。
+     switches::kFingerprintSensors,
+     switches::kFingerprintLocation,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 4999d28..2c79565 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4094,6 +4094,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintLanguage,
+       // Aurora(0099): default Intl calendar (renderer consumes).
+       switches::kFingerprintLocaleCalendar,
++      // Aurora(0100): default Intl numbering system (renderer consumes).
++      switches::kFingerprintLocaleNumberingSystem,
+       switches::kFingerprintLocation,
+       switches::kFingerprintPlatform,
+       switches::kFingerprintPlatformVersion,
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+index c7df0e6..eacc4ab 100644
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -189,6 +189,19 @@ int RendererMain(MainFunctionParams parameters) {
+                   << calendar;
+         }
+       }
++      if (command_line.HasSwitch(
++              ::switches::kFingerprintLocaleNumberingSystem)) {
++        const std::string numbering_system = command_line.GetSwitchValueASCII(
++            ::switches::kFingerprintLocaleNumberingSystem);
++        if (numbering_system == "latn" || numbering_system == "arab" ||
++            numbering_system == "deva") {
++          unicode_extension += "-nu-" + numbering_system;
++        } else {
++          VLOG(1) << "Aurora: ignoring invalid "
++                     "--fingerprint-locale-numbering-system="
++                  << numbering_system;
++        }
++      }
+       if (!unicode_extension.empty()) {
+         primary += "-u" + unicode_extension;
+       }
+-- 
+2.39.5
+

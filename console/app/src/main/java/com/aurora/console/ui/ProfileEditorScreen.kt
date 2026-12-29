@@ -279,6 +279,16 @@ fun ProfileEditorScreen(
                         onSelect = { draft = draft.copy(persona = draft.persona.copy(calendar = it)) },
                     )
                     ChipRow(
+                        label = "数字系统",
+                        options = listOf(
+                            "latn" to "拉丁数字",
+                            "arab" to "阿拉伯-印度数字",
+                            "deva" to "天城文数字",
+                        ),
+                        selected = draft.persona.numberingSystem,
+                        onSelect = { draft = draft.copy(persona = draft.persona.copy(numberingSystem = it)) },
+                    )
+                    ChipRow(
                         label = "小时制",
                         options = listOf("h23" to "24 小时", "h12" to "12 小时"),
                         selected = draft.persona.hourCycle,

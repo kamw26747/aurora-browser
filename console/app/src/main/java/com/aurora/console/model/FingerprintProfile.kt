@@ -123,8 +123,6 @@ data class Persona(
         put("accept_language", acceptLanguage)
         put("locale", JSONObject().apply {
             put("default", localeDefault)
-            put("calendar", "gregory")
-            put("numbering_system", "latn")
             put("calendar", calendar)
             put("numbering_system", numberingSystem)
             put("hour_cycle", hourCycle)
