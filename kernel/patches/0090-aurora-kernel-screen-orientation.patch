@@ -1,0 +1,195 @@
+From de5d2c8312998baa9aeb33a8976a022672a3d74f Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 10:48:00 +0000
+Subject: [PATCH] Aurora(0090): consume fingerprint-screen-orientation in Blink
+
+The Android tablet profile stores screen.orientation=landscape-primary
+(1920x1200@1.5), AuroraFieldSpecs marks the field Support.KERNEL, but only
+width/height/DPR were ever sent to the kernel and 0051 only forced
+landscape-primary/0 on desktop platforms. So screen.orientation on
+Android always reported the host's portrait-primary/90.
+
+Add --fingerprint-screen-orientation (ungoogled_switches.{h,cc}),
+whitelist it in aurora_env_switches.cc and propagate it in
+render_process_host_impl.cc like the other --fingerprint-screen-*
+switches. In ScreenOrientation type()/angle(), prefer the explicit value:
+portrait-primary 0, landscape-primary 90, portrait-secondary 180,
+landscape-secondary 270. Desktop keeps natural landscape angles (0/180),
+ignores portrait values, and keeps 0051's landscape-primary/0 fallback
+when the switch is absent or invalid. 0051's desktop detection is folded
+into AuroraScreenMaskingAllowed() unchanged.
+
+Static only: replay 0001~0090 applies; needs the next kernel build +
+on-device re-verify (Android 10 tablet profile).
+---
+ components/ungoogled/ungoogled_switches.cc    |  3 +
+ components/ungoogled/ungoogled_switches.h     |  3 +
+ .../renderer_host/aurora_env_switches.cc      |  2 +
+ .../renderer_host/render_process_host_impl.cc |  1 +
+ .../screen_orientation/screen_orientation.cc  | 70 +++++++++++++++++--
+ 5 files changed, 74 insertions(+), 5 deletions(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 12cf060..5997531 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -138,6 +138,9 @@ const char kFingerprintScreenWidth[] = "fingerprint-screen-width";
+ // Specify the screen height
+ const char kFingerprintScreenHeight[] = "fingerprint-screen-height";
+ 
++// Aurora(0090): mask screen.orientation type/angle.
++const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
++
+ // Specify the device scale factor
+ const char kFingerprintDeviceScaleFactor[] = "fingerprint-device-scale-factor";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index cf7dab2..65dd1c3 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -107,6 +107,9 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenWidth[];
+ // Specify the screen height
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenHeight[];
+ 
++// Aurora(0090): mask screen.orientation type/angle for the configured profile.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
++
+ // Specify the device scale factor
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceScaleFactor[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 2c500a2..0bffcef 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -47,6 +47,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintPlatform,
+     switches::kFingerprintPlatformVersion,
+     switches::kFingerprintScreenHeight,
++    // Aurora(0090): screen.orientation type/angle for the renderer.
++    switches::kFingerprintScreenOrientation,
+     switches::kFingerprintScreenWidth,
+     switches::kFingerprintTimezone,
+     switches::kFingerprintWebrtcPolicy,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index b77accd..5d95440 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4094,6 +4094,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintPlatform,
+       switches::kFingerprintPlatformVersion,
+       switches::kFingerprintScreenHeight,
++      switches::kFingerprintScreenOrientation,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+       switches::kFingerprintWebrtcPolicy,
+diff --git a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+index e093d41..0c22f45 100644
+--- a/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
++++ b/third_party/blink/renderer/modules/screen_orientation/screen_orientation.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/modules/screen_orientation/screen_orientation.h"
+ 
+ #include <memory>
++#include <string>
+ 
+ #include "base/command_line.h"
+ #include "base/memory/raw_ptr_exclusion.h"
+@@ -95,9 +96,7 @@ namespace {
+ // screen.orientation 不应再报 Android 宿主的 portrait-primary/90(见 P0 探针
+ // orientation=portrait-primary)。桌面 Windows 的真实取值是 landscape-primary/
+ // angle 0;仅在 --fingerprint 已设且 --disable-spoofing 不含 "screen" 时生效。
+-bool AuroraDesktopOrientationEnabled() {
+-  const base::CommandLine* command_line =
+-      base::CommandLine::ForCurrentProcess();
++bool AuroraScreenMaskingAllowed(const base::CommandLine* command_line) {
+   if (!command_line->HasSwitch(::switches::kFingerprint)) {
+     return false;
+   }
+@@ -106,6 +105,39 @@ bool AuroraDesktopOrientationEnabled() {
+               .find("screen") != std::string::npos) {
+     return false;
+   }
++  return true;
++}
++
++// Aurora(0090): returns the explicit masked orientation requested by the
++// profile, or "undefined" when absent/not applicable. On desktop the natural
++// orientation is landscape, so landscape-primary/secondary use angles 0/180;
++// 0051 remains the fallback (landscape-primary/0) when no valid value is sent.
++std::string AuroraExplicitScreenOrientation(bool desktop) {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!AuroraScreenMaskingAllowed(command_line)) {
++    return std::string();
++  }
++  if (!command_line->HasSwitch(::switches::kFingerprintScreenOrientation)) {
++    return std::string();
++  }
++  const std::string value = command_line->GetSwitchValueASCII(
++      ::switches::kFingerprintScreenOrientation);
++  if (value == "portrait-primary" || value == "portrait-secondary") {
++    return desktop ? std::string() : value;
++  }
++  if (value == "landscape-primary" || value == "landscape-secondary") {
++    return value;
++  }
++  return std::string();
++}
++
++bool AuroraDesktopOrientationEnabled() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!AuroraScreenMaskingAllowed(command_line)) {
++    return false;
++  }
+   bool desktop = false;
+   if (command_line->HasSwitch(::switches::kFingerprintFormFactors)) {
+     desktop = command_line->GetSwitchValueASCII(
+@@ -126,14 +158,42 @@ bool AuroraDesktopOrientationEnabled() {
+ }  // namespace
+ 
+ V8OrientationType ScreenOrientation::type() const {
+-  if (AuroraDesktopOrientationEnabled()) {
++  const bool desktop = AuroraDesktopOrientationEnabled();
++  const std::string masked = AuroraExplicitScreenOrientation(desktop);
++  if (masked == "portrait-primary") {
++    return V8OrientationType(V8OrientationType::Enum::kPortraitPrimary);
++  }
++  if (masked == "portrait-secondary") {
++    return V8OrientationType(V8OrientationType::Enum::kPortraitSecondary);
++  }
++  if (masked == "landscape-primary") {
++    return V8OrientationType(V8OrientationType::Enum::kLandscapePrimary);
++  }
++  if (masked == "landscape-secondary") {
++    return V8OrientationType(V8OrientationType::Enum::kLandscapeSecondary);
++  }
++  if (desktop) {
+     return V8OrientationType(V8OrientationType::Enum::kLandscapePrimary);
+   }
+   return V8OrientationType(OrientationTypeToV8Enum(type_));
+ }
+ 
+ uint16_t ScreenOrientation::angle() const {
+-  if (AuroraDesktopOrientationEnabled()) {
++  const bool desktop = AuroraDesktopOrientationEnabled();
++  const std::string masked = AuroraExplicitScreenOrientation(desktop);
++  if (masked == "portrait-primary") {
++    return 0;
++  }
++  if (masked == "landscape-primary") {
++    return desktop ? 0 : 90;
++  }
++  if (masked == "portrait-secondary") {
++    return 180;
++  }
++  if (masked == "landscape-secondary") {
++    return desktop ? 180 : 270;
++  }
++  if (desktop) {
+     return 0;
+   }
+   return angle_;
+-- 
+2.39.5
+
