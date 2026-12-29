@@ -1,0 +1,163 @@
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 5997531..973b38f 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -138,6 +138,9 @@ const char kFingerprintScreenWidth[] = "fingerprint-screen-width";
+ // Specify the screen height
+ const char kFingerprintScreenHeight[] = "fingerprint-screen-height";
+ 
++// Aurora(0092): Canvas 2D noise amplitude in LSBs.
++const char kFingerprintCanvasNoise[] = "fingerprint-canvas-noise";
++
+ // Aurora(0090): mask screen.orientation type/angle.
+ const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 65dd1c3..e26f1cb 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -107,6 +107,12 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenWidth[];
+ // Specify the screen height
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenHeight[];
+ 
++// Aurora(0092): Canvas 2D noise amplitude in LSBs, "0".."8". Controls how far
++// the deterministic canvas/ImageData readback perturbation moves each sampled
++// channel. Absent keeps the 0011 legacy +-1 LSB; "0" leaves pixels untouched
++// while keeping --fingerprint active for other surfaces.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintCanvasNoise[];
++
+ // Aurora(0090): mask screen.orientation type/angle for the configured profile.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 0bffcef..add4ba9 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -47,6 +47,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintPlatform,
+     switches::kFingerprintPlatformVersion,
+     switches::kFingerprintScreenHeight,
++    // Aurora(0092): Canvas 2D noise amplitude in LSBs (renderer consumes).
++    switches::kFingerprintCanvasNoise,
+     // Aurora(0090): screen.orientation type/angle for the renderer.
+     switches::kFingerprintScreenOrientation,
+     switches::kFingerprintScreenWidth,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 5d95440..17668b4 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4094,6 +4094,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintPlatform,
+       switches::kFingerprintPlatformVersion,
+       switches::kFingerprintScreenHeight,
++      // Aurora(0092): Canvas 2D noise amplitude in LSBs, renderer consumes.
++      switches::kFingerprintCanvasNoise,
+       switches::kFingerprintScreenOrientation,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+diff --git a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+index 5f91706..0e934ea 100644
+--- a/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
++++ b/third_party/blink/renderer/platform/graphics/static_bitmap_image.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/numerics/checked_math.h"
++#include "base/strings/string_number_conversions.h"
+ #include "components/ungoogled/fingerprint_seed.h"
+ #include "components/ungoogled/ungoogled_switches.h"
+ #include "gpu/command_buffer/client/gles2_interface.h"
+@@ -137,8 +138,43 @@ bool IsProtectedPixel(const uint8_t* p, SkColorType ct) {
+   }
+ }
+ 
++// Aurora(0092): Canvas 2D noise amplitude ("--fingerprint-canvas-noise"), an
++// integer in [0, 8]. Absent or unparsable keeps the 0011 legacy +-1 LSB.
++constexpr int kMaxCanvasNoiseAmplitude = 8;
++
++int GetCanvasNoiseAmplitude() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprintCanvasNoise)) {
++    return 1;
++  }
++  int amplitude = 1;
++  if (!base::StringToInt(
++          command_line->GetSwitchValueASCII(switches::kFingerprintCanvasNoise),
++          &amplitude)) {
++    return 1;
++  }
++  if (amplitude < 0) {
++    return 0;
++  }
++  if (amplitude > kMaxCanvasNoiseAmplitude) {
++    return kMaxCanvasNoiseAmplitude;
++  }
++  return amplitude;
++}
++
++// Signed delta in [-|amplitude|, +|amplitude|] from the low bits of |bits|,
++// applied with saturation so the channel stays in [0, 255].
++void AdjustChannel(uint8_t* channel, uint64_t bits, int amplitude) {
++  const int span = 2 * amplitude + 1;
++  const int delta = static_cast<int>(bits % static_cast<uint64_t>(span)) -
++                    amplitude;
++  const int value = static_cast<int>(*channel) + delta;
++  *channel = static_cast<uint8_t>(value < 0 ? 0 : (value > 255 ? 255 : value));
++}
++
+ // Flips the least-significant bit of R/G/B (a +-1 change), driven by |h|.
+-// Alpha is never touched.
++// Alpha is never touched. Amplitude 1 keeps this byte-exact legacy path.
+ void PerturbPixel(uint8_t* p, SkColorType ct, uint64_t h) {
+   // Three channel bits; make sure at least one is set so the pixel really
+   // changes (otherwise ~1 in 8 sampled pixels would be a no-op and the noise
+@@ -201,6 +237,10 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+   if (!addr || !GetCanvasNoiseSeed(&seed)) {
+     return;
+   }
++  const int amplitude = GetCanvasNoiseAmplitude();
++  if (amplitude <= 0) {
++    return;
++  }
+   const int width = info.width();
+   const int height = info.height();
+   const int bytes_per_pixel = info.bytesPerPixel();
+@@ -267,7 +307,36 @@ void StaticBitmapImage::ShuffleSubchannelColorData(const void* addr,
+         seed ^ (static_cast<uint64_t>(x) << 32) ^
+         (static_cast<uint64_t>(y) * 0x9E3779B97F4A7C15ull) ^
+         0xA24BAED4963EE407ull);
+-    PerturbPixel(pixel, color_type, pixel_hash);
++    if (amplitude == 1) {
++      PerturbPixel(pixel, color_type, pixel_hash);
++      continue;
++    }
++    // Aurora(0092): amplitude > 1 widens the perturbation to +-amplitude LSB
++    // per RGB channel; alpha is still never touched and packed 16-bit formats
++    // keep the +-1 path above.
++    switch (color_type) {
++      case kRGBA_8888_SkColorType:
++        AdjustChannel(&pixel[0], pixel_hash, amplitude);
++        AdjustChannel(&pixel[1], pixel_hash >> 16, amplitude);
++        AdjustChannel(&pixel[2], pixel_hash >> 32, amplitude);
++        break;
++      case kBGRA_8888_SkColorType:
++        AdjustChannel(&pixel[2], pixel_hash, amplitude);
++        AdjustChannel(&pixel[1], pixel_hash >> 16, amplitude);
++        AdjustChannel(&pixel[0], pixel_hash >> 32, amplitude);
++        break;
++      case kRGB_888x_SkColorType:
++        AdjustChannel(&pixel[0], pixel_hash, amplitude);
++        AdjustChannel(&pixel[1], pixel_hash >> 16, amplitude);
++        AdjustChannel(&pixel[2], pixel_hash >> 32, amplitude);
++        break;
++      case kGray_8_SkColorType:
++        AdjustChannel(&pixel[0], pixel_hash, amplitude);
++        break;
++      default:
++        PerturbPixel(pixel, color_type, pixel_hash);
++        break;
++    }
+   }
+ }
+ 
