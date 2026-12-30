@@ -1209,8 +1209,10 @@ jobs:
           if grep -q '^--fingerprint-screen-width=360$' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches render 1080/3 -> --fingerprint-screen-width=360"; else assert_fail "edited new switches missing --fingerprint-screen-width=360"; fi
           if grep -q '^--disable-spoofing=canvas$' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches add --disable-spoofing=canvas"; else assert_fail "edited new switches missing --disable-spoofing=canvas"; fi
           if ! grep -q 'fingerprinting-canvas-image-data-noise' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches drop canvas noise flag"; else assert_fail "edited new switches still contain canvas noise flag"; fi
+          if ! grep -q '^--fingerprint-canvas-noise=' "$OUT/sw-env2-new-edited.txt"; then assert_ok "edited new switches drop 0092 canvas amplitude flag (canvas off)"; else assert_fail "edited new switches still contain --fingerprint-canvas-noise"; fi
           edit_sw=$(grep -c '^--' "$OUT/sw-env2-new-edited.txt" 2>/dev/null || true)
-          if [ "$edit_sw" = "34" ]; then assert_ok "edited new switches still 34 -- lines"; else assert_fail "edited new switches count=$edit_sw expected 34"; fi
+          # 0092: canvas on 发 2 条(canvas-image-data-noise + canvas-noise=N), 关掉只留 --disable-spoofing=canvas(其中 canvas 1 条) -> 34-2+1=33。
+          if [ "$edit_sw" = "33" ]; then assert_ok "edited new switches 33 -- lines (canvas off: -2 canvas flags +1 --disable-spoofing)"; else assert_fail "edited new switches count=$edit_sw expected 33"; fi
           if cmp -s "$OUT/sw-env2-legacy-edited.txt" "$OUT/legacy-env2.seed.txt"; then assert_ok "console edit did not touch legacy switches (stale copy retained)"; else assert_fail "console edit modified legacy switches"; fi
           if ! cmp -s "$OUT/sw-env2-new-edited.txt" "$OUT/sw-env2-legacy-edited.txt"; then assert_ok "edited new switches differ from stale legacy copy"; else assert_fail "edited new switches equal stale legacy copy"; fi
           snap env2-edited
@@ -1243,14 +1245,14 @@ jobs:
           python3 "$WORK/ui.py" scroll "打开环境 我的环境 2" 20 down 12 >/dev/null 2>&1 || true
           watch_start reopen-env2 3000
           python3 "$WORK/ui.py" tap "打开环境 我的环境 2" 20 >/dev/null 2>&1 || true
-          wait_log "AuroraChrome: env=$ENV2 switches=34" env2-reopen 90 || true
-          if grep -q "AuroraChrome: env=$ENV2 switches=34" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel cold reopened env2 using new path only (switches=34)"; else assert_fail "kernel env2 reopen log missing"; fi
+          wait_log "AuroraChrome: env=$ENV2 switches=33" env2-reopen 90 || true
+          if grep -q "AuroraChrome: env=$ENV2 switches=33" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel cold reopened env2 using new path only (switches=33 after canvas off)"; else assert_fail "kernel env2 reopen log missing (expected switches=33)"; fi
           if ! grep -q "migrated legacy switches env=$ENV2" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "kernel did not re-migrate legacy after new path exists"; else assert_fail "kernel re-migrated legacy on reopen"; fi
           if ! grep -q "switches using legacy read-only fallback envId=$ENV2" "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "console did not fall back to legacy after new path exists"; else assert_fail "console fell back to legacy after new path exists"; fi
           if ! grep -q 'fingerprint-platform=windows\|fingerprint-screen-width=1234' "$OUT/logcat-env2-reopen.txt" 2>/dev/null; then assert_ok "decoy legacy switches never applied/logged"; else assert_fail "decoy legacy switches observed in log"; fi
           pending_assert reopen-env2 open "$ENV2"
           status_assert env2-reopen "$ENV2" running 30
-          status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 34 false
+          status_fields_assert env2-reopen "$ENV2" "$OUT/status-running-env2-reopen.json" 33 false
           PID_ENV2B=$(slot_pid 1)
           if [ -n "$PID_ENV2B" ] && [ "$PID_ENV2B" != "$PID_ENV2" ]; then assert_ok "reopened env2 got fresh slot1 pid=$PID_ENV2B (was $PID_ENV2)"; else assert_fail "reopened env2 slot1 pid unexpected ($PID_ENV2B vs $PID_ENV2)"; fi
           if [ "$(slot_pid 0)" = "$PID1" ]; then assert_ok "env1 slot0 pid=$PID1 untouched by env2 reopen"; else assert_fail "env1 slot0 pid changed by env2 reopen ($(slot_pid 0) vs $PID1)"; fi
