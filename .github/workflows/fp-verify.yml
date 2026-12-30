@@ -24,8 +24,8 @@ jobs:
     env:
       APK_TAG: aurora-b31e66e88d4469faff21e27111387f2879f31d89
       APK_EXPECT_SIZE: "413485505"
-      APK_EXPECT_SHA256: "a55791c3831598c2b4d0f64168db83ce9714338cbd58f6a9526714d3ea8ca598"
-      APK_EXPECT_RUN_ID: "52556111463"
+      APK_EXPECT_SHA256: "17795ee93a4f55581c27d2b2a407e38191466a916b4e2716e1f6a22630f81bb1"
+      APK_EXPECT_RUN_ID: "52669235545"
       FP_OUT: /tmp/fp-verify-out
       FP_APK: /tmp/fp-apk/aurora-chrome-x64.apk
     steps:
