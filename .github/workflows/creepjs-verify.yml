@@ -1,4 +1,4 @@
-name: creepjs-verify (upstream CreepJS fork, x64 APK #106, API34 emulator, 3 default templates)
+name: creepjs-verify (upstream CreepJS fork, x64 APK #112 @ 8f197137, API34 emulator, 3 default templates)
 
 on:
   push:
@@ -160,7 +160,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### creepjs-verify — upstream CreepJS (\`${CREEPJS_REPO}\` @ \`${CREEPJS_SHA}\`, docs/ unmodified) on x64 APK #106, API 34 x86_64"
+            echo "### creepjs-verify — upstream CreepJS (\`${CREEPJS_REPO}\` @ \`${CREEPJS_SHA}\`, docs/ unmodified) on x64 APK #112 @ 8f197137, API 34 x86_64"
             echo "- run: ${{ github.run_id }} attempt ${{ github.run_attempt }}, sha: ${{ github.sha }}"
             echo "- emulator step outcome: ${{ steps.emulator.outcome }}"
             echo "- fork Pages mirror: https://kamw26747.github.io/creepjs/"
