@@ -25,6 +25,7 @@ import kotlin.math.roundToInt
 object EnvSwitches {
 
     private val SEED_HEX_RE = Regex("^[0-9a-f]{64}$")
+    private val FONT_PROFILE_RE = Regex("^[a-z0-9_]{1,48}$")
     private val SCREEN_ORIENTATIONS = setOf(
         "portrait-primary",
         "landscape-primary",
@@ -69,6 +70,19 @@ object EnvSwitches {
     }
 
     /** screen.color_depth 存储值(schema enum 24/30,缺省 24),与内核 0098 白名单一致。 */
+    /**
+     * persona.fonts.profile(schema `^[a-z0-9_]+$`、maxLength 48)→ 内核
+     * --fingerprint-fonts-profile:内核按词元识别 aosp/samsung/windows,未识别取值
+     * 回落旧的平台过滤;空串/非法字符/超长直接抛 IllegalArgumentException。
+     */
+    fun fontProfileOf(raw: String): String {
+        val v = raw.trim()
+        require(FONT_PROFILE_RE.matches(v)) {
+            "字体配置 fonts.profile 仅允许 [a-z0-9_] 且不超过 48 字符: $raw"
+        }
+        return v
+    }
+
     fun colorDepthOf(raw: Int): Int {
         require(raw == 24 || raw == 30) { "屏幕色深仅支持 24 或 30: $raw" }
         return raw
@@ -135,6 +149,9 @@ object EnvSwitches {
         lines += "--fingerprint-screen-orientation=${orientationOf(p.orientation)}"
         // 0098:screen.colorDepth()/pixelDepth() 覆盖(24/30,缺省 24)。
         lines += "--fingerprint-screen-color-depth=${colorDepthOf(p.colorDepth)}"
+        // 0102:fonts.profile → --fingerprint-fonts-profile;内核按词元选择字体集
+        // (aosp/samsung/windows),未识别取值回落旧平台过滤。
+        lines += "--fingerprint-fonts-profile=${fontProfileOf(p.fontProfile)}"
         lines += "--fingerprint-device-scale-factor=${formatDecimal(p.dpr)}"
         if (p.cpuCores > 0) {
             lines += "--fingerprint-hardware-concurrency=${p.cpuCores}"

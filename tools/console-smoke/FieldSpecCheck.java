@@ -262,6 +262,15 @@ public final class FieldSpecCheck {
                 && depth.input == AuroraFieldSpecs.Input.INTEGER
                 && java.util.Arrays.equals(depth.options, new String[] {"24", "30"})
                 && AuroraFieldSpecs.supportNote(depth).contains("0098"));
+        AuroraFieldSpecs.Spec fontProfile = AuroraFieldSpecs.specByPath("persona.fonts.profile");
+        check("fonts.profile 0102 KERNEL editable text", fontProfile != null && fontProfile.enabled
+                && fontProfile.support == AuroraFieldSpecs.Support.KERNEL
+                && fontProfile.kind == AuroraFieldSpecs.Kind.TEXT
+                && fontProfile.templateTracked
+                && AuroraFieldSpecs.supportNote(fontProfile).contains("0102 已生效"));
+        check("fonts.profile no longer STORED_ONLY",
+                fontProfile != null
+                        && fontProfile.support != AuroraFieldSpecs.Support.STORED_ONLY);
         AuroraFieldSpecs.Spec font = AuroraFieldSpecs.specByPath(
                 "persona.fonts.allow_local_font_access");
         if (font != null) {

@@ -101,7 +101,8 @@
           "additionalProperties": false,
           "required": ["profile", "allow_local_font_access"],
           "properties": {
-            "profile": { "type": "string", "pattern": "^[a-z0-9_]+$", "maxLength": 48 },
+            "profile": { "type": "string", "pattern": "^[a-z0-9_]+$", "maxLength": 48,
+              "description": "字体集档案(小写词元串,如 android_15_aosp/android_14_samsung/windows_11_latin);0102 起下发 --fingerprint-fonts-profile,内核按词元 aosp(0017/0088 AOSP 字体+别名)/samsung(另加 Samsung 自家字体族)/windows(0052/0080 Windows 核心字体)选择字体集,未知取值回落旧平台过滤" },
             "allow_local_font_access": { "type": "boolean" }
           }
         },

@@ -438,6 +438,26 @@ class EnvSwitchesTest {
     }
 
     @Test
+    fun fontProfileSwitchFollowsStoredValue() {
+        // 0102:fonts.profile 恒下发,三档模板按词元映射到内核既有字体白名单。
+        assertTrue("--fingerprint-fonts-profile=android_15_aosp" in switchLines(EnvSwitches.render(phone(), seed)))
+        assertTrue(
+            "--fingerprint-fonts-profile=android_14_samsung" in switchLines(
+                EnvSwitches.render(templateProfile(TemplateKind.TABLET, envId, "JP-Tablet-01"), seed),
+            ),
+        )
+        assertTrue(
+            "--fingerprint-fonts-profile=windows_11_latin" in switchLines(
+                EnvSwitches.render(templateProfile(TemplateKind.DESKTOP, envId, "US-Desktop-01"), seed),
+            ),
+        )
+        assertEquals("custom_profile_1", EnvSwitches.fontProfileOf("custom_profile_1"))
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.fontProfileOf("Android-15 AOSP") }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.fontProfileOf("a".repeat(49)) }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.fontProfileOf("") }
+    }
+
+    @Test
     fun envPathsAreScopedByEnvId() {
         val dir = java.io.File("/data/user/0/com.aurora.console/files")
         val f = AuroraEnvPaths.switchesFile(dir, envId)

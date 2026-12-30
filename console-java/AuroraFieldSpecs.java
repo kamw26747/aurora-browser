@@ -289,8 +289,13 @@ final class AuroraFieldSpecs {
         out.add(new Section("屏幕", screen));
 
         List<Spec> fonts = new ArrayList<>();
-        fonts.add(stored("persona.fonts.profile", "字体配置 fonts.profile", "字体配置",
-                "内核 0017 仅按平台走 AOSP 字体白名单,不读取此配置;仅保留原值。"));
+        fonts.add(text("persona.fonts.profile", "字体配置 fonts.profile", "字体配置",
+                "android_15_aosp", Support.KERNEL, true, true,
+                "0102 已生效:Console 下发 --fingerprint-fonts-profile,内核按词元选择字体集:"
+                        + "含 aosp → 0017/0088 AOSP 字体与桌面别名;含 samsung → 另放行"
+                        + " Samsung 自家字体族(samsung 前缀,如 SamsungOne/SamsungSans);"
+                        + "含 windows → 0052/0080 Windows 核心字体;未识别取值回落旧的平台过滤。"
+                        + "取值限 [a-z0-9_],最长 48。"));
         fonts.add(bool("persona.fonts.allow_local_font_access",
                 "允许本地字体访问（allow_local_font_access）", "允许本地字体访问",
                 Support.NO_KERNEL, false, false,

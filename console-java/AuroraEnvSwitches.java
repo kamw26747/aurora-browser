@@ -50,6 +50,7 @@ final class AuroraEnvSwitches {
         JSONObject gpu = optObject(persona, "gpu");
         JSONObject screen = optObject(persona, "screen");
         JSONObject locale = optObject(persona, "locale");
+        JSONObject fonts = optObject(persona, "fonts");
 
         String personaClass = persona.optString("class", "");
         int screenWidth = screen.optInt("width", 0);
@@ -103,6 +104,9 @@ final class AuroraEnvSwitches {
         lines.add("--fingerprint-screen-orientation=" + orientation);
         // 0098:screen.color_depth 24/30;与 EnvSwitches.kt 同一套枚举校验。
         lines.add("--fingerprint-screen-color-depth=" + colorDepthOf(screen));
+        // 0102:fonts.profile → --fingerprint-fonts-profile;与 EnvSwitches.kt 同一套格式校验,
+        // 内核按词元识别 aosp/samsung/windows,未识别取值回落旧平台过滤。
+        lines.add("--fingerprint-fonts-profile=" + fontsProfileOf(fonts));
         lines.add("--fingerprint-device-scale-factor=" + formatDecimal(dpr));
         int cpuCores = device.optInt("cpu_cores", 0);
         if (cpuCores > 0) {
@@ -426,6 +430,16 @@ final class AuroraEnvSwitches {
         throw new IllegalArgumentException(
                 "屏幕方向非法: " + raw
                         + "(允许: portrait-primary, landscape-primary, portrait-secondary, landscape-secondary)");
+    }
+
+    /** persona.fonts.profile(schema ^[a-z0-9_]{1,48}$),非法值直接抛 IllegalArgumentException。 */
+    static String fontsProfileOf(JSONObject fonts) {
+        String raw = clean(fonts.optString("profile", ""));
+        if (raw.isEmpty() || raw.length() > 48 || !raw.matches("[a-z0-9_]+")) {
+            throw new IllegalArgumentException(
+                    "字体配置 fonts.profile 仅允许 [a-z0-9_] 且不超过 48 字符: " + raw);
+        }
+        return raw;
     }
 
     static String platformOf(String osName) {

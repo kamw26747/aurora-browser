@@ -61,10 +61,13 @@ require_regex() {
 }
 
 F_SPECS="console-java/AuroraFieldSpecs.java"
+F_ENV_JAVA="console-java/AuroraEnvSwitches.java"
+F_ENV_KT="console/app/src/main/java/com/aurora/console/env/EnvSwitches.kt"
 F_EDITOR="console-java/AuroraEnvEditor.java"
 F_KERNELS="kernel/patches/0099-aurora-kernel-locale-calendar.patch"
 F_KERNEL100="kernel/patches/0100-aurora-kernel-locale-numbering-system.patch"
 F_KERNEL101="kernel/patches/0101-aurora-kernel-locale-hour-cycle.patch"
+F_KERNEL102="kernel/patches/0102-aurora-kernel-fonts-profile.patch"
 F_ACT="console-java/AuroraConsoleActivity.java"
 F_STORE="console-java/AuroraProfileStore.java"
 F_VALID="console-java/AuroraConsistencyValidator.java"
@@ -164,6 +167,20 @@ require_anchors "registry/editor: hour_cycle 为可编辑 KERNEL radio(0101)" "$
 require_anchors "kernel switch: JS 默认 locale 加 -u-hc- 扩展(0101)" "$F_KERNEL101" \
   '-hc-' \
   'kFingerprintLocaleHourCycle'
+require_anchors "registry/editor: fonts.profile 为可编辑 KERNEL 文本(0102)" "$F_SPECS" \
+  'text("persona.fonts.profile", "字体配置 fonts.profile", "字体配置",' \
+  '0102 已生效:Console 下发 --fingerprint-fonts-profile' \
+  '未识别取值回落旧的平台过滤'
+require_anchors "kernel switch: fonts.profile 选字体集(0102)" "$F_KERNEL102" \
+  'kFingerprintFontsProfile' \
+  'GetFingerprintFontProfile' \
+  'IsSamsungVendorFontFamily'
+require_anchors "console: Java/Kotlin 恒下发 --fingerprint-fonts-profile 并校验格式(0102)" "$F_ENV_JAVA" \
+  '--fingerprint-fonts-profile=' \
+  'static String fontsProfileOf(JSONObject fonts)'
+require_anchors "console(kotlin): fonts.profile 映射开关(0102)" "$F_ENV_KT" \
+  '--fingerprint-fonts-profile=' \
+  'fun fontProfileOf(raw: String): String'
 require_anchors "editor: DERIVED/STORED 不走可编辑控件" "$F_EDITOR" \
   '&& spec.kind != AuroraFieldSpecs.Kind.STORED' \
   '&& spec.kind != AuroraFieldSpecs.Kind.DERIVED' \
