@@ -69,7 +69,6 @@ object EnvSwitches {
         return v
     }
 
-    /** screen.color_depth 存储值(schema enum 24/30,缺省 24),与内核 0098 白名单一致。 */
     /**
      * persona.fonts.profile(schema `^[a-z0-9_]+$`、maxLength 48)→ 内核
      * --fingerprint-fonts-profile:内核按词元识别 aosp/samsung/windows,未识别取值
@@ -83,6 +82,7 @@ object EnvSwitches {
         return v
     }
 
+    /** screen.color_depth 存储值(schema enum 24/30,缺省 24),与内核 0098 白名单一致。 */
     fun colorDepthOf(raw: Int): Int {
         require(raw == 24 || raw == 30) { "屏幕色深仅支持 24 或 30: $raw" }
         return raw
@@ -233,6 +233,11 @@ object EnvSwitches {
             lines += "--fingerprinting-canvas-measuretext-noise"
             // 0096:measureText 宽度缩放 ppm(0..2000;缺省内核 10)。
             lines += "--fingerprint-textmetrics-noise=${formatDecimal(textWidthScalePpm)}"
+        }
+        // 0103:WebGL getParameter 参数级伪装(池外通道位/采样数/TEXEL_OFFSET)。
+        // webgl 启用且 spoof_params=true 时下发;关=内核保持旧行为。
+        if (n.webglEnabled && n.webglSpoofParams) {
+            lines += "--fingerprint-webgl-params"
         }
         // 0093:WebGL readPixels 幅度(0..4 LSB)。即使 webgl 被 disable-spoofing
         // 关掉也显式发 0——0009 的启用门只看 canvas,不发 0 噪声仍会生效。

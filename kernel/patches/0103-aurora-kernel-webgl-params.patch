@@ -1,0 +1,391 @@
+From 2d701f546389e37f8ecb99d89671a5b9e52b9e18 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 06:28:14 +0000
+Subject: [PATCH] Aurora(0103): consume noise.webgl.spoof_params via
+ getParameter synthesis
+
+Parameter-level WebGL getParameter() spoofing behind the new
+--fingerprint-webgl-params switch (default off). With the switch absent
+getParameter() behaves exactly as before.
+
+When enabled and WebGL fingerprinting is active, synthesizes the pnames
+the pool (webgl_config_data.h) does not carry, while the bound draw
+framebuffer is the default drawing buffer:
+- RED/GREEN/BLUE_BITS = 8, ALPHA/DEPTH/STENCIL_BITS from the drawing
+  buffer attributes (alpha ? 8 : 0, depth ? 24 : 0, stencil ? 8 : 0);
+- SAMPLE_BUFFERS/SAMPLES follow the spoofed antialias attribute
+  (antialias=false -> 0/0, antialias=true -> 1/4; MAX_SAMPLES is 4/8/16
+  across every pool config);
+- WebGL2 MIN_PROGRAM_TEXEL_OFFSET = -(MAX_PROGRAM_TEXEL_OFFSET + 1) = -8
+  using the config's pool value (7);
+- WebGL1 MAX_COLOR_ATTACHMENTS_EXT reads 0x8CDF (8) from the WebGL2 pool
+  after the WEBGL_draw_buffers extension gate, so a context without the
+  extension still gets INVALID_ENUM.
+
+Pnames without a reliable value (UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+MAX_VIEWS_OVR, IMPLEMENTATION_COLOR_READ_FORMAT/TYPE,
+COMPRESSED_TEXTURE_FORMATS) are left to the native path.
+
+Also registers the switch in ungoogled_switches.{h,cc}, the
+aurora_env_switches allowlist and the browser->renderer propagation list.
+---
+ components/ungoogled/ungoogled_switches.cc    |   5 +
+ components/ungoogled/ungoogled_switches.h     |   7 +
+ .../renderer_host/aurora_env_switches.cc      |   2 +
+ .../renderer_host/render_process_host_impl.cc |   2 +
+ .../webgl/webgl2_rendering_context_base.cc    |  17 ++-
+ .../modules/webgl/webgl_fingerprint.cc        | 134 +++++++++++++++++-
+ .../modules/webgl/webgl_fingerprint.h         |  25 ++++
+ .../webgl/webgl_rendering_context_base.cc     |  29 +++-
+ 8 files changed, 217 insertions(+), 4 deletions(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index f33fc55..4614821 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -105,6 +105,11 @@ const char kFingerprintWebglRenderer[] = "fingerprint-webgl-renderer";
+ // GL_VENDOR follows the same pool entry via 0089).
+ const char kFingerprintWebglVendor[] = "fingerprint-webgl-vendor";
+ 
++// Aurora(0103): parameter-level WebGL getParameter() spoofing for the values
++// the pool does not carry (channel/depth/stencil bits, samples,
++// MIN_PROGRAM_TEXEL_OFFSET, MAX_COLOR_ATTACHMENTS).
++const char kFingerprintWebglParams[] = "fingerprint-webgl-params";
++
+ // Specify the form factors (mobile | tablet | desktop): drives UA-CH
+ // Sec-CH-UA-Form-Factors and the Sec-CH-UA-Mobile flag.
+ const char kFingerprintFormFactors[] = "fingerprint-form-factors";
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 5f3a662..fb47496 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -54,6 +54,13 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglRenderer[];
+ // a declared renderer wins when both switches are present.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglVendor[];
+ 
++// Aurora(0103): parameter-level WebGL getParameter() spoofing (noise.webgl.
++// spoof_params) for values the pool does not carry: drawing buffer channel /
++// depth / stencil bits, SAMPLE_BUFFERS / SAMPLES, MIN_PROGRAM_TEXEL_OFFSET and
++// (WebGL1 WEBGL_draw_buffers) MAX_COLOR_ATTACHMENTS_EXT. Boolean; absent
++// keeps the previous getParameter behaviour byte for byte.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglParams[];
++
+ // Specify the form factors (UA-CH Sec-CH-UA-Form-Factors / navigator.userAgentData
+ // high-entropy "formFactors"): mobile | tablet | desktop. Omitted = keep native.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFormFactors[];
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 43d7a7c..fabcbb0 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -36,6 +36,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintWebglRenderer,
+     // Aurora(0097): WebGL vendor 精确选池(渲染进程消费)。
+     switches::kFingerprintWebglVendor,
++    // Aurora(0103): WebGL getParameter 参数级伪装(渲染进程消费)。
++    switches::kFingerprintWebglParams,
+     switches::kFingerprintFormFactors,
+     switches::kFingerprintDeviceScaleFactor,
+     switches::kFingerprintHardwareConcurrency,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 48aa308..b7422e8 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4087,6 +4087,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintWebglRenderer,
+       // Aurora(0097): WebGL vendor pool selector (renderer process consumes).
+       switches::kFingerprintWebglVendor,
++      // Aurora(0103): WebGL getParameter spoofing (renderer consumes).
++      switches::kFingerprintWebglParams,
+       switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+index 4f7ca70..0688402 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl2_rendering_context_base.cc
+@@ -4854,9 +4854,24 @@ ScriptValue WebGL2RenderingContextBase::getParameter(ScriptState* script_state,
+   // Fingerprint spoofing: override WebGL2 parameters with a self-consistent
+   // real-device config selected by the --fingerprint seed.
+   {
++    // Aurora(0103): channel/sample params describe the bound draw framebuffer;
++    // they are only synthesized while the default drawing buffer is bound and
++    // mirror getContextAttributes().
++    DrawingBuffer* fingerprint_drawing_buffer = GetDrawingBuffer();
++    WebGLFingerprintContext fingerprint_context;
++    fingerprint_context.default_framebuffer = !framebuffer_binding_;
++    fingerprint_context.has_alpha =
++        CreationAttributes().alpha && fingerprint_drawing_buffer &&
++        !fingerprint_drawing_buffer->RequiresAlphaChannelToBePreserved();
++    fingerprint_context.has_depth =
++        CreationAttributes().depth && fingerprint_drawing_buffer &&
++        fingerprint_drawing_buffer->HasDepthBuffer();
++    fingerprint_context.has_stencil =
++        CreationAttributes().stencil && fingerprint_drawing_buffer &&
++        fingerprint_drawing_buffer->HasStencilBuffer();
+     ScriptValue fingerprint_value;
+     if (TryGetWebGLParameter(script_state, pname, IsWebGL2(),
+-                             &fingerprint_value)) {
++                             fingerprint_context, &fingerprint_value)) {
+       return fingerprint_value;
+     }
+   }
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+index d5188d6..45229c5 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+@@ -134,6 +134,107 @@ const WebGLParamSet& ActiveParamSet(const WebGLConfig& config, bool is_webgl2) {
+   return is_webgl2 ? config.gl2 : config.gl1;
+ }
+ 
++// Aurora(0103): --fingerprint-webgl-params (noise.webgl.spoof_params) gates
++// the parameter-level synthesis below. Absent = off: getParameter keeps the
++// pool-only behaviour byte for byte.
++bool IsWebGLParamsSpoofEnabled() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      ::switches::kFingerprintWebglParams);
++}
++
++// GL enums from gl2.h / the WebGL IDL that the pool (webgl_config_data.h) does
++// not carry. MAX_PROGRAM_TEXEL_OFFSET (0x8905) and MAX_SAMPLES (0x8D57) are in
++// the pool and are only read here for cross-checking.
++constexpr unsigned kParamRedBits = 0x0D52;
++constexpr unsigned kParamGreenBits = 0x0D53;
++constexpr unsigned kParamBlueBits = 0x0D54;
++constexpr unsigned kParamAlphaBits = 0x0D55;
++constexpr unsigned kParamDepthBits = 0x0D56;
++constexpr unsigned kParamStencilBits = 0x0D57;
++constexpr unsigned kParamSampleBuffers = 0x80A8;
++constexpr unsigned kParamSamples = 0x80A9;
++constexpr unsigned kParamMinProgramTexelOffset = 0x8904;
++constexpr unsigned kParamMaxProgramTexelOffset = 0x8905;
++
++// Synthesizes the parameters the pool does not carry so they stay consistent
++// with the selected config and the context's own attributes. Returns false
++// (caller falls back to native getParameter) when the switch is off, on a
++// non-default framebuffer, or for any pname without a reliable value.
++bool SpoofWebGLParameter(ScriptState* script_state,
++                         unsigned pname,
++                         bool is_webgl2,
++                         const WebGLConfig& config,
++                         const WebGLFingerprintContext& context,
++                         ScriptValue* out) {
++  if (!IsWebGLParamsSpoofEnabled()) {
++    return false;
++  }
++  switch (pname) {
++    case kParamRedBits:
++    case kParamGreenBits:
++    case kParamBlueBits:
++      // Default drawing buffer is RGBA8 on every pool device.
++      if (!context.default_framebuffer) {
++        return false;
++      }
++      *out = WebGLAny(script_state, 8);
++      return true;
++    case kParamAlphaBits:
++      if (!context.default_framebuffer) {
++        return false;
++      }
++      *out = WebGLAny(script_state, context.has_alpha ? 8 : 0);
++      return true;
++    case kParamDepthBits:
++      if (!context.default_framebuffer) {
++        return false;
++      }
++      *out = WebGLAny(script_state, context.has_depth ? 24 : 0);
++      return true;
++    case kParamStencilBits:
++      if (!context.default_framebuffer) {
++        return false;
++      }
++      *out = WebGLAny(script_state, context.has_stencil ? 8 : 0);
++      return true;
++    case kParamSampleBuffers:
++    case kParamSamples: {
++      if (!context.default_framebuffer) {
++        return false;
++      }
++      // Mirror the spoofed getContextAttributes().antialias (0008/0010):
++      // antialias=false reports no multisample buffer, antialias=true
++      // reports 4x MSAA, which every pool config allows (MAX_SAMPLES is
++      // 4/8/16 across the pool).
++      if (!ActiveParamSet(config, is_webgl2).antialias) {
++        *out = WebGLAny(script_state, 0);
++        return true;
++      }
++      *out = WebGLAny(script_state, pname == kParamSampleBuffers ? 1 : 4);
++      return true;
++    }
++    case kParamMinProgramTexelOffset: {
++      // WebGL2 only. ANGLE reports a symmetric pair around -1, and the pool
++      // carries MAX_PROGRAM_TEXEL_OFFSET = 7 for every config, so derive
++      // MIN_PROGRAM_TEXEL_OFFSET = -(max + 1) = -8.
++      if (!is_webgl2) {
++        return false;
++      }
++      int max_offset = 7;
++      for (const auto& e : ActiveParamSet(config, true).i32) {
++        if (e.pname == kParamMaxProgramTexelOffset) {
++          max_offset = static_cast<int>(e.value);
++          break;
++        }
++      }
++      *out = WebGLAny(script_state, -(max_offset + 1));
++      return true;
++    }
++    default:
++      return false;
++  }
++}
++
+ // WEBGL_debug_renderer_info enums (webgl_debug_renderer_info.h). These are
+ // extension-gated upstream and handled at their case sites, not at the top.
+ constexpr unsigned kUnmaskedVendorWebgl = 0x9245;
+@@ -209,6 +310,7 @@ bool IsWebGLFingerprintEnabled() {
+ bool TryGetWebGLParameter(ScriptState* script_state,
+                           unsigned pname,
+                           bool is_webgl2,
++                          const WebGLFingerprintContext& context,
+                           ScriptValue* out) {
+   // UNMASKED_* are extension-gated; let their case sites handle them via
+   // TryGetWebGLUnmaskedParameter() so spoofing only happens once the
+@@ -216,7 +318,37 @@ bool TryGetWebGLParameter(ScriptState* script_state,
+   if (pname == kUnmaskedVendorWebgl || pname == kUnmaskedRendererWebgl) {
+     return false;
+   }
+-  return LookupWebGLParameter(script_state, pname, is_webgl2, out);
++  if (LookupWebGLParameter(script_state, pname, is_webgl2, out)) {
++    return true;
++  }
++  // Aurora(0103): pool misses fall through to the parameter-level synthesis
++  // (only active with --fingerprint-webgl-params).
++  if (!IsWebGLParamsSpoofEnabled()) {
++    return false;
++  }
++  const WebGLConfig* config = GetActiveWebGLConfig();
++  if (!config) {
++    return false;
++  }
++  return SpoofWebGLParameter(script_state, pname, is_webgl2, *config, context,
++                             out);
++}
++
++bool TryGetWebGLParamsInteger(unsigned pname, bool is_webgl2, int* out) {
++  if (!IsWebGLParamsSpoofEnabled()) {
++    return false;
++  }
++  const WebGLConfig* config = GetActiveWebGLConfig();
++  if (!config) {
++    return false;
++  }
++  for (const auto& e : ActiveParamSet(*config, is_webgl2).i32) {
++    if (e.pname == pname) {
++      *out = static_cast<int>(e.value);
++      return true;
++    }
++  }
++  return false;
+ }
+ 
+ bool TryGetWebGLUnmaskedParameter(ScriptState* script_state,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h
+index d594f0e..7925319 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.h
+@@ -21,6 +21,19 @@ class ScriptState;
+ // --disable-spoofing=...gpu...).
+ bool IsWebGLFingerprintEnabled();
+ 
++// Aurora(0103): state of the calling context needed to synthesize the
++// parameter-level spoofed values (noise.webgl.spoof_params). The channel and
++// sample counts describe the bound draw framebuffer, so they are only
++// overridden while the default drawing buffer is bound.
++struct WebGLFingerprintContext {
++  // True when the draw framebuffer is the default drawing buffer.
++  bool default_framebuffer = false;
++  // Mirrors getContextAttributes(): drawing buffer alpha/depth/stencil.
++  bool has_alpha = false;
++  bool has_depth = false;
++  bool has_stencil = false;
++};
++
+ // Tries to produce a spoofed getParameter() value for |pname|. Returns true and
+ // sets |*out| when |pname| is overridden by the active config; returns false
+ // otherwise (the caller must fall back to the real implementation).
+@@ -30,11 +43,23 @@ bool IsWebGLFingerprintEnabled();
+ // deliberately NOT handled here (this returns false for them); they are spoofed
+ // at their case sites via TryGetWebGLUnmaskedParameter() so the upstream
+ // "extension not enabled -> error" behavior is preserved.
++//
++// |context| (Aurora 0103) feeds the parameter-level synthesis that only runs
++// with --fingerprint-webgl-params; with the switch absent the behaviour is
++// identical to the pool-only lookup.
+ bool TryGetWebGLParameter(ScriptState* script_state,
+                           unsigned pname,
+                           bool is_webgl2,
++                          const WebGLFingerprintContext& context,
+                           ScriptValue* out);
+ 
++// Aurora(0103): looks |pname| up in the active config's integer pool and
++// returns its value through |*out|. Only active with
++// --fingerprint-webgl-params (otherwise returns false so the caller keeps the
++// native path, e.g. the WebGL1 WEBGL_draw_buffers extension gate). Used for
++// MAX_COLOR_ATTACHMENTS_EXT (0x8CDF), which lives in the WebGL2 pool only.
++bool TryGetWebGLParamsInteger(unsigned pname, bool is_webgl2, int* out);
++
+ // Like TryGetWebGLParameter() but also covers the UNMASKED_* strings. Call this
+ // from inside the WEBGL_debug_renderer_info extension-gated case so spoofing
+ // only happens once the extension is enabled.
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index 6f45709..2ed62fa 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -4197,9 +4197,24 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+   // real-device config selected by the --fingerprint seed. UNMASKED_* are
+   // skipped here and handled at their extension-gated case sites below.
+   {
++    // Aurora(0103): channel/sample params describe the bound draw framebuffer;
++    // they are only synthesized while the default drawing buffer is bound and
++    // mirror getContextAttributes().
++    DrawingBuffer* fingerprint_drawing_buffer = GetDrawingBuffer();
++    WebGLFingerprintContext fingerprint_context;
++    fingerprint_context.default_framebuffer = !framebuffer_binding_;
++    fingerprint_context.has_alpha =
++        CreationAttributes().alpha && fingerprint_drawing_buffer &&
++        !fingerprint_drawing_buffer->RequiresAlphaChannelToBePreserved();
++    fingerprint_context.has_depth =
++        CreationAttributes().depth && fingerprint_drawing_buffer &&
++        fingerprint_drawing_buffer->HasDepthBuffer();
++    fingerprint_context.has_stencil =
++        CreationAttributes().stencil && fingerprint_drawing_buffer &&
++        fingerprint_drawing_buffer->HasStencilBuffer();
+     ScriptValue fingerprint_value;
+     if (TryGetWebGLParameter(script_state, pname, IsWebGL2(),
+-                             &fingerprint_value)) {
++                             fingerprint_context, &fingerprint_value)) {
+       return fingerprint_value;
+     }
+   }
+@@ -4503,8 +4518,18 @@ ScriptValue WebGLRenderingContextBase::getParameter(ScriptState* script_state,
+           "invalid parameter name, WEBGL_blend_func_extended not enabled");
+       return ScriptValue::CreateNull(script_state->GetIsolate());
+     case GL_MAX_COLOR_ATTACHMENTS_EXT:  // EXT_draw_buffers BEGIN
+-      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2())
++      if (ExtensionEnabled(kWebGLDrawBuffersName) || IsWebGL2()) {
++        // Aurora(0103): --fingerprint-webgl-params takes the value from the
++        // WebGL2 pool (0x8CDF, 8 on every pool config) after the extension
++        // gate, so WebGL1 without WEBGL_draw_buffers still errors out above.
++        int fingerprint_max_color_attachments = 0;
++        if (TryGetWebGLParamsInteger(GL_MAX_COLOR_ATTACHMENTS_EXT,
++                                     /*is_webgl2=*/true,
++                                     &fingerprint_max_color_attachments)) {
++          return WebGLAny(script_state, fingerprint_max_color_attachments);
++        }
+         return WebGLAny(script_state, MaxColorAttachments());
++      }
+       SynthesizeGLError(
+           GL_INVALID_ENUM, "getParameter",
+           "invalid parameter name, WEBGL_draw_buffers not enabled");
+-- 
+2.39.5
+

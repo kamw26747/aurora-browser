@@ -177,6 +177,7 @@ data class NoiseSettings(
     val canvasAmplitude: Int = 2,
     val webglEnabled: Boolean = true,
     val webglAmplitude: Int = 1,
+    val webglSpoofParams: Boolean = true,
     val webgpuEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
     val audioAmplitudePpm: Double = 1.5,
@@ -187,7 +188,7 @@ data class NoiseSettings(
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("canvas2d", JSONObject().put("enabled", canvasEnabled).put("amplitude", canvasAmplitude))
-        put("webgl", JSONObject().put("enabled", webglEnabled).put("amplitude", webglAmplitude).put("spoof_params", true))
+        put("webgl", JSONObject().put("enabled", webglEnabled).put("amplitude", webglAmplitude).put("spoof_params", webglSpoofParams))
         put("webgpu", JSONObject().put("enabled", webgpuEnabled).put("spoof_adapter", true))
         put("audio", JSONObject().put("enabled", audioEnabled).put("amplitude_ppm", audioAmplitudePpm))
         put("sensors", JSONObject().put("enabled", sensorsEnabled).put("jitter", sensorsJitter))
@@ -202,6 +203,7 @@ data class NoiseSettings(
                 canvasAmplitude = o.optJSONObject("canvas2d")?.optInt("amplitude", 2) ?: 2,
                 webglEnabled = o.optJSONObject("webgl")?.optBoolean("enabled", true) ?: true,
                 webglAmplitude = o.optJSONObject("webgl")?.optInt("amplitude", 1) ?: 1,
+                webglSpoofParams = o.optJSONObject("webgl")?.optBoolean("spoof_params", true) ?: true,
                 webgpuEnabled = o.optJSONObject("webgpu")?.optBoolean("enabled", true) ?: true,
                 audioEnabled = o.optJSONObject("audio")?.optBoolean("enabled", true) ?: true,
                 audioAmplitudePpm = o.optJSONObject("audio")?.optDouble("amplitude_ppm", 1.5) ?: 1.5,

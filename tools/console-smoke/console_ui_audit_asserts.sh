@@ -68,6 +68,7 @@ F_KERNELS="kernel/patches/0099-aurora-kernel-locale-calendar.patch"
 F_KERNEL100="kernel/patches/0100-aurora-kernel-locale-numbering-system.patch"
 F_KERNEL101="kernel/patches/0101-aurora-kernel-locale-hour-cycle.patch"
 F_KERNEL102="kernel/patches/0102-aurora-kernel-fonts-profile.patch"
+F_KERNEL103="kernel/patches/0103-aurora-kernel-webgl-params.patch"
 F_ACT="console-java/AuroraConsoleActivity.java"
 F_STORE="console-java/AuroraProfileStore.java"
 F_VALID="console-java/AuroraConsistencyValidator.java"
@@ -181,6 +182,14 @@ require_anchors "console: Java/Kotlin 恒下发 --fingerprint-fonts-profile 并�
 require_anchors "console(kotlin): fonts.profile 映射开关(0102)" "$F_ENV_KT" \
   '--fingerprint-fonts-profile=' \
   'fun fontProfileOf(raw: String): String'
+require_anchors "registry/editor: webgl spoof_params 为可编辑 KERNEL 布尔(0103)" "$F_SPECS" \
+  'bool("noise.webgl.spoof_params",' \
+  '--fingerprint-webgl-params'
+require_anchors "kernel switch: --fingerprint-webgl-params 合成池外 getParameter(0103)" "$F_KERNEL103" \
+  'kFingerprintWebglParams' \
+  'SpoofWebGLParameter' \
+  'TryGetWebGLParamsInteger' \
+  'WebGLFingerprintContext'
 require_anchors "editor: DERIVED/STORED 不走可编辑控件" "$F_EDITOR" \
   '&& spec.kind != AuroraFieldSpecs.Kind.STORED' \
   '&& spec.kind != AuroraFieldSpecs.Kind.DERIVED' \

@@ -153,7 +153,7 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "amplitude": { "type": "integer", "minimum": 0, "maximum": 4 },
-            "spoof_params": { "type": "boolean" }
+            "spoof_params": { "type": "boolean", "description": "true=内核 --fingerprint-webgl-params 合成池外 getParameter(0103,缺省);false=保持原行为" }
           }
         },
         "webgpu": {

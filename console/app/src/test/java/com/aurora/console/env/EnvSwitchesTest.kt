@@ -177,6 +177,29 @@ class EnvSwitchesTest {
     }
 
     @Test
+    fun webglSpoofParamsSwitchFollowsNoiseSettings() {
+        // 0103:webgl.enabled && spoof_params -> 下发 --fingerprint-webgl-params(缺省 on)
+        val lines = switchLines(EnvSwitches.render(phone(), seed))
+        assertTrue("--fingerprint-webgl-params" in lines)
+
+        val off = phone().copy(noise = phone().noise.copy(webglSpoofParams = false))
+        val offLines = switchLines(EnvSwitches.render(off, seed))
+        assertFalse("关闭 spoof_params 不下发开关", "--fingerprint-webgl-params" in offLines)
+        assertTrue("关闭 spoof_params 不连带关 WebGL 噪声", "--fingerprint-webgl-noise=1" in offLines)
+
+        val webglOff = phone().copy(noise = phone().noise.copy(webglEnabled = false))
+        val webglOffLines = switchLines(EnvSwitches.render(webglOff, seed))
+        assertFalse("webgl 关掉后不下发参数伪装", "--fingerprint-webgl-params" in webglOffLines)
+        assertTrue(webglOffLines.any { it.startsWith("--disable-spoofing") })
+
+        // 存取往返保留 spoof_params(不再硬编码 true)
+        val json = NoiseSettings(webglSpoofParams = false).toJson()
+        assertEquals(false, json.getJSONObject("webgl").getBoolean("spoof_params"))
+        assertFalse(NoiseSettings.fromJson(json).webglSpoofParams)
+        assertTrue(NoiseSettings.fromJson(null).webglSpoofParams)
+    }
+
+    @Test
     fun disabledNoiseFacesGoToDisableSpoofingList() {
         val profile = phone().copy(
             noise = NoiseSettings(

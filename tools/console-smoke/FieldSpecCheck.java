@@ -158,6 +158,8 @@ public final class FieldSpecCheck {
         disabledExpected.add("persona.fonts.allow_local_font_access");
         disabledExpected.add("noise.webgpu.enabled");
         disabledExpected.add("noise.webgpu.spoof_adapter");
+        check("webgl.spoof_params 不在 disabledExpected(0103 已生效)",
+                !disabledExpected.contains("noise.webgl.spoof_params"));
         for (String path : disabledExpected) {
             AuroraFieldSpecs.Spec s = AuroraFieldSpecs.specByPath(path);
             check("disabled field exists: " + path, s != null);
@@ -271,6 +273,12 @@ public final class FieldSpecCheck {
         check("fonts.profile no longer STORED_ONLY",
                 fontProfile != null
                         && fontProfile.support != AuroraFieldSpecs.Support.STORED_ONLY);
+        AuroraFieldSpecs.Spec webglSpoof = AuroraFieldSpecs.specByPath("noise.webgl.spoof_params");
+        check("webgl.spoof_params 0103 KERNEL bool", webglSpoof != null && webglSpoof.enabled
+                && webglSpoof.support == AuroraFieldSpecs.Support.KERNEL
+                && webglSpoof.kind == AuroraFieldSpecs.Kind.BOOL
+                && AuroraFieldSpecs.supportNote(webglSpoof).contains("0103")
+                && AuroraFieldSpecs.supportNote(webglSpoof).contains("--fingerprint-webgl-params"));
         AuroraFieldSpecs.Spec font = AuroraFieldSpecs.specByPath(
                 "persona.fonts.allow_local_font_access");
         if (font != null) {

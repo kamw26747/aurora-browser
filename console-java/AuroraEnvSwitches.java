@@ -182,6 +182,7 @@ final class AuroraEnvSwitches {
         JSONObject webgl = optObject(noise, "webgl");
         boolean webglEnabled = webgl.optBoolean("enabled", true);
         int webglAmplitude = clampInt(webgl.optInt("amplitude", 1), 0, 4);
+        boolean webglSpoofParams = webgl.optBoolean("spoof_params", true);
         JSONObject audio = optObject(noise, "audio");
         boolean audioEnabled = audio.optBoolean("enabled", true);
         double audioAmplitudePpm =
@@ -208,6 +209,11 @@ final class AuroraEnvSwitches {
             lines.add("--fingerprinting-canvas-measuretext-noise");
             // 0096:measureText 宽度缩放 ppm(0..2000;缺省内核 10)。
             lines.add("--fingerprint-textmetrics-noise=" + formatDecimal(textWidthScalePpm));
+        }
+        // 0103:WebGL getParameter 参数级伪装(池外通道位/采样数/TEXEL_OFFSET)。
+        // webgl 启用且 spoof_params=true 时下发;关=内核保持旧行为。
+        if (webglEnabled && webglSpoofParams) {
+            lines.add("--fingerprint-webgl-params");
         }
         // 0093:WebGL readPixels 幅度(0..4 LSB)。即使 webgl 被 disable-spoofing
         // 关掉也显式发 0——0009 的启用门只看 canvas,不发 0 噪声仍会生效。

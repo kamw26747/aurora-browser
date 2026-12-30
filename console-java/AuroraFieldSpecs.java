@@ -389,8 +389,12 @@ final class AuroraFieldSpecs {
         noiseAdv.add(num("noise.webgl.amplitude", "WebGL 幅度 noise.webgl.amplitude",
                 "WebGL 幅度", "0..4", Input.INTEGER, true,
                 "0093:内核 --fingerprint-webgl-noise=<0..4 LSB>;0=不改 WebGL readPixels,缺省=1。"));
-        noiseAdv.add(stored("noise.webgl.spoof_params", "WebGL spoof_params",
-                "WebGL spoof_params", "内核未消费该布尔值;仅保留原值。"));
+        noiseAdv.add(bool("noise.webgl.spoof_params", "WebGL spoof_params",
+                "WebGL spoof_params", Support.KERNEL, true, true,
+                "0103 已生效:内核 --fingerprint-webgl-params 在默认帧缓冲下合成池外"
+                        + " getParameter(RED/GREEN/BLUE/ALPHA/DEPTH/STENCIL_BITS、"
+                        + "SAMPLE_BUFFERS/SAMPLES、MIN_PROGRAM_TEXEL_OFFSET、"
+                        + "WebGL1 MAX_COLOR_ATTACHMENTS_EXT);关闭则保持原行为。"));
         noiseAdv.add(noKernelStored("noise.webgpu.spoof_adapter", "WebGPU spoof_adapter",
                 "WebGPU spoof_adapter", "内核无 WebGPU 噪声实现;仅保留原值。"));
         noiseAdv.add(num("noise.audio.amplitude_ppm", "Audio ppm noise.audio.amplitude_ppm",
