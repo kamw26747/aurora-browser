@@ -1,0 +1,28 @@
+From 01070afe00000000000000000000000000000001 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:31:00 +0800
+Subject: [PATCH] Aurora(0107): use Polydact adaptive launcher icons
+
+Point the application icon/roundIcon at the new Polydact launcher icon
+resources (mipmap/polydact_ic_launcher and its _round variant) rendered
+from xmtb.zip. The PNG/XML resources are staged into
+chrome/android/java/res by scripts/gn_gen.sh from console-res/ (see the
+1c2 block), so this patch only updates the manifest references.
+---
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -226,8 +226,8 @@
+     <!-- Set android:largeHeap to "true" to allow more than the default
+          Java heap limit (32Mb on Nexus S, 48Mb on Xoom). -->
+       <application android:name="{% block application_name %}org.chromium.chrome.browser.base.SplitChromeApplication{% endblock %}"
+-        android:icon="@drawable/ic_launcher"
+-        android:roundIcon="@drawable/ic_launcher_round"
++        android:icon="@mipmap/polydact_ic_launcher"
++        android:roundIcon="@mipmap/polydact_ic_launcher_round"
+         android:label="{% block application_label %}@string/app_name{% endblock %}"
+         android:memtagMode="async"
+         android:largeHeap="false"
+-- 
+2.39.5
+

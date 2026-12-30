@@ -322,7 +322,7 @@ object EnvSwitches {
         "android_phone" -> "mobile"
         "android_tablet" -> "tablet"
         "desktop_emulated" -> "desktop"
-        else -> throw IllegalArgumentException("不支持的人格形态: $personaClass")
+        else -> throw IllegalArgumentException("不支持的模式形态: $personaClass")
     }
 
     /**
@@ -461,7 +461,7 @@ object EnvSwitches {
         "windows" -> "windows"
         "macos", "mac os", "mac os x", "macosx" -> "macos"
         "linux" -> "linux"
-        else -> throw IllegalArgumentException("不支持的人格平台: $osName")
+        else -> throw IllegalArgumentException("不支持的模式平台: $osName")
     }
 
     /**

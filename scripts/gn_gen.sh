@@ -126,6 +126,45 @@ else
   exit 1
 fi
 
+# 1c2. 落地 Polydact 启动图标与自适应图标资源(0107 的 manifest 引用):
+#      源码实体在仓库 console-res/(xmtb.zip 中 SVG 的渲染产物 + 自适应背景 XML),
+#      按限定清单复制进 Chromium 树,避免把二进制 PNG 再塞进补丁。
+CONSOLE_RES_SRC_DIR="$AURORA_REPO_ROOT/console-res"
+CONSOLE_RES_DST_DIR="$SRC_DIR/chrome/android/java/res"
+CONSOLE_RES_FILES=(
+  drawable/polydact_ic_launcher_background.xml
+  mipmap-anydpi-v26/polydact_ic_launcher.xml
+  mipmap-anydpi-v26/polydact_ic_launcher_round.xml
+  mipmap-mdpi/polydact_ic_launcher.png
+  mipmap-mdpi/polydact_ic_launcher_round.png
+  mipmap-mdpi/polydact_ic_launcher_foreground.png
+  mipmap-hdpi/polydact_ic_launcher.png
+  mipmap-hdpi/polydact_ic_launcher_round.png
+  mipmap-hdpi/polydact_ic_launcher_foreground.png
+  mipmap-xhdpi/polydact_ic_launcher.png
+  mipmap-xhdpi/polydact_ic_launcher_round.png
+  mipmap-xhdpi/polydact_ic_launcher_foreground.png
+  mipmap-xxhdpi/polydact_ic_launcher.png
+  mipmap-xxhdpi/polydact_ic_launcher_round.png
+  mipmap-xxhdpi/polydact_ic_launcher_foreground.png
+  mipmap-xxxhdpi/polydact_ic_launcher.png
+  mipmap-xxxhdpi/polydact_ic_launcher_round.png
+  mipmap-xxxhdpi/polydact_ic_launcher_foreground.png
+)
+if [ -d "$CONSOLE_RES_SRC_DIR" ]; then
+  say "staging Polydact launcher icons from console-res/"
+  for f in "${CONSOLE_RES_FILES[@]}"; do
+    if [ ! -f "$CONSOLE_RES_SRC_DIR/$f" ]; then
+      echo "::error::缺少 console-res/$f(0107 需要)" >&2
+      exit 1
+    fi
+    install -D -m 0644 "$CONSOLE_RES_SRC_DIR/$f" "$CONSOLE_RES_DST_DIR/$f"
+  done
+else
+  echo "::error::缺少 console-res/ 目录(0107 需要)" >&2
+  exit 1
+fi
+
 # 1d. 落地内核侧环境控制面 Java(0061 的 chrome_java_sources.gni 引用;0073/0074/0086 起含双槽
 #     Activity AuroraEnv0Activity/AuroraEnv1Activity 与槽 0、槽 1 各 10+2 个子服务类):
 #     源码实体在仓库 kernel/aurora/java/org/chromium/chrome/browser/aurora/,与

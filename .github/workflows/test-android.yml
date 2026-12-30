@@ -975,12 +975,12 @@ jobs:
 
           mark "focus env1 via console UI"
           open_console
-          if python3 "$WORK/ui.py" has "Aurora 环境" 20 >/dev/null 2>&1; then assert_ok "env list visible"; else assert_fail "env list not visible"; fi
+          if python3 "$WORK/ui.py" has "Polydact 环境" 20 >/dev/null 2>&1; then assert_ok "env list visible"; else assert_fail "env list not visible"; fi
           dumpui envlist
           BEFORE_UPD=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("updatedAt",0))' "$OUT/status-running-onboarding.json" 2>/dev/null || echo 0)
           watch_start focus 3000
           python3 "$WORK/ui.py" tap "打开环境 我的环境 1" 20 >/dev/null 2>&1 || true
-          python3 "$WORK/ui.py" has "Aurora 环境" 5 >/dev/null 2>&1 || true
+          python3 "$WORK/ui.py" has "Polydact 环境" 5 >/dev/null 2>&1 || true
           wait_log "env_request sent action=focus" focus 30 || true
           if grep -q 'env_request sent action=focus' "$OUT/logcat-focus.txt" 2>/dev/null; then assert_ok "console logged focus request"; else assert_fail "console focus request log missing"; fi
           pending_assert focus focus "$ENV1"

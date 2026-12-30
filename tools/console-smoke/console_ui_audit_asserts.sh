@@ -154,12 +154,12 @@ require_anchors "editor: Integer radio 落盘为 JSON 整数(0098)" "$F_EDITOR" 
   'if (spec.input == AuroraFieldSpecs.Input.INTEGER) {' \
   'AuroraFieldSpecs.putPath(profile, path, parseInt(spec.desc, value));'
 require_anchors "registry/editor: calendar 为可编辑 KERNEL radio(0099)" "$F_SPECS" \
-  'radio("persona.locale.calendar", "日历系统 locale.calendar", "日历系统",'
+  'radio("persona.locale.calendar", "日历系统", "日历系统",'
 require_anchors "kernel switch: JS 默认 locale 加 -u-ca- 扩展(0099)" "$F_KERNELS" \
   '-ca-' \
   'kFingerprintLocaleCalendar'
 require_anchors "registry/editor: numbering_system 为可编辑 KERNEL radio(0100)" "$F_SPECS" \
-  'radio("persona.locale.numbering_system", "数字系统 locale.numbering_system",'
+  'radio("persona.locale.numbering_system", "数字系统",'
 require_anchors "kernel switch: JS 默认 locale 加 -u-nu- 扩展(0100)" "$F_KERNEL100" \
   '-nu-' \
   'kFingerprintLocaleNumberingSystem'
@@ -169,7 +169,7 @@ require_anchors "kernel switch: JS 默认 locale 加 -u-hc- 扩展(0101)" "$F_KE
   '-hc-' \
   'kFingerprintLocaleHourCycle'
 require_anchors "registry/editor: fonts.profile 为可编辑 KERNEL 文本(0102)" "$F_SPECS" \
-  'text("persona.fonts.profile", "字体配置 fonts.profile", "字体配置",' \
+  'text("persona.fonts.profile", "字体配置", "字体配置",' \
   '0102 已生效:Console 下发 --fingerprint-fonts-profile' \
   '未识别取值回落旧的平台过滤'
 require_anchors "kernel switch: fonts.profile 选字体集(0102)" "$F_KERNEL102" \

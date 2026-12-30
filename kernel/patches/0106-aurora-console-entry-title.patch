@@ -1,0 +1,26 @@
+From 01060afe00000000000000000000000000000001 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:30:00 +0800
+Subject: [PATCH] Aurora(0106): retitle settings console entry to Polydact
+
+The embedded console entry added by 0060 still used the old title
+"Aurora 环境" in main_preferences.xml. 0060 is historical record and is
+left untouched; retitle the entry to the user-visible product name
+Polydact so Settings shows "Polydact 环境". Only the display string
+changes: preference key, order and summary stay as-is.
+---
+diff --git a/chrome/android/java/res/xml/main_preferences.xml b/chrome/android/java/res/xml/main_preferences.xml
+--- a/chrome/android/java/res/xml/main_preferences.xml
++++ b/chrome/android/java/res/xml/main_preferences.xml
+@@ -138,7 +138,7 @@ found in the LICENSE file.
+     <org.chromium.components.browser_ui.settings.ChromeBasePreference
+         android:key="aurora_console"
+         android:order="33"
+-        android:title="Aurora 环境"
++        android:title="Polydact 环境"
+         android:summary="管理多环境：新建、切换与删除"/>
+ 
+ </PreferenceScreen>
+-- 
+2.39.5
+

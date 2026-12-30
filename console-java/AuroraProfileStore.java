@@ -258,7 +258,7 @@ final class AuroraProfileStore {
             if (!persona.equals(PERSONA_PHONE)
                     && !persona.equals(PERSONA_TABLET)
                     && !persona.equals(PERSONA_DESKTOP)) {
-                return UpdateResult.fail("不支持的人格类别: " + persona);
+                return UpdateResult.fail("不支持的模式类别: " + persona);
             }
             personaObj.put("class", persona);
             long prevRev = meta.optLong("revision", p.optInt("revision", 1));

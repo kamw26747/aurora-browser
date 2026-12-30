@@ -348,7 +348,7 @@ final class AuroraEnvSwitches {
             case "desktop_emulated":
                 return "desktop";
             default:
-                throw new IllegalArgumentException("不支持的人格形态: " + personaClass);
+                throw new IllegalArgumentException("不支持的模式形态: " + personaClass);
         }
     }
 
@@ -462,7 +462,7 @@ final class AuroraEnvSwitches {
             case "linux":
                 return "linux";
             default:
-                throw new IllegalArgumentException("不支持的人格平台: " + osName);
+                throw new IllegalArgumentException("不支持的模式平台: " + osName);
         }
     }
 

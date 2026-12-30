@@ -10,12 +10,17 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -26,6 +31,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -53,14 +59,22 @@ import org.json.JSONObject;
  */
 public class AuroraConsoleActivity extends Activity {
     private static final String TAG = "AuroraConsole";
-    private static final int BG = Color.rgb(248, 249, 250);
+    private static final int BG = Color.rgb(244, 246, 251);
     private static final int CARD = Color.WHITE;
-    private static final int TEXT = Color.rgb(32, 33, 36);
-    private static final int MUTED = Color.rgb(95, 99, 104);
-    private static final int ACCENT = Color.rgb(26, 115, 232);
-    private static final int DANGER = Color.rgb(217, 48, 37);
-    private static final int BORDER = Color.rgb(218, 220, 224);
-    private static final int OK_GREEN = Color.rgb(24, 128, 56);
+    private static final int TEXT = Color.rgb(23, 27, 38);
+    private static final int MUTED = Color.rgb(100, 110, 128);
+    private static final int ACCENT = Color.rgb(37, 99, 235);
+    private static final int ACCENT_DARK = Color.rgb(29, 78, 216);
+    private static final int ACCENT_SOFT = Color.rgb(232, 240, 254);
+    private static final int NAVY = Color.rgb(19, 44, 78);
+    private static final int NAVY_DARK = Color.rgb(10, 24, 45);
+    private static final int SOFT_SURFACE = Color.rgb(241, 245, 252);
+    private static final int DANGER = Color.rgb(220, 38, 38);
+    private static final int DANGER_SOFT = Color.rgb(254, 235, 235);
+    private static final int BORDER = Color.rgb(224, 230, 240);
+    private static final int OK_GREEN = Color.rgb(21, 128, 61);
+    private static final int OK_SOFT = Color.rgb(230, 246, 236);
+    private static final int HINT = Color.rgb(148, 157, 173);
 
     private static final long POLL_INTERVAL_MS = 2000L;
     // Aurora(0070): 打开/切换请求发出后不再立刻 setLastActive,而是按此节奏轮询目标环境的
@@ -199,41 +213,52 @@ public class AuroraConsoleActivity extends Activity {
         Log.i(TAG, "screen=onboarding envCount=0 defaultPersona=" + mStore.defaultPersona());
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(24), dp(48), dp(24), dp(32));
+        root.setPadding(dp(22), dp(40), dp(22), dp(32));
 
-        TextView brand = text("Polydact", 16, ACCENT, Typeface.BOLD);
-        root.addView(brand);
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView brandMark = text("P", 16, Color.WHITE, Typeface.BOLD);
+        brandMark.setGravity(Gravity.CENTER);
+        brandMark.setBackground(rounded(ACCENT, Color.TRANSPARENT, 0, 12));
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        brandRow.addView(brandMark, markLp);
+        TextView brand = text("POLYDACT", 13, NAVY, Typeface.BOLD);
+        brand.setLetterSpacing(0.12f);
+        LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brandLp.leftMargin = dp(10);
+        brandRow.addView(brand, brandLp);
+        root.addView(brandRow, lp(0, 0, 0, dp(22)));
 
         TextView title = text("欢迎使用 Polydact", 28, TEXT, Typeface.BOLD);
-        LinearLayout.LayoutParams titleLp = lp(0, 0, 0, dp(12));
+        LinearLayout.LayoutParams titleLp = lp(0, 0, 0, dp(10));
         root.addView(title, titleLp);
 
         TextView lead =
-                text("为每个环境隔离人格与存储。先创建你的第一个环境。", 15, MUTED, Typeface.NORMAL);
+                text("为每个环境单独设置模式和存储，互不影响。先创建你的第一个环境。", 15, MUTED,
+                        Typeface.NORMAL);
         lead.setLineSpacing(dp(3), 1f);
-        LinearLayout.LayoutParams leadLp = lp(0, 0, 0, dp(28));
+        LinearLayout.LayoutParams leadLp = lp(0, 0, 0, dp(24));
         root.addView(lead, leadLp);
 
+        LinearLayout formCard = new LinearLayout(this);
+        formCard.setOrientation(LinearLayout.VERTICAL);
+        formCard.setPadding(dp(18), dp(18), dp(18), dp(18));
+        formCard.setBackground(rounded(CARD, BORDER, 1, 18));
+        formCard.setElevation(dp(1));
+
         TextView nameLabel = text("环境名称", 13, TEXT, Typeface.BOLD);
-        root.addView(nameLabel, lp(0, 0, 0, dp(8)));
+        formCard.addView(nameLabel, lp(0, 0, 0, dp(8)));
 
-        EditText nameInput = new EditText(this);
-        nameInput.setHint("例如：工作环境");
-        nameInput.setText("我的环境 1");
-        nameInput.setSingleLine(true);
-        nameInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        nameInput.setTextColor(TEXT);
-        nameInput.setHintTextColor(Color.rgb(150, 154, 160));
-        nameInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        nameInput.setPadding(dp(14), dp(12), dp(14), dp(12));
-        nameInput.setBackground(rounded(CARD, BORDER, 1, 10));
-        root.addView(nameInput, lp(0, 0, 0, dp(24)));
+        EditText nameInput = editField("例如：工作环境", "我的环境 1");
+        formCard.addView(nameInput, lp(0, 0, 0, dp(18)));
 
-        TextView personaLabel = text("默认人格", 13, TEXT, Typeface.BOLD);
-        root.addView(personaLabel, lp(0, 0, 0, dp(4)));
+        TextView personaLabel = text("默认模式", 13, TEXT, Typeface.BOLD);
+        formCard.addView(personaLabel, lp(0, 0, 0, dp(4)));
         TextView personaHint =
-                text("默认人格会被记住，之后新建环境时自动预选。", 12, MUTED, Typeface.NORMAL);
-        root.addView(personaHint, lp(0, 0, 0, dp(8)));
+                text("默认模式会被记住，之后新建环境时自动预选。", 12, MUTED, Typeface.NORMAL);
+        formCard.addView(personaHint, lp(0, 0, 0, dp(10)));
 
         String defaultPersona = mStore.defaultPersona();
         List<RadioButton> radios = new ArrayList<>();
@@ -242,7 +267,8 @@ public class AuroraConsoleActivity extends Activity {
         addPersonaOption(group, radios, AuroraProfileStore.PERSONA_PHONE, defaultPersona);
         addPersonaOption(group, radios, AuroraProfileStore.PERSONA_TABLET, defaultPersona);
         addPersonaOption(group, radios, AuroraProfileStore.PERSONA_DESKTOP, defaultPersona);
-        root.addView(group, lp(0, 0, 0, dp(24)));
+        formCard.addView(group);
+        root.addView(formCard, lp(0, 0, 0, dp(18)));
 
         Button create = primaryButton("创建第一个环境");
         create.setOnClickListener(v -> {
@@ -261,7 +287,7 @@ public class AuroraConsoleActivity extends Activity {
             }
             render();
         });
-        root.addView(create, lp(0, 0, 0, dp(12)));
+        root.addView(create, lp(0, 0, 0, dp(14)));
 
         TextView footer = text("数据仅保存在本机；每个环境使用独立的 Profile 目录。", 12, MUTED,
                 Typeface.NORMAL);
@@ -294,30 +320,50 @@ public class AuroraConsoleActivity extends Activity {
                 + " lastActive=" + lastActive + " defaultPersona=" + mStore.defaultPersona());
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(36), dp(20), dp(32));
+        root.setPadding(dp(18), dp(26), dp(18), dp(32));
 
-        TextView title = text("Aurora 环境", 26, TEXT, Typeface.BOLD);
-        root.addView(title);
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setPadding(dp(20), dp(20), dp(20), dp(18));
+        GradientDrawable heroBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, new int[] {NAVY, NAVY_DARK, ACCENT_DARK});
+        heroBg.setCornerRadius(dp(22));
+        hero.setBackground(heroBg);
+        hero.setElevation(dp(3));
 
-        TextView lead = text("每个环境独立存储与网络出口；可在运行中直接切换环境窗口。", 14, MUTED,
-                Typeface.NORMAL);
+        TextView brand = text("POLYDACT", 11, Color.rgb(173, 197, 255), Typeface.BOLD);
+        brand.setLetterSpacing(0.16f);
+        hero.addView(brand, lp(0, 0, 0, dp(6)));
+
+        TextView title = text("Polydact 环境", 27, Color.WHITE, Typeface.BOLD);
+        hero.addView(title, lp(0, 0, 0, dp(6)));
+
+        TextView lead = text("每个环境独立存储与网络出口；可在运行中直接切换环境窗口。", 13,
+                Color.rgb(207, 220, 242), Typeface.NORMAL);
         lead.setLineSpacing(dp(2), 1f);
-        root.addView(lead, lp(0, dp(6), 0, dp(10)));
+        hero.addView(lead, lp(0, 0, 0, dp(12)));
 
         mSummaryView = text(summaryText(records.size(), runningCount, -1),
-                13, runningCount > 0 ? ACCENT : MUTED, Typeface.BOLD);
+                12, Color.rgb(219, 234, 254), Typeface.BOLD);
         mSummaryView.setContentDescription("环境统计");
-        root.addView(mSummaryView, lp(0, 0, 0, dp(14)));
+        mSummaryView.setPadding(dp(10), dp(5), dp(10), dp(5));
+        GradientDrawable summaryBg = new GradientDrawable();
+        summaryBg.setShape(GradientDrawable.RECTANGLE);
+        summaryBg.setColor(Color.argb(36, 255, 255, 255));
+        summaryBg.setCornerRadius(dp(20));
+        mSummaryView.setBackground(summaryBg);
+        hero.addView(mSummaryView, lp(0, 0, 0, 0));
+        root.addView(hero, lp(0, 0, 0, dp(14)));
 
         Button newBtn = primaryButton("＋ 新建环境");
         newBtn.setOnClickListener(v -> showNewDialog());
-        root.addView(newBtn, lp(0, 0, 0, dp(12)));
+        root.addView(newBtn, lp(0, 0, 0, dp(10)));
 
         TextView defaultInfo = text(
-                "默认人格：" + AuroraProfileStore.personaTitle(mStore.defaultPersona())
+                "默认模式：" + AuroraProfileStore.personaTitle(mStore.defaultPersona())
                         + "（新建时可更改）",
                 12, MUTED, Typeface.NORMAL);
-        root.addView(defaultInfo, lp(0, 0, 0, dp(10)));
+        root.addView(defaultInfo, lp(0, dp(0), 0, dp(12)));
 
         // 搜索框(按名称/envId/人格/Profile 内容子串,不区分大小写)
         EditText search = new EditText(this);
@@ -327,11 +373,11 @@ public class AuroraConsoleActivity extends Activity {
         search.setSingleLine(true);
         search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         search.setTextColor(TEXT);
-        search.setHintTextColor(Color.rgb(150, 154, 160));
+        search.setHintTextColor(HINT);
         search.setInputType(InputType.TYPE_CLASS_TEXT);
-        search.setPadding(dp(12), dp(10), dp(12), dp(10));
-        search.setBackground(rounded(CARD, BORDER, 1, 10));
-        root.addView(search, lp(0, 0, 0, dp(8)));
+        search.setPadding(dp(14), dp(12), dp(14), dp(12));
+        search.setBackground(rounded(CARD, BORDER, 1, 12));
+        root.addView(search, lp(0, 0, 0, dp(10)));
         search.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
@@ -347,6 +393,8 @@ public class AuroraConsoleActivity extends Activity {
         });
 
         // 筛选 chips:全部 / 手机 / 平板 / 桌面 / 运行中
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         mChipViews.clear();
@@ -362,7 +410,7 @@ public class AuroraConsoleActivity extends Activity {
             final String key = filters[i][0];
             TextView chip = text(filters[i][1], 12, TEXT, Typeface.BOLD);
             chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(10), dp(6), dp(10), dp(6));
+            chip.setPadding(dp(14), dp(7), dp(14), dp(7));
             chip.setContentDescription("筛选 " + filters[i][1]);
             chip.setOnClickListener(v -> {
                 mFilter = key;
@@ -371,13 +419,14 @@ public class AuroraConsoleActivity extends Activity {
             });
             LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) chipLp.leftMargin = dp(6);
+            if (i > 0) chipLp.leftMargin = dp(8);
             chips.addView(chip, chipLp);
             mChipViews.add(chip);
             mChipKeys.add(key);
         }
         updateChipStyles();
-        root.addView(chips, lp(0, 0, 0, dp(12)));
+        chipScroll.addView(chips);
+        root.addView(chipScroll, lp(0, 0, 0, dp(12)));
 
         mListCards = new LinearLayout(this);
         mListCards.setOrientation(LinearLayout.VERTICAL);
@@ -409,9 +458,10 @@ public class AuroraConsoleActivity extends Activity {
         for (int i = 0; i < mChipViews.size(); i++) {
             boolean selected = mChipKeys.get(i).equals(mFilter);
             TextView chip = mChipViews.get(i);
-            chip.setTextColor(selected ? Color.WHITE : TEXT);
+            chip.setTextColor(selected ? Color.WHITE : MUTED);
             chip.setBackground(rounded(selected ? ACCENT : CARD,
-                    selected ? Color.TRANSPARENT : BORDER, selected ? 0 : 1, 14));
+                    selected ? Color.TRANSPARENT : BORDER, selected ? 0 : 1, 18));
+            chip.setElevation(selected ? dp(1) : 0);
         }
     }
 
@@ -483,7 +533,7 @@ public class AuroraConsoleActivity extends Activity {
         mLastStatusSig = statusSignature(records);
         if (mSummaryView != null) {
             mSummaryView.setText(summaryText(records.size(), runningCount, shown.size()));
-            mSummaryView.setTextColor(runningCount > 0 ? ACCENT : MUTED);
+            mSummaryView.setTextColor(Color.rgb(219, 234, 254));
         }
         mListCards.removeAllViews();
         if (shown.isEmpty()) {
@@ -536,76 +586,83 @@ public class AuroraConsoleActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(16), dp(16), dp(14));
-        card.setBackground(rounded(CARD, active ? ACCENT : BORDER, active ? 2 : 1, 14));
-        if (active) card.setElevation(dp(2));
+        card.setBackground(rounded(CARD, active ? ACCENT : BORDER, active ? 2 : 1, 18));
+        card.setElevation(active ? dp(3) : dp(1));
 
+        int envColor = ACCENT;
+        try {
+            envColor = Color.parseColor(rec.color);
+        } catch (Exception e) {
+            envColor = ACCENT;
+        }
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        View dot = new View(this);
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        try {
-            dotBg.setColor(Color.parseColor(rec.color));
-        } catch (Exception e) {
-            dotBg.setColor(ACCENT);
-        }
-        dot.setBackground(dotBg);
-        header.addView(dot, new LinearLayout.LayoutParams(dp(12), dp(12)));
+        TextView avatar = text(initialOf(rec.name), 17, Color.WHITE, Typeface.BOLD);
+        avatar.setGravity(Gravity.CENTER);
+        GradientDrawable avatarBg = new GradientDrawable();
+        avatarBg.setShape(GradientDrawable.OVAL);
+        avatarBg.setColor(envColor);
+        avatar.setBackground(avatarBg);
+        header.addView(avatar, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
-        TextView name = text(rec.name, 18, TEXT, Typeface.BOLD);
-        LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+        LinearLayout nameCol = new LinearLayout(this);
+        nameCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams nameColLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        nameLp.leftMargin = dp(10);
-        header.addView(name, nameLp);
+        nameColLp.leftMargin = dp(12);
+        TextView name = text(rec.name, 18, TEXT, Typeface.BOLD);
+        nameCol.addView(name);
+        TextView modeChip = text(AuroraProfileStore.personaTitle(rec.persona), 11, ACCENT,
+                Typeface.BOLD);
+        modeChip.setPadding(0, dp(3), 0, 0);
+        nameCol.addView(modeChip);
+        header.addView(nameCol, nameColLp);
 
-        if (active) {
-            TextView badge = text("上次使用", 11, ACCENT, Typeface.BOLD);
-            badge.setPadding(dp(8), dp(3), dp(8), dp(3));
-            badge.setBackground(rounded(Color.rgb(232, 240, 254), Color.TRANSPARENT, 0, 12));
-            header.addView(badge);
-        }
+        String pill = AuroraEnvStatus.pillText(state);
+        TextView statusView = text(pill, 11, state.running ? OK_GREEN : MUTED, Typeface.BOLD);
+        statusView.setPadding(dp(9), dp(4), dp(9), dp(4));
+        statusView.setBackground(rounded(state.running ? OK_SOFT : SOFT_SURFACE,
+                Color.TRANSPARENT, 0, 12));
+        statusView.setContentDescription("环境状态 " + rec.name + " " + pill);
+        header.addView(statusView);
         card.addView(header, lp(0, 0, 0, dp(10)));
 
         JSONObject profile = mStore.profileFor(rec);
-        TextView persona = text(
-                AuroraProfileStore.personaTitle(rec.persona) + "\n" + profileSummary(profile, rec),
-                13, MUTED, Typeface.NORMAL);
-        persona.setLineSpacing(dp(3), 1f);
-        card.addView(persona, lp(0, 0, 0, dp(8)));
+        TextView summary = text(profileSummary(profile, rec), 13, MUTED, Typeface.NORMAL);
+        summary.setLineSpacing(dp(3), 1f);
+        card.addView(summary, lp(0, 0, 0, dp(8)));
 
-        TextView idView = text(rec.envId, 11, Color.rgb(128, 134, 139), Typeface.NORMAL);
-        idView.setTypeface(Typeface.MONOSPACE);
-        idView.setLetterSpacing(0.02f);
-        card.addView(idView, lp(0, 0, 0, dp(8)));
-
-        // M2 状态胶囊(读内核写的 aurora/status/<envId>.json + snapshot.json)
-        String pill = AuroraEnvStatus.pillText(state);
-        TextView statusView = text(pill, 12, state.running ? OK_GREEN : MUTED, Typeface.BOLD);
-        statusView.setPadding(dp(8), dp(3), dp(8), dp(3));
-        statusView.setBackground(rounded(
-                state.running ? Color.rgb(230, 244, 234) : Color.rgb(241, 243, 244),
-                Color.TRANSPARENT, 0, 12));
-        statusView.setContentDescription("环境状态 " + rec.name + " " + pill);
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        card.addView(statusView, statusLp);
+        if (active) {
+            LinearLayout metaRow = new LinearLayout(this);
+            metaRow.setOrientation(LinearLayout.HORIZONTAL);
+            metaRow.setGravity(Gravity.CENTER_VERTICAL);
+            View spacer = new View(this);
+            metaRow.addView(spacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+            TextView badge = text("上次使用", 10, ACCENT, Typeface.BOLD);
+            badge.setPadding(dp(9), dp(3), dp(9), dp(3));
+            badge.setBackground(rounded(ACCENT_SOFT, Color.TRANSPARENT, 0, 10));
+            metaRow.addView(badge);
+            card.addView(metaRow, lp(0, 0, 0, dp(6)));
+        }
 
         if (!state.running && !state.titles.isEmpty()) {
             TextView snap = text("标签：" + String.join(" / ", state.titles), 11,
-                    Color.rgb(128, 134, 139), Typeface.NORMAL);
-            card.addView(snap, lp(0, dp(6), 0, 0));
+                    Color.rgb(130, 140, 156), Typeface.NORMAL);
+            card.addView(snap, lp(0, dp(4), 0, 0));
         }
         if (!state.lastError.isEmpty()) {
             TextView err = text("上次错误：" + state.lastError, 11, DANGER, Typeface.NORMAL);
-            card.addView(err, lp(0, dp(6), 0, 0));
+            err.setPadding(dp(8), dp(4), dp(8), dp(4));
+            err.setBackground(rounded(DANGER_SOFT, Color.TRANSPARENT, 0, 8));
+            card.addView(err, lp(0, dp(8), 0, 0));
         }
 
         // 第一行操作:打开/切换 + 关闭(仅运行中)
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams actionsLp = lp(0, dp(12), 0, 0);
+        LinearLayout.LayoutParams actionsLp = lp(0, dp(14), 0, 0);
         card.addView(actions, actionsLp);
 
         String launchLabel;
@@ -626,17 +683,11 @@ public class AuroraConsoleActivity extends Activity {
         actions.addView(launch, launchLp);
 
         if (state.running) {
-            Button close = new Button(this);
-            close.setAllCaps(false);
-            close.setText("关闭");
+            Button close = softButton("关闭", DANGER, DANGER_SOFT);
             close.setContentDescription("关闭环境 " + rec.name);
-            close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            close.setTextColor(DANGER);
-            close.setBackground(rounded(CARD, BORDER, 1, 10));
-            close.setPadding(dp(14), dp(10), dp(14), dp(10));
             LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            closeLp.leftMargin = dp(10);
+            closeLp.leftMargin = dp(9);
             close.setOnClickListener(v -> closeEnv(rec));
             actions.addView(close, closeLp);
         }
@@ -647,34 +698,28 @@ public class AuroraConsoleActivity extends Activity {
         LinearLayout.LayoutParams manageLp = lp(0, dp(8), 0, 0);
         card.addView(manage, manageLp);
 
-        Button edit = new Button(this);
-        edit.setAllCaps(false);
-        edit.setText("编辑");
+        Button edit = softButton("编辑", ACCENT, ACCENT_SOFT);
         edit.setContentDescription("编辑环境 " + rec.name);
-        edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        edit.setTextColor(ACCENT);
-        edit.setBackground(rounded(CARD, BORDER, 1, 10));
-        edit.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         edit.setOnClickListener(v -> openEditor(rec));
         manage.addView(edit, editLp);
 
-        Button delete = new Button(this);
-        delete.setAllCaps(false);
-        delete.setText("删除");
+        Button delete = softButton("删除", DANGER, DANGER_SOFT);
         delete.setContentDescription("删除环境 " + rec.name);
-        delete.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        delete.setTextColor(DANGER);
-        delete.setBackground(rounded(CARD, BORDER, 1, 10));
-        delete.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        deleteLp.leftMargin = dp(10);
+        deleteLp.leftMargin = dp(9);
         manage.addView(delete, deleteLp);
         delete.setOnClickListener(
                 v -> showDeleteDialog(rec, AuroraEnvStatus.read(getFilesDir(), rec.envId)));
         return card;
+    }
+
+    private static String initialOf(String name) {
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) return "P";
+        return new String(Character.toChars(trimmed.codePointAt(0))).toUpperCase(Locale.ROOT);
     }
 
     private String profileSummary(JSONObject profile, AuroraProfileStore.EnvRecord rec) {
@@ -722,16 +767,13 @@ public class AuroraConsoleActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20), dp(8), dp(20), dp(4));
 
-        EditText nameInput = new EditText(this);
-        nameInput.setHint("环境名称");
-        nameInput.setText("我的环境 " + (mStore.list().size() + 1));
-        nameInput.setSingleLine(true);
-        nameInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        nameInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        content.addView(nameInput, lp(0, 0, 0, dp(12)));
+        EditText nameInput = editField("环境名称", "我的环境 " + (mStore.list().size() + 1));
+        content.addView(nameInput, lp(0, 0, 0, dp(14)));
 
-        TextView label = text("人格（同时设为默认人格）", 13, TEXT, Typeface.BOLD);
+        TextView label = text("模式", 13, TEXT, Typeface.BOLD);
         content.addView(label, lp(0, 0, 0, dp(4)));
+        TextView modeHint = text("新环境将使用所选模式，并记住为默认模式。", 12, MUTED, Typeface.NORMAL);
+        content.addView(modeHint, lp(0, 0, 0, dp(10)));
 
         String defaultPersona = mStore.defaultPersona();
         List<RadioButton> radios = new ArrayList<>();
@@ -747,14 +789,15 @@ public class AuroraConsoleActivity extends Activity {
         templateBtn.setText("从模板或空白新建…");
         templateBtn.setContentDescription("从模板或空白新建…");
         templateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        templateBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         templateBtn.setTextColor(ACCENT);
-        templateBtn.setBackground(rounded(CARD, BORDER, 1, 10));
-        templateBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
-        content.addView(templateBtn, lp(0, dp(12), 0, 0));
+        templateBtn.setBackground(rounded(ACCENT_SOFT, Color.TRANSPARENT, 0, 12));
+        templateBtn.setPadding(dp(14), dp(12), dp(14), dp(12));
+        content.addView(templateBtn, lp(0, dp(14), 0, 0));
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("新建环境")
-                .setView(content)
+                .setView(wrapScroll(content))
                 .setNegativeButton("取消", null)
                 .setPositiveButton("创建", null)
                 .create();
@@ -778,6 +821,7 @@ public class AuroraConsoleActivity extends Activity {
                 render();
             });
         });
+        styleDialog(dialog);
         dialog.show();
     }
 
@@ -788,33 +832,32 @@ public class AuroraConsoleActivity extends Activity {
     private void showTemplateNewDialog() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(8), dp(20), dp(4));
+        content.setPadding(dp(20), dp(10), dp(20), dp(4));
 
-        EditText nameInput = new EditText(this);
-        nameInput.setHint("环境名称");
+        TextView nameLabel = text("环境名称", 13, TEXT, Typeface.BOLD);
+        content.addView(nameLabel, lp(0, 0, 0, dp(8)));
+        EditText nameInput = editField("环境名称", "我的环境 " + (mStore.list().size() + 1));
         nameInput.setContentDescription("模板新建环境名称");
-        nameInput.setText("我的环境 " + (mStore.list().size() + 1));
-        nameInput.setSingleLine(true);
-        nameInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        nameInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        content.addView(nameInput, lp(0, 0, 0, dp(12)));
+        content.addView(nameInput, lp(0, 0, 0, dp(16)));
 
-        TextView label = text("起点（空白 = 手机模板骨架，噪声全关、媒体设备归零、代理直连）",
-                13, TEXT, Typeface.BOLD);
+        TextView label = text("选择起点", 13, TEXT, Typeface.BOLD);
         content.addView(label, lp(0, 0, 0, dp(4)));
+        TextView hint = text("空白 = 手机模板骨架，噪声全关、媒体设备归零、代理直连", 12, MUTED,
+                Typeface.NORMAL);
+        hint.setLineSpacing(dp(2), 1f);
+        content.addView(hint, lp(0, 0, 0, dp(10)));
 
         final List<RadioButton> radios = new ArrayList<>();
         final List<JSONObject> templates = new ArrayList<>();
         RadioGroup group = new RadioGroup(this);
         group.setOrientation(RadioGroup.VERTICAL);
         // 第 0 项:空白
-        RadioButton blankRadio = new RadioButton(this);
-        blankRadio.setId(View.generateViewId());
-        blankRadio.setText("空白（无指纹噪声）");
+        RadioButton blankRadio = templateOption(
+                "空白（无指纹噪声）",
+                "手机骨架 · 噪声全关 · 媒体设备归零 · 代理直连",
+                true);
         blankRadio.setTag("blank");
-        blankRadio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        blankRadio.setChecked(true);
-        group.addView(blankRadio);
+        group.addView(blankRadio, optionLp());
         radios.add(blankRadio);
         templates.add(null);
 
@@ -826,13 +869,12 @@ public class AuroraConsoleActivity extends Activity {
             if (tplName.isEmpty()) continue;
             String persona = AuroraProfileStore.personaForTemplate(
                     AuroraProfileStore.normalizeTemplate(item.optString("persona", "")));
-            RadioButton radio = new RadioButton(this);
-            radio.setId(View.generateViewId());
-            radio.setText("自定义模板：" + tplName + " · "
-                    + AuroraProfileStore.personaTitle(persona));
+            RadioButton radio = templateOption(
+                    "自定义模板：" + tplName,
+                    AuroraProfileStore.personaTitle(persona) + " · 已保存的自定义配置",
+                    false);
             radio.setTag("custom:" + (templates.size() - 1));
-            radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            group.addView(radio);
+            group.addView(radio, optionLp());
             radios.add(radio);
             templates.add(item);
         }
@@ -840,7 +882,7 @@ public class AuroraConsoleActivity extends Activity {
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("从模板新建环境")
-                .setView(content)
+                .setView(wrapScroll(content))
                 .setNegativeButton("取消", null)
                 .setPositiveButton("创建", null)
                 .create();
@@ -855,7 +897,8 @@ public class AuroraConsoleActivity extends Activity {
                     }
                 }
                 int index = radios.indexOf(chosen);
-                if (index <= 0) {
+                if (index < 0) index = 0;
+                if (index == 0) {
                     String envId = mStore.createFromTemplate(
                             name, AuroraProfileStore.PERSONA_PHONE, null, true);
                     finishTemplateCreate(dialog, envId, false);
@@ -873,6 +916,7 @@ public class AuroraConsoleActivity extends Activity {
                 }
             });
         });
+        styleDialog(dialog);
         dialog.show();
     }
 
@@ -1217,17 +1261,107 @@ public class AuroraConsoleActivity extends Activity {
             String defaultPersona) {
         RadioButton radio = new RadioButton(this);
         radio.setTag(persona);
-        radio.setText(AuroraProfileStore.personaTitle(persona));
+        String title = AuroraProfileStore.personaTitle(persona);
+        String blurb = personaBlurb(persona);
+        SpannableString ss = new SpannableString(title + "\n" + blurb);
+        ss.setSpan(new RelativeSizeSpan(0.84f), title.length() + 1, ss.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ss.setSpan(new ForegroundColorSpan(MUTED), title.length() + 1, ss.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        radio.setText(ss);
         radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         radio.setTextColor(TEXT);
-        radio.setPadding(dp(4), dp(8), dp(4), dp(8));
+        radio.setLineSpacing(dp(2), 1f);
+        radio.setPadding(dp(12), dp(10), dp(12), dp(10));
+        radio.setBackground(selectableCardBackground());
         // 先加入 RadioGroup 再设 checked:确保 RadioGroup 记录 mCheckedId,
         // 之后切换选项时能正确互斥取消默认项。
         radio.setId(View.generateViewId());
-        group.addView(radio, new RadioGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        group.addView(radio, optionLp());
         if (persona.equals(defaultPersona)) radio.setChecked(true);
         radios.add(radio);
+    }
+
+    private static String personaBlurb(String persona) {
+        if (AuroraProfileStore.PERSONA_TABLET.equals(persona)) {
+            return "Android 14 平板指纹 · 大屏与 DPR 适配";
+        }
+        if (AuroraProfileStore.PERSONA_DESKTOP.equals(persona)) {
+            return "Windows 11 桌面指纹 · 鼠键与宽屏布局";
+        }
+        return "Android 15 手机指纹 · 1344×2992 @3x";
+    }
+
+    private RadioButton templateOption(String title, String subtitle, boolean checked) {
+        RadioButton radio = new RadioButton(this);
+        radio.setId(View.generateViewId());
+        SpannableString ss = new SpannableString(title + "\n" + subtitle);
+        ss.setSpan(new RelativeSizeSpan(0.84f), title.length() + 1, ss.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ss.setSpan(new ForegroundColorSpan(MUTED), title.length() + 1, ss.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        radio.setText(ss);
+        radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        radio.setTextColor(TEXT);
+        radio.setLineSpacing(dp(2), 1f);
+        radio.setPadding(dp(12), dp(10), dp(12), dp(10));
+        radio.setBackground(selectableCardBackground());
+        radio.setChecked(checked);
+        return radio;
+    }
+
+    private LinearLayout.LayoutParams optionLp() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(8);
+        return params;
+    }
+
+    private StateListDrawable selectableCardBackground() {
+        StateListDrawable states = new StateListDrawable();
+        GradientDrawable on = rounded(ACCENT_SOFT, ACCENT, 2, 14);
+        GradientDrawable off = rounded(CARD, BORDER, 1, 14);
+        states.addState(new int[] {android.R.attr.state_checked}, on);
+        states.addState(new int[] {}, off);
+        return states;
+    }
+
+    private EditText editField(String hint, String value) {
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setText(value);
+        input.setSingleLine(true);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(HINT);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setBackground(rounded(SOFT_SURFACE, BORDER, 1, 12));
+        return input;
+    }
+
+    private ScrollView wrapScroll(View content) {
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(content, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
+    private void styleDialog(AlertDialog dialog) {
+        dialog.setOnShowListener(d -> {
+            Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            Button negative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (positive != null) {
+                positive.setTextColor(ACCENT);
+                positive.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                positive.setAllCaps(false);
+            }
+            if (negative != null) {
+                negative.setTextColor(MUTED);
+                negative.setAllCaps(false);
+            }
+        });
     }
 
     private String selectedPersona(List<RadioButton> radios, String fallback) {
@@ -1253,9 +1387,25 @@ public class AuroraConsoleActivity extends Activity {
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         button.setTextColor(Color.WHITE);
         button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setBackground(rounded(ACCENT, Color.TRANSPARENT, 0, 10));
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT, new int[] {ACCENT, ACCENT_DARK});
+        bg.setCornerRadius(dp(14));
+        button.setBackground(bg);
         button.setPadding(dp(16), dp(12), dp(16), dp(12));
-        button.setMinHeight(dp(46));
+        button.setMinHeight(dp(48));
+        button.setElevation(dp(1));
+        return button;
+    }
+
+    private Button softButton(String label, int color, int fill) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        button.setTextColor(color);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setBackground(rounded(fill, Color.TRANSPARENT, 0, 12));
+        button.setPadding(dp(12), dp(10), dp(12), dp(10));
         return button;
     }
 

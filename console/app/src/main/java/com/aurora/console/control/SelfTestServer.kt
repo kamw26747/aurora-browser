@@ -327,7 +327,7 @@ class SelfTestServer(
           body: JSON.stringify(d)
         });
         if (res.ok) {
-          stateEl.textContent = '已回报 Aurora Console,可以切回 Console 查看自检结果';
+          stateEl.textContent = '已回报 Polydact，可以切回查看自检结果';
           return;
         }
         lastErr = 'HTTP ' + res.status;
