@@ -984,33 +984,26 @@ def stage_g_editor_inspect():
     ctx["languages_initial_shown"] = lang_txt
     check("G10", "语言列表 EditText 显示可编辑格式 en-SG,en-US,zh-CN(非 JSON 数组字面)", lang_txt == EXPECT_LANGS_DEFAULT_TEXT,
           "语言列表=" + str(lang_txt), "期望 %r 实际 %r (JSON 数组字面量泄漏到输入框)" % (EXPECT_LANGS_DEFAULT_TEXT, lang_txt))
-    # 色深 只读 24(STORED 紧凑只读行: 值节点 desc=色深 可能为空文本, 值 24 也可能只出现在「固定 24…」说明/标签中)
-    color_views = [n for n in nodes if n.get("content-desc") == "色深" and "TextView" in n.get("class", "")]
-    color_view = next((n for n in color_views if (n.get("text") or "").strip()), None)
+    # 色深 0098 已生效 -> 编辑器改为 RadioGroup(24/30 位), 默认选中手机模板值 24 位
+    color_group = agg_find(nodes, desc="色深", cls="RadioGroup")
     color_edit = agg_find(nodes, desc="色深", cls="EditText")
+    color_rb24 = agg_find(nodes, target="24 位（8 bit/通道）", cls="RadioButton")
+    color_rb30 = agg_find(nodes, target="30 位（10 bit/通道）", cls="RadioButton")
     note_color = note_text(nodes, "色深")
-    color_label = next((n.get("text", "") for n in nodes if (n.get("text", "") or "").startswith("色深 ")), "")
-    color_shown, color_src = "", ""
-    if color_view is not None:
-        color_shown, color_src = color_view.get("text", "").strip(), "value节点"
-    if not color_shown:
-        m = re.search(r"固定\s*(\d+)", note_color or "")
-        if m:
-            color_shown, color_src = m.group(1), "说明固定值"
-    if not color_shown:
-        m = re.search(r"\b(\d+)\b", color_label)
-        if m:
-            color_shown, color_src = m.group(1), "标签"
-    check("G11", "color_depth(色深) 只读=24, 无输入框, 注明仅记录",
-          color_shown == "24" and color_edit is None and (note_color or "").startswith("仅记录：") and (bool(color_views) or bool(color_label)),
-          "只读值=%s(来源:%s) note=%s" % (color_shown, color_src, str(note_color)[:40]),
-          "values=%s label=%r edit=%s note=%r" % ([n.get("text") for n in color_views], color_label, bool(color_edit), note_color))
-    # 未生效字段灰显 + 原因
+    check("G11", "color_depth(色深) 0098 已生效: RadioGroup 选项 24/30 位, 默认选中 24 位, 无输入框",
+          color_group is not None and color_edit is None and color_rb24 is not None and color_rb24.get("checked") == "true"
+          and color_rb30 is not None and color_rb30.get("checked") != "true" and (note_color or "").startswith("0098 已生效"),
+          "group=%s 24位选中=%s 30位可选=%s note=%s" % (bool(color_group), color_rb24.get("checked") if color_rb24 else None,
+                                                    bool(color_rb30), str(note_color)[:40]),
+          "group=%s edit=%s rb24=%s rb30=%s note=%r" % (bool(color_group), bool(color_edit), color_rb24, color_rb30, note_color))
+    # GPU 厂商 0097 已生效 -> 可编辑 EditText, 默认值 ARM(手机模板), supportNote 注明 0097 已生效
     gpu_v = agg_find(nodes, desc="GPU 厂商", cls="TextView")
     gpu_v_e = agg_find(nodes, desc="GPU 厂商", cls="EditText")
     gpu_note = note_text(nodes, "GPU 厂商")
-    check("G12", "未生效字段 GPU 厂商: 只读灰显值(ARM) + 注明原因「仅记录：内核当前版本未消费」", gpu_v is not None and gpu_v_e is None and (gpu_note or "").startswith("仅记录："),
-          "value=%r note=%s" % (gpu_v.get("text") if gpu_v else None, (gpu_note or "")[:46]), "v=%s edit=%s note=%r" % (gpu_v.get("text") if gpu_v else None, bool(gpu_v_e), gpu_note))
+    gpu_val = (gpu_v_e.get("text") or "").strip() if gpu_v_e else None
+    check("G12", "GPU 厂商 0097 已生效: EditText 可编辑默认值 ARM + note 注明 0097 已生效",
+          gpu_v_e is not None and gpu_val == "ARM" and (gpu_note or "").startswith("0097 已生效"),
+          "value=%r note=%s" % (gpu_val, (gpu_note or "")[:46]), "edit=%s text=%r readonly_tv=%s note=%r" % (bool(gpu_v_e), gpu_val, bool(gpu_v), gpu_note))
     tier_g = agg_find(nodes, desc="GPU 档位", cls="RadioGroup")
     tier_note = note_text(nodes, "GPU 档位")
     check("G13", "未生效字段 GPU 档位: RadioGroup enabled=false + 注明「仅枚举：…」", tier_g is not None and tier_g.get("enabled") == "false" and (tier_note or "").startswith("仅枚举："),
@@ -1024,7 +1017,20 @@ def stage_g_editor_inspect():
     check("G15", "未生效字段 允许本地字体访问: CheckBox enabled=false + 原因说明", lf is not None and lf.get("enabled") == "false" and (lf_note or "").startswith("未生效（已禁用）："),
           "note=" + str(lf_note)[:46], "box=%s note=%r" % (lf, lf_note))
     cal_note = note_text(nodes, "日历系统")
-    add("G16", "日历系统 supportNote(记录)", "INFO", str(cal_note))
+    num_note = note_text(nodes, "数字系统")
+    hc_note = note_text(nodes, "小时制")
+    cal_rbs = [n for n in nodes if "RadioButton" in n.get("class", "") and any(k in (n.get("text") or "") for k in ("公历", "佛历", "和历", "民国历", "伊斯兰历"))]
+    num_rbs = [n for n in nodes if "RadioButton" in n.get("class", "") and any(k in (n.get("text") or "") for k in ("拉丁数字", "阿拉伯-印度数字", "天城文数字"))]
+    hc_rbs = [n for n in nodes if "RadioButton" in n.get("class", "") and any(k in (n.get("text") or "") for k in ("24 小时制", "12 小时制"))]
+    check("G16", "日历系统 0099 已生效: RadioGroup 选项 + 默认公历选中 + note 注明 0099 已生效",
+          len(cal_rbs) >= 5 and any(r.get("checked") == "true" for r in cal_rbs) and (cal_note or "").startswith("0099 已生效"),
+          "options=%d note=%s" % (len(cal_rbs), str(cal_note)[:46]), "options=%s note=%r" % ([r.get("text") for r in cal_rbs], cal_note))
+    check("G16B", "数字系统 0100 已生效: RadioGroup 选项 + 默认拉丁数字选中 + note 注明 0100 已生效",
+          len(num_rbs) >= 3 and any(r.get("checked") == "true" for r in num_rbs) and (num_note or "").startswith("0100 已生效"),
+          "options=%d note=%s" % (len(num_rbs), str(num_note)[:46]), "options=%s note=%r" % ([r.get("text") for r in num_rbs], num_note))
+    check("G16C", "小时制 0101 已生效: RadioGroup 选项 + 默认 24 小时制选中 + note 注明 0101 已生效",
+          len(hc_rbs) >= 2 and any(r.get("checked") == "true" for r in hc_rbs) and (hc_note or "").startswith("0101 已生效"),
+          "options=%d note=%s" % (len(hc_rbs), str(hc_note)[:46]), "options=%s note=%r" % ([r.get("text") for r in hc_rbs], hc_note))
     # camera / microphone
     cam_opts = ["none（关闭）", "virtual:file（仅枚举，属 M2）", "virtual:pattern（仅枚举，属 M2）"]
     mic_opts = ["none（关闭）", "virtual:silence（仅枚举，属 M2）", "virtual:file（仅枚举，属 M2）"]
