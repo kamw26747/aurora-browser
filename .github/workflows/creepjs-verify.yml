@@ -173,6 +173,12 @@ jobs:
             echo '```'
             tail -n 80 /tmp/creepjs-out/driver.log 2>/dev/null || echo "(driver.log missing)"
             echo '```'
+            echo "#### Geometry probe (diagnostic: .rect-known DOMRect / hashMini / zoom-for-DSF metrics)"
+            echo '```'
+            for f in /tmp/creepjs-out/creep_*_probe.json; do
+              if [ -f "$f" ]; then echo "--- $f"; cat "$f"; echo; fi
+            done
+            echo '```'
             echo "#### CreepJS summary (digest)"
             echo '```'
             head -c 60000 /tmp/creepjs-out/creepjs_summary.txt 2>/dev/null || echo "(creepjs_summary.txt missing)"

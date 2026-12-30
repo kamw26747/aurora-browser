@@ -5,6 +5,126 @@
  * Posts results back to the host server that served this page.
  */
 (function () {
+
+  // Aurora diagnostic probe (read-only): geometry of the CreepJS .rect-known
+  // rotated 100x100 probe, zoom-for-DSF metrics, and a clean-room copy.
+  function hashMiniP(x) {
+    var json = '' + JSON.stringify(x);
+    var h = 0x811c9dc5;
+    for (var i = 0; i < json.length; i++) { h = (Math.imul(31, h) + json.charCodeAt(i)) | 0; }
+    return ('0000000' + ((h >>> 0).toString(16))).substr(-8);
+  }
+  function rectObjP(r) {
+    return { bottom: r.bottom, height: r.height, left: r.left, right: r.right,
+             width: r.width, top: r.top, x: r.x, y: r.y };
+  }
+  function measureP(el) {
+    var list = el.getClientRects();
+    var r = list[0];
+    if (!r) return { found: false };
+    var o = rectObjP(r);
+    var cs = getComputedStyle(el);
+    var b = el.getBoundingClientRect();
+    return {
+      found: true, count: list.length,
+      rect: o, json: JSON.stringify(o), hash: hashMiniP(o),
+      bcr: rectObjP(b), bcrHash: hashMiniP(rectObjP(b)),
+      expectedHash: '9d9215cc', matchesExpected: hashMiniP(o) === '9d9215cc',
+      style: { width: cs.width, height: cs.height, left: cs.left, top: cs.top,
+               position: cs.position, transform: cs.transform,
+               transformOrigin: cs.transformOrigin, visibility: cs.visibility,
+               zoom: cs.zoom, fontSize: cs.fontSize, direction: cs.direction },
+      offsetWidth: el.offsetWidth, offsetHeight: el.offsetHeight,
+      outerHTML: el.outerHTML.slice(0, 300)
+    };
+  }
+  function makeKnownP(doc, wrap) {
+    if (wrap) {
+      var d = doc.createElement('div');
+      d.setAttribute('id', 'probe-rects-div');
+      d.innerHTML = '<style>' +
+        '.probe-rect-known{top:0;left:0;position:absolute;visibility:hidden;width:100px;height:100px;transform:rotate(45deg);}' +
+        '</style><div class="probe-rect-known"></div>';
+      doc.body.appendChild(d);
+      return d.querySelector('.probe-rect-known');
+    }
+    var e = doc.createElement('div');
+    e.setAttribute('style', 'top:0;left:0;position:absolute;visibility:hidden;width:100px;height:100px;transform:rotate(45deg);');
+    doc.body.appendChild(e);
+    return e;
+  }
+  function runProbeP() {
+    var out = { ts: Date.now(), href: location.href, title: document.title, ua: navigator.userAgent };
+    try {
+      out.env = {
+        devicePixelRatio: window.devicePixelRatio,
+        innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+        outerWidth: window.outerWidth, outerHeight: window.outerHeight,
+        screenWidth: screen.width, screenHeight: screen.height,
+        screenAvailWidth: screen.availWidth, screenAvailHeight: screen.availHeight,
+        docElClientWidth: document.documentElement.clientWidth,
+        docElClientHeight: document.documentElement.clientHeight,
+        visualViewport: window.visualViewport ? {
+          scale: visualViewport.scale, width: visualViewport.width, height: visualViewport.height,
+          offsetLeft: visualViewport.offsetLeft, offsetTop: visualViewport.offsetTop,
+          pageLeft: visualViewport.pageLeft, pageTop: visualViewport.pageTop
+        } : null,
+        mq: {
+          res1: matchMedia('(resolution: 1dppx)').matches,
+          res15: matchMedia('(resolution: 1.5dppx)').matches,
+          res2: matchMedia('(resolution: 2dppx)').matches,
+          res2625: matchMedia('(resolution: 2.625dppx)').matches,
+          res275: matchMedia('(resolution: 2.75dppx)').matches,
+          res3: matchMedia('(resolution: 3dppx)').matches,
+          wkdpr1: matchMedia('(-webkit-device-pixel-ratio: 1)').matches,
+          wkdpr2625: matchMedia('(-webkit-device-pixel-ratio: 2.625)').matches,
+          wkdpr275: matchMedia('(-webkit-device-pixel-ratio: 2.75)').matches
+        },
+        htmlZoom: getComputedStyle(document.documentElement).zoom,
+        bodyZoom: getComputedStyle(document.body).zoom,
+        docElRect: rectObjP(document.documentElement.getBoundingClientRect()),
+        bodyRect: rectObjP(document.body.getBoundingClientRect())
+      };
+    } catch (e) { out.envErr = '' + e; }
+    try {
+      out.fpClientRects = (window.Fingerprint && window.Fingerprint.clientRects) ? {
+        lied: window.Fingerprint.clientRects.lied,
+        hash: window.Fingerprint.clientRects.$hash,
+        firstElem: window.Fingerprint.clientRects.elementClientRects && window.Fingerprint.clientRects.elementClientRects[0]
+      } : null;
+    } catch (e) { out.fpErr = '' + e; }
+    try {
+      out.pageWrapped = measureP(makeKnownP(document, true));
+    } catch (e) { out.pageWrappedErr = '' + e; }
+    try {
+      out.pageBare = measureP(makeKnownP(document, false));
+    } catch (e) { out.pageBareErr = '' + e; }
+    try {
+      var ifr = document.createElement('iframe');
+      ifr.style.cssText = 'position:absolute;left:0;top:0;width:400px;height:400px;border:0;visibility:hidden;';
+      document.body.appendChild(ifr);
+      var idoc = ifr.contentDocument;
+      idoc.open();
+      idoc.write('<!doctype html><html><head></head><body></body></html>');
+      idoc.close();
+      out.iframeDpr = ifr.contentWindow.devicePixelRatio;
+      out.iframeInnerWidth = ifr.contentWindow.innerWidth;
+      out.iframeKnown = measureP(makeKnownP(idoc, true));
+    } catch (e) { out.iframeErr = '' + e; }
+    try {
+      var q = document.createElement('div');
+      q.style.cssText = 'position:absolute;left:0.123456px;top:0.234567px;width:100px;height:100px;';
+      document.body.appendChild(q);
+      var qr = q.getBoundingClientRect();
+      var q2 = document.createElement('div');
+      q2.style.cssText = 'position:absolute;left:0;top:0;width:141.4213562373095px;height:100px;';
+      document.body.appendChild(q2);
+      var qr2 = q2.getBoundingClientRect();
+      out.quant = { left: qr.left, top: qr.top, width: qr.width, height: qr.height, w141: qr2.width };
+    } catch (e) { out.quantErr = '' + e; }
+    post('probe', out);
+  }
+
   var NAME = window.__AURORA_NAME || 'unknown';
   var T0 = window.__AURORA_T0 || Date.now();
   var errs = [];
@@ -68,6 +188,7 @@
           payload.html = el ? el.innerHTML.slice(0, 500000) : '';
         } catch (e) { errNote('html:' + e); }
         post('final', payload);
+        try { setTimeout(runProbeP, 150); } catch (e) { errNote('probe:' + e); }
       }
     } else if (!sentFinal2 && now - finalAt > 6000) {
       sentFinal2 = true;
