@@ -9,13 +9,16 @@ name: kernel-relay
 #   * 矩阵 max-parallel: 1 保证 stage 串行;仓库级 concurrency 保证同一基线只有一条链;
 #   * 产出 APK 后,后续 stage 在第一个 step 早停为成功。
 #
-# 并行分片(shards 2~16,冷启动想快时用):
-#   * shard 矩阵 job 并行:按 build.ninja 的对象路径哈希把 obj/ 编译单元切成 K 份,
-#     每个 job 只编自己那份(主机工具链 clang_x64/ 由 ninja 按依赖按需拉取),
-#     各写各的 ccache 车道 Release `ccache-<rev>-s<i>`,主车道作只读种子;
-#   * build 段随后合并所有车道(含主车道)还原到同一 CCACHE_DIR,跑完整目标
-#     (绝大多数对象 ccache 命中回放)+ 链接 + 打包,新条目回落主车道;
-#   * shards=1 时行为与原来完全一致(串行 stage 接力)。
+# 热缓存 / 冷编译 两条路径(shards=auto|hot|cold,默认 auto):
+#   * hot(热缓存):跳过分片阶段,直接由 build 段把主车道 + s1..s16 车道合并还原到
+#     同一 CCACHE_DIR 后单机全量编译(与单机串行同一条关键路径,不重复拉源码);
+#   * cold(冷编译):shard 矩阵 job 并行,按 build.ninja 的对象路径哈希把 obj/
+#     编译单元切成 K=16 份,每个 job 只编自己那份(主机工具链 clang_x64/ 由 ninja 按
+#     依赖按需拉取),各写各的 ccache 车道 Release `ccache-<rev>-s<i>`,主车道作只读种子;
+#     build 段随后合并所有车道(含主车道)还原到同一 CCACHE_DIR,跑完整目标 + 链接 + 打包;
+#   * auto:按 ccache 主车道是否有当前 rev 的非空缓存决定——有 → hot,无 → cold;
+#   * 手工填数值 shards(1 或 ±2~±16)优先于 auto/hot/cold,保持旧调用方式可用
+#     (-16 = 热缓存轮跳过分片、由 build 段合并 s1..s16;1 = 纯串行只恢复主车道)。
 #
 # 只允许手动触发:公开仓库的 fork PR 不应拿到 contents: write 去写 Release/缓存。
 
@@ -67,9 +70,9 @@ on:
           - 'false'
           - 'true'
       shards:
-        description: '并行分片数(1=串行 stage 接力;2~16=对象级分片并行;-K=热缓存轮跳过分片阶段,直接由 build 段合并主车道+s1..sK 车道编译;主车道已 consolidated 后,被覆盖的分片车道 restore 会自动跳过)'
+        description: '构建模式/分片:auto(默认)=按 ccache 缓存自动选(有当前 rev 缓存→hot 跳过分片单机合并车道;无缓存→cold 16 分片并行);hot=跳过分片,由 build 段合并主车道+s1..s16;cold=强制 16 分片并行;也兼容旧数值:1=纯串行只恢复主车道;2~16=分片数;-K=跳过分片合并 s1..sK(主车道已 consolidated 后,被覆盖的分片车道 restore 自动跳过)'
         required: true
-        default: '1'
+        default: 'auto'
         type: string
       force_republish:
         description: 'APK 已存在时仍重编并覆盖发布旧产物(同一次运行内后续 stage 仍正常早停)'
@@ -121,6 +124,10 @@ jobs:
     timeout-minutes: 10
     outputs:
       ok: ${{ steps.check.outputs.ok }}
+      mode: ${{ steps.plan.outputs.mode }}
+      cache_state: ${{ steps.plan.outputs.cache_state }}
+      effective_shards: ${{ steps.plan.outputs.effective_shards }}
+      run_shards: ${{ steps.plan.outputs.run_shards }}
     steps:
       - uses: actions/checkout@v7
       - name: Preflight check (dry-run)
@@ -137,6 +144,132 @@ jobs:
           fi
           exit 0
 
+      # 判定本次走热缓存合并车道还是冷编译分片(统一由 shards 输入表达,兼容旧数值):
+      #   * auto/留空 → 主车道 Release 有当前 rev 的非空 state/delta 则 hot(有效 shards=-16,
+      #     跳过分片, build 段合并 main+s1..s16),否则 cold(16 分片并行);
+      #   * hot → 有效 shards=-16;cold → 有效 shards=16;
+      #   * 数值(1 / 2~16 / -2~-16) → 原样生效(向后兼容旧调用)。
+      - name: Resolve build plan (auto/hot/cold → effective shards)
+        id: plan
+        if: steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARDS_IN: ${{ inputs.shards }}
+          COLD_SHARDS: '16'
+        run: |
+          set -euo pipefail
+          shards_in="${SHARDS_IN:-auto}"
+          [ -n "$shards_in" ] || shards_in="auto"
+          case "$shards_in" in
+            auto|hot|cold) ;;
+            -*) ;;
+            *[!0-9]*) echo "::error::shards 必须是 auto/hot/cold/1~16/-2~-16(得到 '$shards_in')"; exit 1 ;;
+          esac
+          mode_in="$shards_in"
+          if [ "$shards_in" = "auto" ]; then shards_in=""; fi
+
+          # 热/cold 探测:gh release view 存在 + state.json 可读 + gen>0 + 有非空 delta
+          # + chromium_rev 与本次输入一致。任一不满足即视为无缓存(冷编译)。
+          cache_state="unknown"
+          probe_cache() {
+            if ! gh release view "$CCACHE_RELEASE" >/dev/null 2>&1; then
+              echo "ccache 主车道 Release $CCACHE_RELEASE 不存在"
+              return 1
+            fi
+            local tmp
+            tmp="$(mktemp -d)"
+            if ! gh release download "$CCACHE_RELEASE" --pattern state.json --dir "$tmp" --clobber >/dev/null 2>&1                 || [ ! -f "$tmp/state.json" ]; then
+              rm -rf "$tmp"
+              echo "ccache 主车道无 state.json"
+              return 1
+            fi
+            if ! python3 - "$tmp/state.json" "$CHROMIUM_REV" <<'PY'
+          import json, sys
+          try:
+              st = json.load(open(sys.argv[1]))
+          except Exception:
+              sys.exit(1)
+          rev = st.get("chromium_rev")
+          if rev is not None and str(rev) != sys.argv[2]:
+              sys.exit(1)
+          deltas = st.get("deltas") or []
+          if int(st.get("gen", 0)) <= 0 or not deltas:
+              sys.exit(1)
+          if sum(int(d.get("entry_count", 0)) for d in deltas) <= 0:
+              sys.exit(1)
+          print("state gen=%s deltas=%d entries=%d" % (
+              st.get("gen"), len(deltas),
+              sum(int(d.get("entry_count", 0)) for d in deltas)))
+          PY
+            then
+              rm -rf "$tmp"
+              echo "ccache 主车道 state.json 属于其它 rev 或无有效条目"
+              return 1
+            fi
+            rm -rf "$tmp"
+            return 0
+          }
+
+          if probe_cache; then cache_state="hot"; else cache_state="cold"; fi
+
+          if [ -n "$shards_in" ] && [ "$mode_in" != "hot" ] && [ "$mode_in" != "cold" ]; then
+            case "$shards_in" in
+              -*) k="${shards_in#-}"; neg=1 ;;
+              *) k="$shards_in"; neg=0 ;;
+            esac
+            case "$k" in
+              ''|*[!0-9]*) echo "::error::shards 必须是整数(得到 '$shards_in')"; exit 1 ;;
+            esac
+            if [ "$neg" = "1" ]; then
+              if [ "$k" -lt 2 ] || [ "$k" -gt 16 ]; then
+                echo "::error::负 shards 取值需为 -2~-16(得到 $shards_in)"; exit 1
+              fi
+            else
+              if [ "$k" -lt 1 ] || [ "$k" -gt 16 ]; then
+                echo "::error::shards 取值需为 1~16 或 -2~-16(得到 $shards_in)"; exit 1
+              fi
+            fi
+            eff="$shards_in"
+            mode_resolved="manual"
+          else
+            case "$mode_in" in
+              auto)
+                if [ "$cache_state" = "hot" ]; then eff="-$COLD_SHARDS"; mode_resolved="hot"
+                else eff="$COLD_SHARDS"; mode_resolved="cold"; fi ;;
+              hot)
+                eff="-$COLD_SHARDS"; mode_resolved="hot"
+                [ "$cache_state" = "hot" ] || echo "::warning::shards=hot 但未检测到有效 ccache,本次将无缓存单机编译(如需分片请用 shards=cold)" ;;
+              cold)
+                eff="$COLD_SHARDS"; mode_resolved="cold"
+                [ "$cache_state" = "cold" ] || echo "::notice::shards=cold 且已有 ccache,仍强制 $COLD_SHARDS 分片并行" ;;
+            esac
+          fi
+
+          case "$eff" in
+            -*) run_shards="false" ;;
+            *)
+              if [ "$eff" -ge 2 ]; then run_shards="true"; else run_shards="false"; fi ;;
+          esac
+
+          {
+            echo "effective_shards=$eff"
+            echo "mode=$mode_resolved"
+            echo "cache_state=$cache_state"
+            echo "run_shards=$run_shards"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### 构建路径判定"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 输入 shards | ${mode_in} |"
+            echo "| ccache 探测 | ${cache_state} |"
+            echo "| 生效模式 | ${mode_resolved} |"
+            echo "| 生效 shards | ${eff} |"
+            echo "| 启用分片矩阵 | ${run_shards} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "plan: mode=$mode_resolved cache=$cache_state effective_shards=$eff run_shards=$run_shards"
+
   # --------------------------------------------------------------------- #
   # 并行分片(shards 2~16):每个 job 只编自己那一份 .o,各写各的 ccache 车道
   #   车道 Release:ccache-<rev>-s<分片号>;主车道 ccache-<rev> 仅作只读种子
@@ -146,7 +279,7 @@ jobs:
   # --------------------------------------------------------------------- #
   shard:
     needs: preflight
-    if: needs.preflight.outputs.ok == 'true' && inputs.shards != '1'
+    if: needs.preflight.outputs.ok == 'true' && needs.preflight.outputs.run_shards == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     strategy:
@@ -160,7 +293,7 @@ jobs:
         run: |
           set -euo pipefail
           s='${{ matrix.shard }}'
-          raw='${{ inputs.shards }}'
+          raw='${{ needs.preflight.outputs.effective_shards }}'
           skip=false
           case "$raw" in
             -*) skip=true; k="${raw#-}" ;;
@@ -252,7 +385,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          K='${{ inputs.shards }}'
+          K='${{ needs.preflight.outputs.effective_shards }}'
           case "$K" in
             ''|*[!0-9]*) echo "::error::shards 必须是整数(得到 '$K')"; exit 1 ;;
           esac
@@ -295,12 +428,12 @@ jobs:
           TARGETS_FILE="$RUNNER_TEMP/shard-targets.txt"
           info="$(python3 tools/shard_targets.py \
             --ninja-dir "$CHROMIUM_WORK_DIR/src/$OUT_DIR" \
-            --index "${{ matrix.shard }}" --count "${{ inputs.shards }}" \
+            --index "${{ matrix.shard }}" --count "${{ needs.preflight.outputs.effective_shards }}" \
             --out "$TARGETS_FILE")"
           echo "$info"
           echo "TARGETS_FILE=$TARGETS_FILE" >> "$GITHUB_ENV"
           {
-            echo "### shard ${{ matrix.shard }}/${{ inputs.shards }} 切片"
+            echo "### shard ${{ matrix.shard }}/${{ needs.preflight.outputs.effective_shards }} 切片"
             echo '```json'
             echo "$info"
             echo '```'
@@ -338,7 +471,7 @@ jobs:
         if: steps.gate.outputs.run == 'true' && steps.probe.outputs.done != 'true'
         env:
           BUILD_LOG: ${{ runner.temp }}/build.log
-          SHARD_LABEL: shard-${{ matrix.shard }}-of-${{ inputs.shards }}
+          SHARD_LABEL: shard-${{ matrix.shard }}-of-${{ needs.preflight.outputs.effective_shards }}
         run: |
           set +e
           bash scripts/build_shard_with_budget.sh "$TARGETS_FILE"
@@ -369,7 +502,7 @@ jobs:
           LOG="$RUNNER_TEMP/build.log"
           TAIL="$RUNNER_TEMP/build-failed.log"
           {
-            echo "# shard ${{ matrix.shard }}/${{ inputs.shards }} / target ${AURORA_TARGET} / rev ${CHROMIUM_REV}"
+            echo "# shard ${{ matrix.shard }}/${{ needs.preflight.outputs.effective_shards }} / target ${AURORA_TARGET} / rev ${CHROMIUM_REV}"
             echo "# ninja rc=${{ steps.ninja.outputs.rc }} at $(date -u +%FT%TZ)"
             echo
             tail -n 400 "$LOG" 2>/dev/null || echo "(no build log captured)"
@@ -494,7 +627,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          K='${{ inputs.shards }}'
+          K='${{ needs.preflight.outputs.effective_shards }}'
           K="${K#-}"
           case "$K" in
             ''|*[!0-9]*) echo "::warning::shards 非整数($K),按 1 处理"; K=1 ;;
@@ -640,7 +773,7 @@ jobs:
           # 已 consolidated 的主车道:改为"吸收模式"——把分片新增条目打进主车道 delta,
           # 并在全部覆盖后推进 consolidated_lanes,下次 restore 直接跳过分片车道。
           EXTRA_MANIFESTS=()
-          if [ "${{ inputs.shards }}" != "1" ] && [ -n "${{ inputs.shards }}" ]; then
+          if [ "${{ needs.preflight.outputs.effective_shards }}" != "1" ] && [ -n "${{ needs.preflight.outputs.effective_shards }}" ]; then
             shopt -s nullglob
             EXTRA_MANIFESTS=("$RUNNER_TEMP"/manifests/s*.json)
             shopt -u nullglob
