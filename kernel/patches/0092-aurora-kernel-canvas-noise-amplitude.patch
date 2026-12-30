@@ -1,3 +1,28 @@
+From 4d79a1b2fad1dfb01342bb159ad7802a3074c71e Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:58:52 +0000
+Subject: [PATCH] Aurora(0092): consume fingerprint-canvas-noise in the kernel
+
+Console noise.canvas2d.amplitude was recorded only, while kernel 0011/0012
+hard-coded the Canvas 2D readback perturbation to +-1 LSB.
+
+Add --fingerprint-canvas-noise=<0..8> (ungoogled_switches.{h,cc}), whitelist
+it in aurora_env_switches.cc and propagate it in
+render_process_host_impl.cc. In StaticBitmapImage::ShuffleSubchannelColorData
+read the amplitude: absent/invalid keeps the byte-exact 0011 path (1); 0
+leaves pixels untouched; 2..8 applies a saturating +-N add per RGB channel
+(alpha untouched, 565/4444 keep +-1).
+
+Static only so far: verify.sh fast; needs the next kernel build +
+on-device re-verify.
+---
+ components/ungoogled/ungoogled_switches.cc         |    3 +
+ components/ungoogled/ungoogled_switches.h          |    6 ++
+ .../browser/renderer_host/aurora_env_switches.cc   |    2 +
+ .../renderer_host/render_process_host_impl.cc      |    2 +
+ .../platform/graphics/static_bitmap_image.cc       |   73 +++++++++++++++++++-
+ 5 files changed, 84 insertions(+), 2 deletions(-)
+
 diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
 index 5997531..973b38f 100644
 --- a/components/ungoogled/ungoogled_switches.cc
@@ -161,3 +186,6 @@ index 5f91706..0e934ea 100644
    }
  }
  
+-- 
+2.39.5
+

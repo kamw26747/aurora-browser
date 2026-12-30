@@ -1,3 +1,28 @@
+From f0cac6fba47e5cc3f2824db6e4dec5a26fa6c8d7 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:59:08 +0000
+Subject: [PATCH] Aurora(0096): consume fingerprint-textmetrics-noise in the kernel
+
+Console noise.text_metrics.width_scale_ppm was recorded only, while the 0014
+measureText scale factor was hard-coded at +-1e-5.
+
+Add --fingerprint-textmetrics-noise=<0..2000> (ungoogled_switches.{h,cc})
+with the usual whitelist/propagation registration. base_rendering_context_2d
+.cc reads the ppm value (absent/invalid=10 keeps 0014's old value, 0 skips
+the shuffle for exact widths) and computes the factor as
+1+(step/1e6-0.5)*2*(ppm/1e6); it still respects 0079's
+--fingerprinting-canvas-measuretext-noise gate and --disable-spoofing=canvas.
+
+Static only so far: verify.sh fast; needs the next kernel build +
+on-device re-verify.
+---
+ components/ungoogled/ungoogled_switches.cc         |    3 ++
+ components/ungoogled/ungoogled_switches.h          |    5 +++
+ .../browser/renderer_host/aurora_env_switches.cc   |    2 +
+ .../renderer_host/render_process_host_impl.cc      |    2 +
+ .../canvas/canvas2d/base_rendering_context_2d.cc   |   30 +++++++++++++++++---
+ 5 files changed, 37 insertions(+), 5 deletions(-)
+
 diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
 index 2d507e9..1502294 100644
 --- a/components/ungoogled/ungoogled_switches.cc
@@ -103,3 +128,6 @@ index 1bdabf5..bf7ab57 100644
    }
    return text_metrics;
  }
+-- 
+2.39.5
+

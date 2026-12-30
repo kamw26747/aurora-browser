@@ -1,3 +1,32 @@
+From 7d734723b534e6f6446e20cfd1c972c695e1c280 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:58:56 +0000
+Subject: [PATCH] Aurora(0093): consume fingerprint-webgl-noise in the kernel
+
+Console noise.webgl.amplitude was recorded only, while the 0009 WebGL
+readPixels perturbation reused the 0011 base hard-coded at +-1 LSB.
+
+Add --fingerprint-webgl-noise=<0..4> (ungoogled_switches.{h,cc}) with the
+usual whitelist/propagation registration. Factor the shared loop into
+ShuffleSubchannelColorDataImpl(..., amplitude) in static_bitmap_image.{h,cc}
+and add ShuffleWebglSubchannelColorData which reads the WebGL switch
+(absent=1 keeps 0009 behavior, 0=no change, 2..4 saturating +-N add);
+webgl_rendering_context_base.cc calls the new entry. Note: the 0009 enable
+gate stays IsCanvasFingerprintNoiseEnabled() (--disable-spoofing=canvas
+also turns WebGL noise off; existing coupling unchanged).
+
+Static only so far: verify.sh fast; needs the next kernel build +
+on-device re-verify.
+---
+ components/ungoogled/ungoogled_switches.cc         |    3 +
+ components/ungoogled/ungoogled_switches.h          |    5 +
+ .../browser/renderer_host/aurora_env_switches.cc   |    2 +
+ .../renderer_host/render_process_host_impl.cc      |    2 +
+ .../modules/webgl/webgl_rendering_context_base.cc  |    5 +
+ .../platform/graphics/static_bitmap_image.cc       |   69 ++++++++++++++------
+ .../platform/graphics/static_bitmap_image.h        |    8 ++
+ 7 files changed, 73 insertions(+), 21 deletions(-)
+
 diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
 index 973b38f..375062b 100644
 --- a/components/ungoogled/ungoogled_switches.cc
@@ -201,3 +230,6 @@ index 8da65e8..d14b27d 100644
    virtual gfx::Size GetSize() const = 0;
    virtual SkAlphaType GetAlphaType() const = 0;
    virtual gfx::ColorSpace GetColorSpace() const = 0;
+-- 
+2.39.5
+

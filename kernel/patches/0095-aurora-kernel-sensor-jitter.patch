@@ -1,3 +1,30 @@
+From 9935c699988d05d3cdad656bb3b1761e80b9daae Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:59:08 +0000
+Subject: [PATCH] Aurora(0095): consume fingerprint-sensor-jitter in the kernel
+
+Console noise.sensors.jitter was recorded only, while 0022's
+components/ungoogled/aurora_sensor_spoof.h hard-coded the amplitude of every
+Wave.
+
+Add --fingerprint-sensor-jitter=<0..0.5> (ungoogled_switches.{h,cc}) with the
+usual whitelist/propagation registration. SensorJitterScale() in
+aurora_sensor_spoof.h returns 1.0 for absent/invalid (0022 bit-exact), 0
+leaves only the seed-derived constant offsets, values above 0.02 scale all
+Wave amplitudes proportionally and are clamped to 0.5. The switch is read
+through HasFingerprintSwitch/GetFingerprintSwitchValue so both the browser
+scoped overrides and the renderer command line honor it.
+
+Static only so far: verify.sh fast; needs the next kernel build +
+on-device re-verify.
+---
+ components/ungoogled/aurora_sensor_spoof.h         |   31 ++++++++++++++++++--
+ components/ungoogled/ungoogled_switches.cc         |    3 ++
+ components/ungoogled/ungoogled_switches.h          |    5 +++
+ .../browser/renderer_host/aurora_env_switches.cc   |    2 +
+ .../renderer_host/render_process_host_impl.cc      |    2 +
+ 5 files changed, 40 insertions(+), 3 deletions(-)
+
 diff --git a/components/ungoogled/aurora_sensor_spoof.h b/components/ungoogled/aurora_sensor_spoof.h
 index 910ce62..b803042 100644
 --- a/components/ungoogled/aurora_sensor_spoof.h
@@ -105,3 +132,6 @@ index ba915a6..1e639e3 100644
        switches::kFingerprintScreenOrientation,
        switches::kFingerprintScreenWidth,
        switches::kFingerprintTimezone,
+-- 
+2.39.5
+

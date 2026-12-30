@@ -1,3 +1,27 @@
+From 6564451f02e04a98e35eb9f72fc6025e6e0dd98e Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:59:01 +0000
+Subject: [PATCH] Aurora(0094): consume fingerprint-audio-noise in the kernel
+
+Console noise.audio.amplitude_ppm was recorded only, while the 0016
+AudioBuffer::AddFingerprintNoise hard-coded +-1e-6.
+
+Add --fingerprint-audio-noise=<ppm> (ungoogled_switches.{h,cc}) with the
+usual whitelist/propagation registration. audio_buffer.cc reads the value in
+0..1000 ppm (absent/invalid=1 keeps 0016 behavior, 0 returns early) and
+scales the delta to (u-0.5)*2*ppm*1e-6; silent 0.0 samples are still
+skipped.
+
+Static only so far: verify.sh fast; needs the next kernel build +
+on-device re-verify.
+---
+ components/ungoogled/ungoogled_switches.cc         |    3 ++
+ components/ungoogled/ungoogled_switches.h          |    5 +++
+ .../browser/renderer_host/aurora_env_switches.cc   |    2 +
+ .../renderer_host/render_process_host_impl.cc      |    2 +
+ .../renderer/modules/webaudio/audio_buffer.cc      |   29 +++++++++++++++++---
+ 5 files changed, 37 insertions(+), 4 deletions(-)
+
 diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
 index 375062b..15a1150 100644
 --- a/components/ungoogled/ungoogled_switches.cc
@@ -109,3 +133,6 @@ index 92406b7..1eff7a1 100644
        sample += delta;
      }
    }
+-- 
+2.39.5
+
