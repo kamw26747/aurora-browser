@@ -7,7 +7,10 @@ Point the application icon/roundIcon at the new Polydact launcher icon
 resources (mipmap/polydact_ic_launcher and its _round variant) rendered
 from xmtb.zip. The PNG/XML resources are staged into
 chrome/android/java/res by scripts/gn_gen.sh from console-res/ (see the
-1c2 block), so this patch only updates the manifest references.
+1c2 block), so this patch updates the manifest references and registers
+the 18 staged files in chrome_java_resources (consumed by
+//chrome/android:chrome_app_java_resources), which prepare_resources
+validates against the files actually present under java/res/.
 ---
 diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
 --- a/chrome/android/java/AndroidManifest.xml
@@ -23,6 +26,42 @@ diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/Andro
          android:label="{% block application_label %}@string/app_name{% endblock %}"
          android:memtagMode="async"
          android:largeHeap="false"
+diff --git a/chrome/android/chrome_java_resources.gni b/chrome/android/chrome_java_resources.gni
+index ba56280..cd834a4 100644
+--- a/chrome/android/chrome_java_resources.gni
++++ b/chrome/android/chrome_java_resources.gni
+@@ -315,6 +315,7 @@ chrome_java_resources = [
+   "java/res/drawable/permission_location_off.xml",
+   "java/res/drawable/phone_recent_tab_empty_state_illustration.xml",
+   "java/res/drawable/photo_camera_24dp.xml",
++  "java/res/drawable/polydact_ic_launcher_background.xml",
+   "java/res/drawable/price_tracking_enabled_filled.xml",
+   "java/res/drawable/pro_model_24dp.xml",
+   "java/res/drawable/qr_code.xml",
+@@ -510,6 +511,23 @@ chrome_java_resources = [
+   "java/res/layout/virtual_card_enrollment_dialog.xml",
+   "java/res/layout/webapk_icon_name_update_dialog.xml",
+   "java/res/layout/webapk_update_report_abuse_custom_view.xml",
++  "java/res/mipmap-anydpi-v26/polydact_ic_launcher.xml",
++  "java/res/mipmap-anydpi-v26/polydact_ic_launcher_round.xml",
++  "java/res/mipmap-mdpi/polydact_ic_launcher.png",
++  "java/res/mipmap-mdpi/polydact_ic_launcher_foreground.png",
++  "java/res/mipmap-mdpi/polydact_ic_launcher_round.png",
++  "java/res/mipmap-hdpi/polydact_ic_launcher.png",
++  "java/res/mipmap-hdpi/polydact_ic_launcher_foreground.png",
++  "java/res/mipmap-hdpi/polydact_ic_launcher_round.png",
++  "java/res/mipmap-xhdpi/polydact_ic_launcher.png",
++  "java/res/mipmap-xhdpi/polydact_ic_launcher_foreground.png",
++  "java/res/mipmap-xhdpi/polydact_ic_launcher_round.png",
++  "java/res/mipmap-xxhdpi/polydact_ic_launcher.png",
++  "java/res/mipmap-xxhdpi/polydact_ic_launcher_foreground.png",
++  "java/res/mipmap-xxhdpi/polydact_ic_launcher_round.png",
++  "java/res/mipmap-xxxhdpi/polydact_ic_launcher.png",
++  "java/res/mipmap-xxxhdpi/polydact_ic_launcher_foreground.png",
++  "java/res/mipmap-xxxhdpi/polydact_ic_launcher_round.png",
+   "java/res/raw/back_gesture_arrow_animation.json",
+   "java/res/raw/finds_opt_in_animation.json",
+   "java/res/transition/fade.xml",
 -- 
 2.39.5
 
