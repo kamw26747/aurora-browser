@@ -1,0 +1,104 @@
+From 59663443c06f980344115b8882858d950cdbd7f6 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:39:45 +0000
+Subject: [PATCH] Aurora(0099): consume persona.locale.calendar via Intl
+ default locale extension
+
+---
+ components/ungoogled/ungoogled_switches.cc    |  1 +
+ components/ungoogled/ungoogled_switches.h     |  1 +
+ .../renderer_host/aurora_env_switches.cc      |  2 ++
+ .../renderer_host/render_process_host_impl.cc |  2 ++
+ content/renderer/renderer_main.cc             | 25 ++++++++++++++++++-
+ 5 files changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 8a6a341..95144e7 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -132,6 +132,7 @@ const char kFingerprintSensors[] = "fingerprint-sensors";
+ // navigator.language/languages, the renderer's ICU default locale (Intl.*) and
+ // the Accept-Language header of this environment's network context.
+ const char kFingerprintLanguage[] = "fingerprint-language";
++const char kFingerprintLocaleCalendar[] = "fingerprint-locale-calendar";
+ 
+ // Disable fingerprint spoofing
+ const char kDisableSpoofing[] = "disable-spoofing";
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 0257b3a..1bd54d9 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -104,6 +104,7 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintSensors[];
+ // locale (Intl.*) and the Accept-Language header for the environment.
+ // Forwarded to renderers by 0002 and allowed in aurora-env.switches by 0003.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLanguage[];
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintLocaleCalendar[];
+ 
+ // Disable fingerprint spoofing
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kDisableSpoofing[];
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 2ef793c..00725cd 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -43,6 +43,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintDeviceMemory,
+     // Aurora(0027): UI language / locale(渲染进程 + 本环境网络上下文)。
+     switches::kFingerprintLanguage,
++    // Aurora(0099): Intl 默认日历系统(渲染进程 ICU).
++    switches::kFingerprintLocaleCalendar,
+     // Aurora(0028): 补齐 0022 遗漏 —— 传感器开关也属于环境开关白名单。
+     switches::kFingerprintSensors,
+     switches::kFingerprintLocation,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index d3d508c..4999d28 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4092,6 +4092,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintHardwareConcurrency,
+       switches::kFingerprintDeviceMemory,
+       switches::kFingerprintLanguage,
++      // Aurora(0099): default Intl calendar (renderer consumes).
++      switches::kFingerprintLocaleCalendar,
+       switches::kFingerprintLocation,
+       switches::kFingerprintPlatform,
+       switches::kFingerprintPlatformVersion,
+diff --git a/content/renderer/renderer_main.cc b/content/renderer/renderer_main.cc
+index b30d951..c7df0e6 100644
+--- a/content/renderer/renderer_main.cc
++++ b/content/renderer/renderer_main.cc
+@@ -168,8 +168,31 @@ int RendererMain(MainFunctionParams parameters) {
+     const std::string language =
+         command_line.GetSwitchValueASCII(::switches::kFingerprintLanguage);
+     const size_t comma = language.find(',');
+-    const std::string primary =
++    std::string primary =
+         comma == std::string::npos ? language : language.substr(0, comma);
++    // Aurora(0099): 把 profile 的 calendar/numbering_system/hour_cycle 作为
++    // BCP-47 `-u-` 扩展并入默认 ICU locale,使 Intl.DateTimeFormat 等
++    // 默认 calendar/numberingSystem/hourCycle 与真实设备一致;显式传入
++    // 的 JS options 仍由 V8/ICU 优先,不会被强制覆盖。
++    if (!primary.empty()) {
++      std::string unicode_extension;
++      if (command_line.HasSwitch(::switches::kFingerprintLocaleCalendar)) {
++        const std::string calendar = command_line.GetSwitchValueASCII(
++            ::switches::kFingerprintLocaleCalendar);
++        if (calendar == "gregory" || calendar == "buddhist" ||
++            calendar == "japanese" || calendar == "roc" ||
++            calendar == "islamic") {
++          unicode_extension += "-ca-" + calendar;
++        } else {
++          VLOG(1) << "Aurora: ignoring invalid "
++                     "--fingerprint-locale-calendar="
++                  << calendar;
++        }
++      }
++      if (!unicode_extension.empty()) {
++        primary += "-u" + unicode_extension;
++      }
++    }
+     if (!primary.empty()) {
+       std::optional<base::i18n::LanguageTag> lang_tag =
+           base::i18n::GetLanguageTagFromString(primary);
+-- 
+2.39.5
+

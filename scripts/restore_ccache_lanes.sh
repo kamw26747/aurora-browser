@@ -16,7 +16,7 @@
 # 容错与降级(restore 是纯优化,绝不该把整次构建拖死):
 #   - 每次 gh 调用都套 `timeout -k`(state/manifest 默认 45s,资产默认 240s),
 #     失败有限重试(默认 3 次,带退避);
-#   - 整个 restore 有总时间预算 RESTORE_BUDGET_SEC(默认 2400s=40min);单次尝试的超时
+#   - 整个 restore 有总时间预算 RESTORE_BUDGET_SEC(默认 3000s=50min);单次尝试的超时
 #     会被剩余预算夹紧,预算耗尽立即停止后续拉取。预算应覆盖 fetch_chromium 的
 #     并行窗口(25~30min):shards=-16 时要拉 17 条车道几十 GB,12min 会提前掐断
 #     导致只拉回前几条车道、低命中裸编(2026-12-26 run 51880568642 教训);
@@ -29,7 +29,8 @@
 #   CCACHE_DIR      ccache 目录(默认 /home/runner/.ccache)
 #   RUNNER_TEMP     临时目录(默认 /tmp)
 #   GH_TOKEN        gh 鉴权(或已用 gh auth login 登录)
-#   RESTORE_BUDGET_SEC          总时间预算(秒,默认 2400)
+#   RESTORE_BUDGET_SEC          总时间预算(秒,默认 3000;全量 17 车道 arm64 ~22GB 实测
+#                               21~36min,需留出余量避免 judge 降级)
 #   RESTORE_STATE_TIMEOUT_SEC   单次 state.json 操作超时(秒,默认 45)
 #   RESTORE_ASSET_TIMEOUT_SEC   单次资产下载超时(秒,默认 240)
 #   RESTORE_MANIFEST_TIMEOUT_SEC 单次 manifest 下载超时(秒,默认 45)
@@ -47,12 +48,12 @@ CCACHE_DIR="${CCACHE_DIR:-/home/runner/.ccache}"
 RUNNER_TEMP="${RUNNER_TEMP:-/tmp}"
 
 is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
-RESTORE_BUDGET_SEC="${RESTORE_BUDGET_SEC:-2400}"
+RESTORE_BUDGET_SEC="${RESTORE_BUDGET_SEC:-3000}"
 RESTORE_STATE_TIMEOUT_SEC="${RESTORE_STATE_TIMEOUT_SEC:-45}"
 RESTORE_ASSET_TIMEOUT_SEC="${RESTORE_ASSET_TIMEOUT_SEC:-240}"
 RESTORE_MANIFEST_TIMEOUT_SEC="${RESTORE_MANIFEST_TIMEOUT_SEC:-45}"
 RESTORE_MAX_ATTEMPTS="${RESTORE_MAX_ATTEMPTS:-3}"
-is_uint "$RESTORE_BUDGET_SEC" || RESTORE_BUDGET_SEC=2400
+is_uint "$RESTORE_BUDGET_SEC" || RESTORE_BUDGET_SEC=3000
 is_uint "$RESTORE_STATE_TIMEOUT_SEC" || RESTORE_STATE_TIMEOUT_SEC=45
 is_uint "$RESTORE_ASSET_TIMEOUT_SEC" || RESTORE_ASSET_TIMEOUT_SEC=240
 is_uint "$RESTORE_MANIFEST_TIMEOUT_SEC" || RESTORE_MANIFEST_TIMEOUT_SEC=45

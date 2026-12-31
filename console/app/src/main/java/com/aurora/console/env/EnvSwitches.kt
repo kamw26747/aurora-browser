@@ -25,6 +25,68 @@ import kotlin.math.roundToInt
 object EnvSwitches {
 
     private val SEED_HEX_RE = Regex("^[0-9a-f]{64}$")
+    private val FONT_PROFILE_RE = Regex("^[a-z0-9_]{1,48}$")
+    private val SCREEN_ORIENTATIONS = setOf(
+        "portrait-primary",
+        "landscape-primary",
+        "portrait-secondary",
+        "landscape-secondary",
+    )
+
+    /**
+     * screen.orientation 存储值(schema enum,4 个值)。内核 0090 的
+     * --fingerprint-screen-orientation 只认这四个字符串;非法值直接抛
+     * IllegalArgumentException,避免把宿主方向静默留给内核兜底。
+     */
+    fun orientationOf(raw: String): String {
+        val v = raw.trim()
+        require(v in SCREEN_ORIENTATIONS) {
+            "屏幕方向非法: $raw(允许: portrait-primary, landscape-primary, portrait-secondary, landscape-secondary)"
+        }
+        return v
+    }
+
+    /** persona.locale.calendar 存储值(schema enum),非法值直接抛 IllegalArgumentException。 */
+    fun calendarOf(raw: String): String {
+        val v = raw.trim()
+        require(v in setOf("gregory", "buddhist", "japanese", "roc", "islamic")) {
+            "不支持的日历系统: $raw"
+        }
+        return v
+    }
+
+    /** persona.locale.hour_cycle 存储值(schema enum h12/h23),非法值直接抛 IllegalArgumentException。 */
+    fun hourCycleOf(raw: String): String {
+        val v = raw.trim()
+        require(v == "h12" || v == "h23") { "不支持的小时制: $raw" }
+        return v
+    }
+
+    /** persona.locale.numbering_system 存储值(schema enum),非法值直接抛 IllegalArgumentException。 */
+    fun numberingSystemOf(raw: String): String {
+        val v = raw.trim()
+        require(v in setOf("latn", "arab", "deva")) { "不支持的数字系统: $raw" }
+        return v
+    }
+
+    /**
+     * persona.fonts.profile(schema `^[a-z0-9_]+$`、maxLength 48)→ 内核
+     * --fingerprint-fonts-profile:内核按词元识别 aosp/samsung/windows,未识别取值
+     * 回落旧的平台过滤;空串/非法字符/超长直接抛 IllegalArgumentException。
+     */
+    fun fontProfileOf(raw: String): String {
+        val v = raw.trim()
+        require(FONT_PROFILE_RE.matches(v)) {
+            "字体配置 fonts.profile 仅允许 [a-z0-9_] 且不超过 48 字符: $raw"
+        }
+        return v
+    }
+
+    /** screen.color_depth 存储值(schema enum 24/30,缺省 24),与内核 0098 白名单一致。 */
+    fun colorDepthOf(raw: Int): Int {
+        require(raw == 24 || raw == 30) { "屏幕色深仅支持 24 或 30: $raw" }
+        return raw
+    }
 
     /**
      * 渲染**落盘用**清单内容(以 `\n` 结尾,无 BOM)。
@@ -70,8 +132,26 @@ object EnvSwitches {
         p.deviceModel?.let(::clean)?.takeIf { it.isNotEmpty() }?.let {
             lines += "--fingerprint-device-model=$it"
         }
+        // 0084:WebGL UNMASKED_RENDERER_WEBGL 精确选池(桌面 RTX 4060 Laptop 等);
+        // 未命中内核池条目时自动回退种子选池。
+        clean(p.gpuRenderer).takeIf { it.isNotEmpty() }?.let {
+            lines += "--fingerprint-webgl-renderer=$it"
+        }
+        // 0097:WebGL UNMASKED_VENDOR_WEBGL 精确选池(整份选用池配置,0089 保证
+        // masked/unmasked vendor 同取池中值);未命中内核池条目时回退种子选池。
+        clean(p.gpuVendor).takeIf { it.isNotEmpty() }?.let {
+            lines += "--fingerprint-webgl-vendor=$it"
+        }
         lines += "--fingerprint-screen-width=${cssPixels(p.screenWidth, p.dpr)}"
         lines += "--fingerprint-screen-height=${cssPixels(p.screenHeight, p.dpr)}"
+        // 0090:screen.orientation(type/angle)由内核消费;此前只发宽高/DPR,Android 上
+        // 平板模板的 landscape-primary 从未生效,页面看到的是宿主 portrait-primary/90。
+        lines += "--fingerprint-screen-orientation=${orientationOf(p.orientation)}"
+        // 0098:screen.colorDepth()/pixelDepth() 覆盖(24/30,缺省 24)。
+        lines += "--fingerprint-screen-color-depth=${colorDepthOf(p.colorDepth)}"
+        // 0102:fonts.profile → --fingerprint-fonts-profile;内核按词元选择字体集
+        // (aosp/samsung/windows),未识别取值回落旧平台过滤。
+        lines += "--fingerprint-fonts-profile=${fontProfileOf(p.fontProfile)}"
         lines += "--fingerprint-device-scale-factor=${formatDecimal(p.dpr)}"
         if (p.cpuCores > 0) {
             lines += "--fingerprint-hardware-concurrency=${p.cpuCores}"
@@ -93,6 +173,12 @@ object EnvSwitches {
                 lines += "--fingerprint-language=$it"
             }
         }
+        // 0099:Intl 默认 calendar(-u-ca-*),只接受 schema 枚举,缺省 gregory。
+        lines += "--fingerprint-locale-calendar=${calendarOf(p.calendar)}"
+        // 0100:Intl 默认数字系统(-u-nu-*),只接受 schema 枚举,缺省 latn。
+        lines += "--fingerprint-locale-numbering-system=${numberingSystemOf(p.numberingSystem)}"
+        // 0101:Intl 默认小时制(-u-hc-*),只接受 schema 枚举(h12/h23),缺省 h23。
+        lines += "--fingerprint-locale-hour-cycle=${hourCycleOf(p.hourCycle)}"
         // WebRTC 出口策略(0019):与 schema network.webrtc_policy 对齐,另支持 relay。
         lines += "--fingerprint-webrtc-policy=${webrtcPolicyOf(profile.network.webrtcPolicy)}"
 
@@ -117,8 +203,8 @@ object EnvSwitches {
         val (videoCap, audioCap) = mediaCountsOf(m)
         lines += "--fingerprint-media-video-count=$videoCap"
         lines += "--fingerprint-media-audio-count=$audioCap"
-        // 0036:扬声器(audio-output)上限 = device_count(与麦克风 none 解耦:
-        // 没有麦克风的设备仍有扬声器);内核按上限统一截断 audiooutput。
+        // 0036:扬声器(audio-output)上限优先读 media.audio_output_count,
+        // 缺省回退 device_count(与麦克风 none 解耦: mic=none 仍枚举扬声器)。
         lines += "--fingerprint-media-audio-output-count=${mediaOutputCountOf(m)}"
 
         // 噪声总开关:三个上游 `--fingerprinting-*-noise` 名字仍写(白名单内、与上游语义一致),
@@ -127,23 +213,45 @@ object EnvSwitches {
         val n = profile.noise
         // 0022 传感器读数伪装:面开着就下发开关(真实传感器值不出内核,
         // 页面拿到种子合成的稳定读数流);关掉时走下面的 disable-spoofing。
+        val sensorsJitter = boundedDecimal(n.sensorsJitter, 0.0, 0.5)
         if (n.sensorsEnabled) {
             lines += "--fingerprint-sensors"
+            // 0095:传感器 Wave 幅度缩放;0 只保留种子常量偏移。
+            lines += "--fingerprint-sensor-jitter=${formatDecimal(sensorsJitter)}"
         }
-        val disabled = ArrayList<String>(4)
-        if (n.canvasEnabled && n.canvasAmplitude > 0) {
+        val disabled = ArrayList<String>(5)
+        val canvasAmplitude = n.canvasAmplitude.coerceIn(0, 8)
+        if (n.canvasEnabled && canvasAmplitude > 0) {
             lines += "--fingerprinting-canvas-image-data-noise"
+            // 0092:Canvas 读回扰动幅度(0..8 LSB),与内核开关同名语义。
+            lines += "--fingerprint-canvas-noise=$canvasAmplitude"
         } else {
             disabled += FACE_CANVAS
         }
-        if (n.textMetricsEnabled && n.textWidthScalePpm > 0.0) {
+        val textWidthScalePpm = boundedDecimal(n.textWidthScalePpm, 0.0, 2000.0)
+        if (n.textMetricsEnabled && textWidthScalePpm > 0.0) {
             lines += "--fingerprinting-canvas-measuretext-noise"
+            // 0096:measureText 宽度缩放 ppm(0..2000;缺省内核 10)。
+            lines += "--fingerprint-textmetrics-noise=${formatDecimal(textWidthScalePpm)}"
         }
+        // 0103:WebGL getParameter 参数级伪装(池外通道位/采样数/TEXEL_OFFSET)。
+        // webgl 启用且 spoof_params=true 时下发;关=内核保持旧行为。
+        if (n.webglEnabled && n.webglSpoofParams) {
+            lines += "--fingerprint-webgl-params"
+        }
+        // 0093:WebGL readPixels 幅度(0..4 LSB)。即使 webgl 被 disable-spoofing
+        // 关掉也显式发 0——0009 的启用门只看 canvas,不发 0 噪声仍会生效。
+        val webglAmplitude = if (n.webglEnabled) n.webglAmplitude.coerceIn(0, 4) else 0
+        lines += "--fingerprint-webgl-noise=$webglAmplitude"
         if (!n.webglEnabled) {
             disabled += FACE_GPU
         }
         if (!n.audioEnabled) {
             disabled += FACE_AUDIO
+        } else {
+            // 0094:AudioBuffer 噪声幅度 ppm(0..1000;缺省内核 1.0)。
+            val audioPpm = boundedDecimal(n.audioAmplitudePpm, 0.0, 1000.0)
+            lines += "--fingerprint-audio-noise=${formatDecimal(audioPpm)}"
         }
         if (!n.sensorsEnabled) {
             disabled += FACE_SENSORS
@@ -214,7 +322,7 @@ object EnvSwitches {
         "android_phone" -> "mobile"
         "android_tablet" -> "tablet"
         "desktop_emulated" -> "desktop"
-        else -> throw IllegalArgumentException("不支持的人格形态: $personaClass")
+        else -> throw IllegalArgumentException("不支持的模式形态: $personaClass")
     }
 
     /**
@@ -233,12 +341,14 @@ object EnvSwitches {
     }
 
     /**
-     * 扬声器数量上限(0036):schema 没单列扬声器字段,统一跟 `device_count`
-     * (0..8)走;与 microphone=none 无关(无麦克风也可能有扬声器)。
+     * 扬声器数量上限(0036):优先用 media.audio_output_count 独立指定,
+     * 缺省回退 `device_count`(0..8);与 microphone=none 无关。
      */
     fun mediaOutputCountOf(media: MediaSettings): Int {
         require(media.deviceCount in 0..8) { "device_count 超出范围 0..8: ${media.deviceCount}" }
-        return media.deviceCount
+        val outputCount = media.audioOutputCount ?: media.deviceCount
+        require(outputCount in 0..8) { "audio_output_count 超出范围 0..8: $outputCount" }
+        return outputCount
     }
 
     /**
@@ -351,7 +461,7 @@ object EnvSwitches {
         "windows" -> "windows"
         "macos", "mac os", "mac os x", "macosx" -> "macos"
         "linux" -> "linux"
-        else -> throw IllegalArgumentException("不支持的人格平台: $osName")
+        else -> throw IllegalArgumentException("不支持的模式平台: $osName")
     }
 
     /**
@@ -379,6 +489,10 @@ object EnvSwitches {
     /** 物理像素 → CSS px(四舍五入,至少 1)。 */
     fun cssPixels(physical: Int, dpr: Double): Int =
         (physical / dpr).roundToInt().coerceAtLeast(1)
+
+    /** 夹到协议范围并吞掉 NaN(旧配置里的坏值按 0 处理)。 */
+    private fun boundedDecimal(value: Double, min: Double, max: Double): Double =
+        if (value.isNaN()) min else value.coerceIn(min, max)
 
     /** 小数转成不带多余 0 的点号字符串("2.625"、"3"),不受系统 Locale 影响。 */
     fun formatDecimal(value: Double): String {

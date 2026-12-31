@@ -1,0 +1,292 @@
+From d00db8de82549f4188097d4a4bdb1a7ba6100b86 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:59:29 +0000
+Subject: [PATCH] Aurora(0081): desktop media consistency and Windows-flavored
+ labels
+
+Desktop template now has device_count=1, camera=none, microphone=
+virtual:silence, and Console decouples mediaOutputCountOf via optional
+media.audio_output_count (falls back to device_count for old profiles).
+Kernel: carry a :d flavor in the aurora media salt when the environment
+is desktop (form-factors=desktop or platform windows/macos/linux, with
+platform=android overriding), pass aurora_desktop_labels through
+MediaDeviceSaltAndOrigin, and switch both 0021 enumerateDevices labels
+and 0036 MediaStreamTrack labels to matching Windows-flavored pools so
+authorized labels no longer expose camera1 / Built-in speaker. Pool
+lengths stay identical to the Android pools so the id-derived index
+maps the same. Truncation-only stays sufficient for the desktop
+template (0 video, 1 audio input, 1 audio output).
+---
+ content/browser/media/media_devices_util.cc   | 38 +++++++++++++---
+ content/browser/media/media_devices_util.h    |  5 +++
+ .../public/browser/content_browser_client.cc  | 21 +++++++++
+ .../mediastream/media_stream_track_impl.cc    | 44 ++++++++++++++++---
+ 4 files changed, 95 insertions(+), 13 deletions(-)
+
+diff --git a/content/browser/media/media_devices_util.cc b/content/browser/media/media_devices_util.cc
+index 1525952..b71af07 100644
+--- a/content/browser/media/media_devices_util.cc
++++ b/content/browser/media/media_devices_util.cc
+@@ -54,6 +54,7 @@ struct AuroraSaltConfig {
+   int video_cap = -1;
+   int audio_cap = -1;
+   int audio_output_cap = -1;
++  bool desktop_labels = false;
+ };
+ 
+ AuroraSaltConfig ParseAuroraSalt(const std::string& raw) {
+@@ -69,6 +70,10 @@ AuroraSaltConfig ParseAuroraSalt(const std::string& raw) {
+   config.salt = parts[0];
+   for (size_t i = 1; i < parts.size(); ++i) {
+     const std::string& part = parts[i];
++    if (part == "d") {  // Aurora(0081): desktop / Windows-flavored labels
++      config.desktop_labels = true;
++      continue;
++    }
+     int cap = -1;
+     if (part.size() < 2 ||
+         (part[0] != 'v' && part[0] != 'a' && part[0] != 's') ||
+@@ -89,7 +94,8 @@ AuroraSaltConfig ParseAuroraSalt(const std::string& raw) {
+ // Aurora(0021): 确定性合成通用设备标签。索引取自已 HMAC 的设备 ID,所以
+ // 同环境(同盐)内同一设备标签稳定,不同环境之间不可关联。
+ std::string_view AuroraSpoofedDeviceLabel(const std::string& exposed_device_id,
+-                                          MediaDeviceType type) {
++                                          MediaDeviceType type,
++                                          bool desktop_labels) {
+   static constexpr std::string_view kAudioInput[] = {
+       "Built-in microphone", "Headset microphone", "External microphone",
+       "Bluetooth microphone"};
+@@ -100,23 +106,38 @@ std::string_view AuroraSpoofedDeviceLabel(const std::string& exposed_device_id,
+       "camera1 0, facing back, orientation 180",
+       "camera2 1, facing back, orientation 90",
+       "External camera 0"};
++  // Aurora(0081): Windows-flavored pools for desktop personas. Same pool
++  // lengths as the Android pools so the index from the first 8 hex digits of
++  // the salted device id maps identically in 0021 (enumerateDevices labels)
++  // and 0036 (MediaStreamTrack.label). Must stay in sync with
++  // media_stream_track_impl.cc.
++  static constexpr std::string_view kWinAudioInput[] = {
++      "Microphone (Realtek(R) Audio)",
++      "Microphone Array (Intel(R) Smart Sound Technology)",
++      "Stereo Mix (Realtek(R) Audio)", "Line In (Realtek(R) Audio)"};
++  static constexpr std::string_view kWinAudioOutput[] = {
++      "Speakers (Realtek(R) Audio)", "Headphones (Realtek(R) Audio)",
++      "Digital Audio (S/PDIF) (Realtek(R) Audio)"};
++  static constexpr std::string_view kWinVideoInput[] = {
++      "Integrated Webcam", "Integrated Camera", "USB2.0 HD UVC WebCam",
++      "Logitech BRIO"};
+   const std::string_view* pool = nullptr;
+   size_t pool_size = 0;
+   switch (type) {
+     case MediaDeviceType::kMediaAudioInput:
+-      pool = kAudioInput;
++      pool = desktop_labels ? kWinAudioInput : kAudioInput;
+       pool_size = std::size(kAudioInput);
+       break;
+     case MediaDeviceType::kMediaAudioOutput:
+-      pool = kAudioOutput;
++      pool = desktop_labels ? kWinAudioOutput : kAudioOutput;
+       pool_size = std::size(kAudioOutput);
+       break;
+     case MediaDeviceType::kMediaVideoInput:
+-      pool = kVideoInput;
++      pool = desktop_labels ? kWinVideoInput : kVideoInput;
+       pool_size = std::size(kVideoInput);
+       break;
+     default:
+-      pool = kAudioInput;
++      pool = desktop_labels ? kWinAudioInput : kAudioInput;
+       pool_size = std::size(kAudioInput);
+       break;
+   }
+@@ -145,6 +166,7 @@ void GotSalt(const std::string& frame_salt,
+   int aurora_audio_cap = -1;
+   int aurora_audio_output_cap = -1;
+   bool aurora_spoof_labels = false;
++  bool aurora_desktop_labels = false;
+   AuroraSaltConfig aurora_config = ParseAuroraSalt(device_id_salt);
+   if (!aurora_config.salt.empty()) {
+     device_id_salt = aurora_config.salt;
+@@ -152,6 +174,7 @@ void GotSalt(const std::string& frame_salt,
+     aurora_audio_cap = aurora_config.audio_cap;
+     aurora_audio_output_cap = aurora_config.audio_output_cap;
+     aurora_spoof_labels = true;
++    aurora_desktop_labels = aurora_config.desktop_labels;
+     are_persistent_device_ids_allowed = true;
+   }
+   if (!are_persistent_device_ids_allowed) {
+@@ -170,6 +193,7 @@ void GotSalt(const std::string& frame_salt,
+   salt_and_origin.set_aurora_audio_input_cap(aurora_audio_cap);
+   salt_and_origin.set_aurora_audio_output_cap(aurora_audio_output_cap);
+   salt_and_origin.set_aurora_spoof_labels(aurora_spoof_labels);
++  salt_and_origin.set_aurora_desktop_labels(aurora_desktop_labels);
+   std::move(callback).Run(salt_and_origin);
+ }
+ 
+@@ -299,8 +323,8 @@ blink::WebMediaDeviceInfo TranslateMediaDeviceInfo(
+     // Aurora(0021): 环境开启媒体枚举伪装时,授权可见的真实标签替换为
+     // 由盐+设备确定性合成的通用标签(同环境稳定,跨环境不可关联)。
+     if (salt_and_origin.aurora_spoof_labels()) {
+-      result.label = std::string(
+-          AuroraSpoofedDeviceLabel(result.device_id, type));
++      result.label = std::string(AuroraSpoofedDeviceLabel(
++          result.device_id, type, salt_and_origin.aurora_desktop_labels()));
+     }
+     return result;
+   }
+diff --git a/content/browser/media/media_devices_util.h b/content/browser/media/media_devices_util.h
+index 63905cb..25cb8e8 100644
+--- a/content/browser/media/media_devices_util.h
++++ b/content/browser/media/media_devices_util.h
+@@ -66,10 +66,14 @@ class CONTENT_EXPORT MediaDeviceSaltAndOrigin {
+   int aurora_audio_input_cap() const { return aurora_audio_input_cap_; }
+   int aurora_audio_output_cap() const { return aurora_audio_output_cap_; }
+   bool aurora_spoof_labels() const { return aurora_spoof_labels_; }
++  bool aurora_desktop_labels() const { return aurora_desktop_labels_; }
+   void set_aurora_video_device_cap(int cap) { aurora_video_device_cap_ = cap; }
+   void set_aurora_audio_input_cap(int cap) { aurora_audio_input_cap_ = cap; }
+   void set_aurora_audio_output_cap(int cap) { aurora_audio_output_cap_ = cap; }
+   void set_aurora_spoof_labels(bool spoof) { aurora_spoof_labels_ = spoof; }
++  void set_aurora_desktop_labels(bool desktop) {
++    aurora_desktop_labels_ = desktop;
++  }
+ 
+   void set_device_id_salt(std::string salt) {
+     device_id_salt_ = std::move(salt);
+@@ -104,6 +108,7 @@ class CONTENT_EXPORT MediaDeviceSaltAndOrigin {
+   int aurora_audio_input_cap_ = -1;
+   int aurora_audio_output_cap_ = -1;
+   bool aurora_spoof_labels_ = false;
++  bool aurora_desktop_labels_ = false;
+ };
+ 
+ // Returns the current media device ID salt and security origin for the given
+diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
+index 7243d1b..0e3b577 100644
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
+@@ -2084,11 +2084,17 @@ std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context) {
+   int audio_cap = -1;
+   int audio_output_cap = -1;
+   bool has_media_switch = false;
++  std::string form_factors;
++  std::string platform;
+   for (const auto& [name, value] : env_switches) {
+     if (name == switches::kDisableSpoofing) {
+       disable_spoofing = value;
+     } else if (name == switches::kFingerprint) {
+       seed = value;
++    } else if (name == switches::kFingerprintFormFactors) {
++      form_factors = base::ToLowerASCII(value);
++    } else if (name == switches::kFingerprintPlatform) {
++      platform = base::ToLowerASCII(value);
+     } else if (name == switches::kFingerprintMediaVideoCount) {
+       if (base::StringToInt(value, &video_cap) && video_cap >= 0 &&
+           video_cap <= 8) {
+@@ -2129,6 +2135,21 @@ std::string AuroraMediaDeviceIDSaltForContext(BrowserContext* context) {
+   if (audio_output_cap >= 0) {
+     salt += ":s" + base::NumberToString(audio_output_cap);
+   }
++  // Aurora(0081): desktop personas use Windows-style media device labels
++  // instead of the Android camera1 / Built-in speaker pool. Mark the flavor
++  // in the salt so GotSalt()/TranslateMediaDeviceInfo() and the renderer
++  // (0036 track labels) agree deterministically.
++  bool desktop_labels = form_factors == "desktop";
++  if (!platform.empty()) {
++    if (platform == "windows" || platform == "macos" || platform == "linux") {
++      desktop_labels = true;
++    } else if (platform == "android") {
++      desktop_labels = false;
++    }
++  }
++  if (desktop_labels) {
++    salt += ":d";
++  }
+   return salt;
+ }
+ }  // namespace
+diff --git a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+index caf052b..d9cce2b 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_stream_track_impl.cc
+@@ -359,7 +359,8 @@ namespace {
+ // Non-device tracks (canvas capture, WebAudio destinations, ...) have ids that
+ // are neither 64-hex nor default/communications and keep their native label.
+ const char* AuroraSpoofedTrackLabel(const String& exposed_id,
+-                                   MediaStreamSource::StreamType type) {
++                                   MediaStreamSource::StreamType type,
++                                   bool desktop_labels) {
+   static constexpr const char* kAudioPool[] = {
+       "Built-in microphone", "Headset microphone", "External microphone",
+       "Bluetooth microphone"};
+@@ -368,6 +369,15 @@ const char* AuroraSpoofedTrackLabel(const String& exposed_id,
+       "camera1 0, facing back, orientation 180",
+       "camera2 1, facing back, orientation 90",
+       "External camera 0"};
++  // Aurora(0081): Windows-flavored pools for desktop personas; same lengths
++  // and sync with AuroraSpoofedDeviceLabel() in media_devices_util.cc.
++  static constexpr const char* kWinAudioPool[] = {
++      "Microphone (Realtek(R) Audio)",
++      "Microphone Array (Intel(R) Smart Sound Technology)",
++      "Stereo Mix (Realtek(R) Audio)", "Line In (Realtek(R) Audio)"};
++  static constexpr const char* kWinVideoPool[] = {
++      "Integrated Webcam", "Integrated Camera", "USB2.0 HD UVC WebCam",
++      "Logitech BRIO"};
+   StringUtf8Adaptor id_utf8(exposed_id);
+   const std::string_view s = id_utf8.AsStringView();
+   uint32_t index = 0;
+@@ -397,14 +407,36 @@ const char* AuroraSpoofedTrackLabel(const String& exposed_id,
+     }
+   }
+   if (type == MediaStreamSource::kTypeAudio) {
+-    return kAudioPool[index % 4];
++    return (desktop_labels ? kWinAudioPool : kAudioPool)[index % 4];
+   }
+   if (type == MediaStreamSource::kTypeVideo) {
+-    return kVideoPool[index % 4];
++    return (desktop_labels ? kWinVideoPool : kVideoPool)[index % 4];
+   }
+   return nullptr;
+ }
+ 
++// Aurora(0081): mirrors the browser-side desktop decision used when building
++// the aurora media salt (:d segment): form-factors=desktop, or platform
++// windows/macos/linux, with an explicit platform=android overriding back to
++// Android labels.
++bool AuroraDesktopMediaLabels() {
++  bool desktop = false;
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintFormFactors)) {
++    desktop = ungoogled::GetFingerprintSwitchValue(
++                  switches::kFingerprintFormFactors) == "desktop";
++  }
++  if (ungoogled::HasFingerprintSwitch(switches::kFingerprintPlatform)) {
++    const std::string platform = ungoogled::GetFingerprintSwitchValue(
++        switches::kFingerprintPlatform);
++    if (platform == "windows" || platform == "macos" || platform == "linux") {
++      desktop = true;
++    } else if (platform == "android") {
++      desktop = false;
++    }
++  }
++  return desktop;
++}
++
+ bool AuroraTrackLabelSpoofingEnabled() {
+   if (!ungoogled::HasFingerprintSwitch(switches::kFingerprint)) {
+     return false;
+@@ -420,9 +452,9 @@ String MediaStreamTrackImpl::label() const {
+   // the salted device id (component_->Id() is the random track UUID).
+   if (AuroraTrackLabelSpoofingEnabled()) {
+     if (MediaStreamSource* source = component_->Source()) {
+-      if (const char* spoofed =
+-              AuroraSpoofedTrackLabel(source->Id(),
+-                                      component_->GetSourceType())) {
++      if (const char* spoofed = AuroraSpoofedTrackLabel(
++              source->Id(), component_->GetSourceType(),
++              AuroraDesktopMediaLabels())) {
+         return String(spoofed);
+       }
+     }
+-- 
+2.39.5
+

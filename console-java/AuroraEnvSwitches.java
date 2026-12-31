@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -19,6 +20,12 @@ import org.json.JSONObject;
  */
 final class AuroraEnvSwitches {
     private static final double[] DEVICE_MEMORY_TIERS = {0.25, 0.5, 1.0, 2.0, 4.0, 8.0};
+    private static final String[] SCREEN_ORIENTATIONS = {
+        "portrait-primary",
+        "landscape-primary",
+        "portrait-secondary",
+        "landscape-secondary",
+    };
     private static final String FACE_CANVAS = "canvas";
     private static final String FACE_GPU = "gpu";
     private static final String FACE_AUDIO = "audio";
@@ -43,6 +50,7 @@ final class AuroraEnvSwitches {
         JSONObject gpu = optObject(persona, "gpu");
         JSONObject screen = optObject(persona, "screen");
         JSONObject locale = optObject(persona, "locale");
+        JSONObject fonts = optObject(persona, "fonts");
 
         String personaClass = persona.optString("class", "");
         int screenWidth = screen.optInt("width", 0);
@@ -55,6 +63,7 @@ final class AuroraEnvSwitches {
         if (Double.isNaN(dpr) || dpr <= 0.0 || dpr > 10.0) {
             throw new IllegalArgumentException("DPR 超出范围(0,10]: " + dpr);
         }
+        String orientation = orientationOf(screen.optString("orientation", ""));
 
         String platform = platformOf(os.optString("name", ""));
         int revision = profile.optInt("revision", 1);
@@ -80,8 +89,24 @@ final class AuroraEnvSwitches {
             deviceModel = clean(deviceModel);
             if (!deviceModel.isEmpty()) lines.add("--fingerprint-device-model=" + deviceModel);
         }
+        String gpuVendor = clean(gpu.optString("vendor", ""));
+        if (!gpuVendor.isEmpty()) {
+            // 0097:WebGL 厂商精确选池(masked vendor 随 0089 与 unmasked 同取池值)。
+            lines.add("--fingerprint-webgl-vendor=" + gpuVendor);
+        }
+        String gpuRenderer = clean(gpu.optString("renderer", ""));
+        if (!gpuRenderer.isEmpty()) {
+            lines.add("--fingerprint-webgl-renderer=" + gpuRenderer);
+        }
         lines.add("--fingerprint-screen-width=" + cssPixels(screenWidth, dpr));
         lines.add("--fingerprint-screen-height=" + cssPixels(screenHeight, dpr));
+        // 0090:screen.orientation 由内核消费,与 Console EnvSwitches.kt 同一套枚举校验。
+        lines.add("--fingerprint-screen-orientation=" + orientation);
+        // 0098:screen.color_depth 24/30;与 EnvSwitches.kt 同一套枚举校验。
+        lines.add("--fingerprint-screen-color-depth=" + colorDepthOf(screen));
+        // 0102:fonts.profile → --fingerprint-fonts-profile;与 EnvSwitches.kt 同一套格式校验,
+        // 内核按词元识别 aosp/samsung/windows,未识别取值回落旧平台过滤。
+        lines.add("--fingerprint-fonts-profile=" + fontsProfileOf(fonts));
         lines.add("--fingerprint-device-scale-factor=" + formatDecimal(dpr));
         int cpuCores = device.optInt("cpu_cores", 0);
         if (cpuCores > 0) {
@@ -103,12 +128,28 @@ final class AuroraEnvSwitches {
                 if (!v.isEmpty()) languages.add(v);
             }
         }
+        String localeDefault = clean(locale.optString("default", ""));
         if (!languages.isEmpty()) {
             lines.add("--fingerprint-language=" + String.join(",", languages));
-        } else {
-            String localeDefault = clean(locale.optString("default", ""));
-            if (!localeDefault.isEmpty()) {
-                lines.add("--fingerprint-language=" + localeDefault);
+        } else if (!localeDefault.isEmpty()) {
+            lines.add("--fingerprint-language=" + localeDefault);
+        }
+        // 0099:Intl 默认日历系统(-u-ca-*),只接受 schema 枚举,缺省 gregory。
+        lines.add("--fingerprint-locale-calendar=" + localeCalendarOf(locale));
+        // 0100:Intl 默认数字系统(-u-nu-*),只接受 schema 枚举,缺省 latn。
+        lines.add("--fingerprint-locale-numbering-system=" + localeNumberingSystemOf(locale));
+        // 0101:Intl 默认小时制(-u-hc-*),只接受 schema 枚举(h12/h23),缺省 h23。
+        lines.add("--fingerprint-locale-hour-cycle=" + localeHourCycleOf(locale));
+        // Kernel 0027 derives Accept-Language from --fingerprint-language with
+        // its own deterministic q ladder; persona.accept_language is a derived
+        // display/validation field, so keep it in lockstep with that algorithm.
+        String acceptLanguage = acceptLanguageOf(languages, localeDefault);
+        if (!acceptLanguage.isEmpty()) {
+            try {
+                persona.put("accept_language", acceptLanguage);
+            } catch (JSONException e) {
+                // acceptLanguage is a non-null String, so this cannot happen.
+                throw new IllegalArgumentException("写入 accept_language 失败", e);
             }
         }
 
@@ -127,31 +168,64 @@ final class AuroraEnvSwitches {
         int[] counts = mediaCountsOf(media, deviceCount);
         lines.add("--fingerprint-media-video-count=" + counts[0]);
         lines.add("--fingerprint-media-audio-count=" + counts[1]);
-        lines.add("--fingerprint-media-audio-output-count=" + mediaOutputCountOf(deviceCount));
+        lines.add("--fingerprint-media-audio-output-count="
+                + mediaOutputCountOf(media, deviceCount));
 
         JSONObject noise = optObject(profile, "noise");
         JSONObject canvas = optObject(noise, "canvas2d");
         boolean canvasEnabled = canvas.optBoolean("enabled", true);
-        int canvasAmplitude = canvas.optInt("amplitude", 2);
+        int canvasAmplitude = clampInt(canvas.optInt("amplitude", 2), 0, 8);
         JSONObject textMetrics = optObject(noise, "text_metrics");
         boolean textMetricsEnabled = textMetrics.optBoolean("enabled", true);
-        double textWidthScalePpm = textMetrics.optDouble("width_scale_ppm", 150.0);
-        boolean webglEnabled = optObject(noise, "webgl").optBoolean("enabled", true);
-        boolean audioEnabled = optObject(noise, "audio").optBoolean("enabled", true);
-        boolean sensorsEnabled = optObject(noise, "sensors").optBoolean("enabled", true);
+        double textWidthScalePpm =
+                clampDouble(textMetrics.optDouble("width_scale_ppm", 150.0), 0.0, 2000.0);
+        JSONObject webgl = optObject(noise, "webgl");
+        boolean webglEnabled = webgl.optBoolean("enabled", true);
+        int webglAmplitude = clampInt(webgl.optInt("amplitude", 1), 0, 4);
+        boolean webglSpoofParams = webgl.optBoolean("spoof_params", true);
+        JSONObject audio = optObject(noise, "audio");
+        boolean audioEnabled = audio.optBoolean("enabled", true);
+        double audioAmplitudePpm =
+                clampDouble(audio.optDouble("amplitude_ppm", 1.5), 0.0, 1000.0);
+        JSONObject sensors = optObject(noise, "sensors");
+        boolean sensorsEnabled = sensors.optBoolean("enabled", true);
+        double sensorsJitter =
+                clampDouble(sensors.optDouble("jitter", 0.02), 0.0, 0.5);
 
-        if (sensorsEnabled) lines.add("--fingerprint-sensors");
-        List<String> disabled = new ArrayList<>(4);
+        if (sensorsEnabled) {
+            lines.add("--fingerprint-sensors");
+            // 0095:传感器 Wave 幅度缩放;0 只保留种子常量偏移。
+            lines.add("--fingerprint-sensor-jitter=" + formatDecimal(sensorsJitter));
+        }
+        List<String> disabled = new ArrayList<>(5);
         if (canvasEnabled && canvasAmplitude > 0) {
             lines.add("--fingerprinting-canvas-image-data-noise");
+            // 0092:Canvas 读回扰动幅度(0..8 LSB),与内核开关同名语义。
+            lines.add("--fingerprint-canvas-noise=" + canvasAmplitude);
         } else {
             disabled.add(FACE_CANVAS);
         }
         if (textMetricsEnabled && textWidthScalePpm > 0.0) {
             lines.add("--fingerprinting-canvas-measuretext-noise");
+            // 0096:measureText 宽度缩放 ppm(0..2000;缺省内核 10)。
+            lines.add("--fingerprint-textmetrics-noise=" + formatDecimal(textWidthScalePpm));
         }
+        // 0103:WebGL getParameter 参数级伪装(池外通道位/采样数/TEXEL_OFFSET)。
+        // webgl 启用且 spoof_params=true 时下发;关=内核保持旧行为。
+        if (webglEnabled && webglSpoofParams) {
+            lines.add("--fingerprint-webgl-params");
+        }
+        // 0093:WebGL readPixels 幅度(0..4 LSB)。即使 webgl 被 disable-spoofing
+        // 关掉也显式发 0——0009 的启用门只看 canvas,不发 0 噪声仍会生效。
+        lines.add("--fingerprint-webgl-noise="
+                + (webglEnabled ? webglAmplitude : 0));
         if (!webglEnabled) disabled.add(FACE_GPU);
-        if (!audioEnabled) disabled.add(FACE_AUDIO);
+        if (!audioEnabled) {
+            disabled.add(FACE_AUDIO);
+        } else {
+            // 0094:AudioBuffer 噪声幅度 ppm(0..1000;缺省内核 1.0)。
+            lines.add("--fingerprint-audio-noise=" + formatDecimal(audioAmplitudePpm));
+        }
         if (!sensorsEnabled) disabled.add(FACE_SENSORS);
         if (!disabled.isEmpty()) {
             lines.add("--disable-spoofing=" + String.join(",", disabled));
@@ -195,11 +269,74 @@ final class AuroraEnvSwitches {
         return new int[] {videoCap, audioCap};
     }
 
-    private static int mediaOutputCountOf(int deviceCount) {
+    /**
+     * 0036 扬声器数量上限:可通过 media.audio_output_count 独立指定,缺省仍跟随
+     * device_count(向后兼容旧 profile)。
+     */
+    private static int mediaOutputCountOf(JSONObject media, int deviceCount) {
         if (deviceCount < 0 || deviceCount > 8) {
             throw new IllegalArgumentException("device_count 超出范围 0..8: " + deviceCount);
         }
-        return deviceCount;
+        if (!media.has("audio_output_count") || media.isNull("audio_output_count")) {
+            return deviceCount;
+        }
+        int outputCount = media.optInt("audio_output_count", -1);
+        if (outputCount < 0 || outputCount > 8) {
+            throw new IllegalArgumentException(
+                    "audio_output_count 超出范围 0..8: " + media.opt("audio_output_count"));
+        }
+        return outputCount;
+    }
+
+
+    /**
+     * Derives the Accept-Language header value from languages using the exact
+     * same deterministic q ladder as kernel patch 0027
+     * (BuildAuroraAcceptLanguageHeader): at most 4 tags, first tag bare,
+     * subsequent tags/base languages/q=0.9... step down to 0.2, then en-US/en
+     * fallbacks, deduplicated in order.
+     */
+    static String acceptLanguageOf(List<String> languages, String localeDefault) {
+        List<String> tags = new ArrayList<>(4);
+        if (languages != null) {
+            for (String raw : languages) {
+                String tag = clean(raw);
+                if (!tag.isEmpty() && tags.size() < 4) tags.add(tag);
+            }
+        }
+        if (tags.isEmpty()) {
+            String fallback = clean(localeDefault);
+            if (!fallback.isEmpty()) tags.add(fallback);
+        }
+        if (tags.isEmpty()) return "";
+        List<String> seen = new ArrayList<>();
+        StringBuilder header = new StringBuilder();
+        int qTenths = 9;
+        for (String tag : tags) {
+            qTenths = appendAcceptLanguageToken(header, seen, tag, qTenths);
+        }
+        for (String tag : tags) {
+            int dash = tag.indexOf('-');
+            if (dash > 0) {
+                qTenths = appendAcceptLanguageToken(
+                        header, seen, tag.substring(0, dash), qTenths);
+            }
+        }
+        qTenths = appendAcceptLanguageToken(header, seen, "en-US", qTenths);
+        appendAcceptLanguageToken(header, seen, "en", qTenths);
+        return header.toString();
+    }
+
+    private static int appendAcceptLanguageToken(
+            StringBuilder header, List<String> seen, String tag, int qTenths) {
+        if (seen.contains(tag)) return qTenths;
+        seen.add(tag);
+        if (header.length() == 0) {
+            header.append(tag);
+            return qTenths;
+        }
+        header.append(',').append(tag).append(";q=0.").append(qTenths);
+        return qTenths > 2 ? qTenths - 1 : qTenths;
     }
 
     static String formFactorsOf(String personaClass) {
@@ -211,7 +348,7 @@ final class AuroraEnvSwitches {
             case "desktop_emulated":
                 return "desktop";
             default:
-                throw new IllegalArgumentException("不支持的人格形态: " + personaClass);
+                throw new IllegalArgumentException("不支持的模式形态: " + personaClass);
         }
     }
 
@@ -255,6 +392,62 @@ final class AuroraEnvSwitches {
         return v;
     }
 
+    /** persona.locale.calendar(schema enum,缺省 gregory);非法值直接抛 IllegalArgumentException。 */
+    static String localeCalendarOf(JSONObject locale) {
+        String raw = clean(locale.optString("calendar", "gregory"));
+        if (raw.equals("gregory") || raw.equals("buddhist") || raw.equals("japanese")
+                || raw.equals("roc") || raw.equals("islamic")) {
+            return raw;
+        }
+        throw new IllegalArgumentException("不支持的日历系统: " + raw);
+    }
+
+    /** persona.locale.hour_cycle(schema enum h12/h23,缺省 h23);非法值直接抛 IllegalArgumentException。 */
+    static String localeHourCycleOf(JSONObject locale) {
+        String raw = clean(locale.optString("hour_cycle", "h23"));
+        if (raw.equals("h12") || raw.equals("h23")) {
+            return raw;
+        }
+        throw new IllegalArgumentException("不支持的小时制: " + raw);
+    }
+
+    /** persona.locale.numbering_system(schema enum,缺省 latn);非法值直接抛 IllegalArgumentException。 */
+    static String localeNumberingSystemOf(JSONObject locale) {
+        String raw = clean(locale.optString("numbering_system", "latn"));
+        if (raw.equals("latn") || raw.equals("arab") || raw.equals("deva")) {
+            return raw;
+        }
+        throw new IllegalArgumentException("不支持的数字系统: " + raw);
+    }
+
+    /** screen.color_depth(schema enum 24/30,缺省 24);非法值直接抛 IllegalArgumentException。 */
+    static int colorDepthOf(JSONObject screen) {
+        int raw = screen.optInt("color_depth", 24);
+        if (raw == 24 || raw == 30) return raw;
+        throw new IllegalArgumentException("屏幕色深仅支持 24 或 30: " + raw);
+    }
+
+    /** screen.orientation 存储值(schema enum),非法值直接抛 IllegalArgumentException。 */
+    static String orientationOf(String raw) {
+        String v = raw == null ? "" : raw.trim();
+        for (String allowed : SCREEN_ORIENTATIONS) {
+            if (allowed.equals(v)) return v;
+        }
+        throw new IllegalArgumentException(
+                "屏幕方向非法: " + raw
+                        + "(允许: portrait-primary, landscape-primary, portrait-secondary, landscape-secondary)");
+    }
+
+    /** persona.fonts.profile(schema ^[a-z0-9_]{1,48}$),非法值直接抛 IllegalArgumentException。 */
+    static String fontsProfileOf(JSONObject fonts) {
+        String raw = clean(fonts.optString("profile", ""));
+        if (raw.isEmpty() || raw.length() > 48 || !raw.matches("[a-z0-9_]+")) {
+            throw new IllegalArgumentException(
+                    "字体配置 fonts.profile 仅允许 [a-z0-9_] 且不超过 48 字符: " + raw);
+        }
+        return raw;
+    }
+
     static String platformOf(String osName) {
         switch (osName.trim().toLowerCase(Locale.ROOT)) {
             case "android":
@@ -269,7 +462,7 @@ final class AuroraEnvSwitches {
             case "linux":
                 return "linux";
             default:
-                throw new IllegalArgumentException("不支持的人格平台: " + osName);
+                throw new IllegalArgumentException("不支持的模式平台: " + osName);
         }
     }
 
@@ -289,6 +482,17 @@ final class AuroraEnvSwitches {
 
     static int cssPixels(int physical, double dpr) {
         return Math.max(1, (int) Math.round(physical / dpr));
+    }
+
+    static int clampInt(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    static double clampDouble(double value, double min, double max) {
+        if (Double.isNaN(value)) return min;
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
     }
 
     static String formatDecimal(double value) {

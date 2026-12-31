@@ -1,0 +1,127 @@
+From 03c945dc47c4d4c9b8a3bd8f906f83cbf8c524ed Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:05:31 +0000
+Subject: [PATCH] Aurora(0097): wire persona.gpu.vendor via
+ --fingerprint-webgl-vendor
+
+0084 wired persona.gpu.renderer through --fingerprint-webgl-renderer, but
+persona.gpu.vendor still had no switch (Console stored it only). Add
+--fingerprint-webgl-vendor to the ungoogled switch component and sync the
+renderer forwarding list (render_process_host_impl.cc) and the per-env
+whitelist (aurora_env_switches.cc), same as 0084.
+
+GetActiveWebGLConfig() now also exact-matches the switch value against
+UNMASKED_VENDOR_WEBGL (0x9245) in the active platform pool and returns the
+matching whole WebGLConfig, without rewriting any string table entry. 0089
+already sets GL_VENDOR (0x1F00) to the same value as 0x9245 in every config,
+so masked vendor remains equal to unmasked vendor and both come from the
+pool. The vendor match runs after the --fingerprint-webgl-renderer match
+(a declared renderer wins when both are present) and after the Pixel 8 /
+SM-X110 model pins; unmatched vendor values fall back to the seed pick.
+
+Static only so far: replay checks + patch_lint; needs the next kernel build
+and on-device re-verify.
+---
+ components/ungoogled/ungoogled_switches.cc    |  4 ++++
+ components/ungoogled/ungoogled_switches.h     |  7 ++++++
+ .../renderer_host/aurora_env_switches.cc      |  2 ++
+ .../renderer_host/render_process_host_impl.cc |  2 ++
+ .../modules/webgl/webgl_fingerprint.cc        | 23 +++++++++++++++++++
+ 5 files changed, 38 insertions(+)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index 1502294..4cd736b 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -101,6 +101,10 @@ const char kFingerprintDeviceModel[] = "fingerprint-device-model";
+ // Aurora(0084): exact WebGL UNMASKED_RENDERER_WEBGL pool selector.
+ const char kFingerprintWebglRenderer[] = "fingerprint-webgl-renderer";
+ 
++// Aurora(0097): exact WebGL UNMASKED_VENDOR_WEBGL pool selector (masked
++// GL_VENDOR follows the same pool entry via 0089).
++const char kFingerprintWebglVendor[] = "fingerprint-webgl-vendor";
++
+ // Specify the form factors (mobile | tablet | desktop): drives UA-CH
+ // Sec-CH-UA-Form-Factors and the Sec-CH-UA-Mobile flag.
+ const char kFingerprintFormFactors[] = "fingerprint-form-factors";
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 5dce1ec..6b9ee12 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -47,6 +47,13 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceModel[];
+ // persona.gpu.renderer). Unmatched values fall back to the seed pick.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglRenderer[];
+ 
++// Aurora(0097): exact UNMASKED_VENDOR_WEBGL to pick from the active platform
++// WebGL pool (persona.gpu.vendor). Selects a whole pool config, so 0089 keeps
++// masked GL_VENDOR (0x1F00) equal to unmasked vendor; unmatched values fall
++// back to the seed pick. Runs after the --fingerprint-webgl-renderer match so
++// a declared renderer wins when both switches are present.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintWebglVendor[];
++
+ // Specify the form factors (UA-CH Sec-CH-UA-Form-Factors / navigator.userAgentData
+ // high-entropy "formFactors"): mobile | tablet | desktop. Omitted = keep native.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFormFactors[];
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 6c0ccde..7b36dc1 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -34,6 +34,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintDeviceModel,
+     // Aurora(0084): WebGL renderer 精确选择(渲染进程消费)。
+     switches::kFingerprintWebglRenderer,
++    // Aurora(0097): WebGL vendor 精确选池(渲染进程消费)。
++    switches::kFingerprintWebglVendor,
+     switches::kFingerprintFormFactors,
+     switches::kFingerprintDeviceScaleFactor,
+     switches::kFingerprintHardwareConcurrency,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 90bcefb..bb280e8 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4085,6 +4085,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintDeviceModel,
+       // Aurora(0084): WebGL renderer selector (renderer process consumes).
+       switches::kFingerprintWebglRenderer,
++      // Aurora(0097): WebGL vendor pool selector (renderer process consumes).
++      switches::kFingerprintWebglVendor,
+       switches::kFingerprintFormFactors,
+       switches::kFingerprintDeviceScaleFactor,
+       switches::kFingerprintHardwareConcurrency,
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+index 4a282de..d5188d6 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_fingerprint.cc
+@@ -99,6 +99,29 @@ const WebGLConfig* GetActiveWebGLConfig() {
+     }
+   }
+ 
++  // Aurora(0097): exact UNMASKED_VENDOR_WEBGL match against the active
++  // platform pool, driven by --fingerprint-webgl-vendor (Console
++  // persona.gpu.vendor). Returns a whole pool config instead of rewriting a
++  // single string entry: 0089 already sets GL_VENDOR (0x1F00) to the same
++  // value as UNMASKED_VENDOR_WEBGL (0x9245) in every config, so masked vendor
++  // stays aligned with unmasked vendor and both come from the pool. Runs
++  // after the renderer match above (a declared renderer wins when both
++  // switches are present) and before the seed pick below (unmatched values
++  // fall back to the seed).
++  if (command_line->HasSwitch(::switches::kFingerprintWebglVendor)) {
++    const std::string vendor = command_line->GetSwitchValueASCII(
++        ::switches::kFingerprintWebglVendor);
++    if (!vendor.empty()) {
++      for (const WebGLConfig& config : configs) {
++        for (const auto& entry : config.gl1.str) {
++          if (entry.pname == 0x9245 && vendor == entry.value) {
++            return &config;
++          }
++        }
++      }
++    }
++  }
++
+   // Aurora: the seed is a hex string derived by the Console, not a decimal
+   // int. Upstream's StringToUint64() would yield 0 and always pick config[0].
+   // SeedSelect() folds (label, seed) into the pool index, domain-separated
+-- 
+2.39.5
+

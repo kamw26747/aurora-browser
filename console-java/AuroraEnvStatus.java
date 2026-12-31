@@ -30,6 +30,9 @@ import org.json.JSONObject;
  * windowCount:读内核 status 里登记的真实窗口计数(0070 起管理台不再用 running?1:0
  * 推断):运行中按 1..16 取值(字段缺失/非法按 1),未运行为 0。
  *
+ * slot(0075 双槽):读内核 status 里的 slot(0/1,字段缺失/非法按 0),用于区分两个并行
+ * 浏览器槽;管理台只做展示与诊断,唤醒目标组件由 registry.json 的 slot 决定。
+ *
  * 两个文件都可能不存在(从未启动)、正在被原子替换或来自旧版本:解析一律容错,
  * 坏文件按"无状态"处理,不影响列表其它环境与管理台可用性。
  */
@@ -46,6 +49,7 @@ final class AuroraEnvStatus {
         final boolean running;
         final int pid;
         final int windowCount;
+        final int slot;
         final long updatedAt;
         final boolean selfTestReported;
         final String selfTestResult;
@@ -59,6 +63,7 @@ final class AuroraEnvStatus {
                 boolean running,
                 int pid,
                 int windowCount,
+                int slot,
                 long updatedAt,
                 boolean selfTestReported,
                 String selfTestResult,
@@ -70,6 +75,7 @@ final class AuroraEnvStatus {
             this.running = running;
             this.pid = pid;
             this.windowCount = windowCount;
+            this.slot = slot;
             this.updatedAt = updatedAt;
             this.selfTestReported = selfTestReported;
             this.selfTestResult = selfTestResult;
@@ -81,7 +87,8 @@ final class AuroraEnvStatus {
     }
 
     private static final State EMPTY =
-            new State(false, false, 0, 0, 0L, false, "", "", false, 0, Collections.emptyList());
+            new State(false, false, 0, 0, 0, 0L, false, "", "", false, 0,
+                    Collections.emptyList());
 
     static State read(File filesDir, String envId) {
         if (!AuroraEnvPaths.isValidEnvId(envId)) return EMPTY;
@@ -101,6 +108,7 @@ final class AuroraEnvStatus {
         boolean running = false;
         int pid = 0;
         int windowCount = 0;
+        int slot = 0;
         long updatedAt = 0L;
         boolean selfTestReported = false;
         String selfTestResult = "";
@@ -139,6 +147,8 @@ final class AuroraEnvStatus {
             selfTestResult = selfTest == null
                     ? ""
                     : clamp(firstString(selfTest, "result", "status"), 40);
+            long rawSlot = firstLong(st, 0L, "slot");
+            slot = rawSlot == 1L ? 1 : 0;
             lastError = clamp(firstString(st, "lastError", "last_error"), 120);
             updatedAt = firstLong(st, 0L, "updatedAt", "updated_at", "reportedAt", "reported_at", "ts");
         }
@@ -167,7 +177,7 @@ final class AuroraEnvStatus {
             long snapUpdated = firstLong(snap, 0L, "updatedAt", "updated_at", "ts");
             if (snapUpdated > updatedAt) updatedAt = snapUpdated;
         }
-        return new State(statusKnown, running, pid, windowCount, updatedAt, selfTestReported,
+        return new State(statusKnown, running, pid, windowCount, slot, updatedAt, selfTestReported,
                 selfTestResult, lastError, snapshotKnown, tabCount, Collections.unmodifiableList(titles));
     }
 
@@ -180,6 +190,7 @@ final class AuroraEnvStatus {
         } else if (s.running) {
             sb.append("已启动");
             if (s.pid > 0) sb.append(" · pid ").append(s.pid);
+            sb.append(" · 槽 ").append(s.slot);
             if (s.selfTestReported) sb.append(" · 自检已回报");
         } else {
             sb.append("未运行");

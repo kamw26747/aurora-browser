@@ -98,7 +98,7 @@ class SelfTestService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Aurora Console 自检服务")
+            .setContentTitle("Polydact 自检服务")
             .setContentText("正在提供本机自检页,让内核环境可验证")
             .setContentIntent(open)
             .setOngoing(true)

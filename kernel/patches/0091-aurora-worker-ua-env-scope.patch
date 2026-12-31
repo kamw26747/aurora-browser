@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000091009100 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:40:00 +0000
+Subject: [PATCH] Aurora(0091): worker scopes honor per-env UA switches
+
+CreepJS(真机模拟器 Android 10 三环境)实测:页面 navigator.userAgent 已按
+persona 生效(0049/0004/0004b),但 Worker 作用域(creepjs 回退到 SharedWorker)
+的 navigator.userAgent 三个环境都是宿主默认的
+"Mozilla/5.0 (Linux; Android 10; K) ... Mobile" UA:平板(页面 UA 无 Mobile)报
+1 条 lie "Navigator.userAgent: does not match worker scope",桌面(页面 UA 为
+Windows)报 3 条 lie(含 WorkerGlobalScope: Windows platform and Linux user
+agent do not match)。
+
+根因(上游 162 源码核对):
+- DedicatedWorker 没问题:content/renderer/worker/dedicated_worker.cc 用
+  execution_context->UserAgent()/GetUserAgentMetadata()(父文档 UA)。
+- SharedWorker 的 GlobalScopeCreationParams 由浏览器进程
+  SharedWorkerHost::Start() 里的 GetContentClient()->browser()->
+  GetUserAgent()/GetUserAgentMetadata() 算出后随 CreateSharedWorker 下发,
+  该调用没有环境上下文,GetUnifiedPlatform() 只看到全局默认(宿主 Android)
+  命令行,读不到本 Profile 的 aurora-env.switches —— 与 0049 修
+  RenderProcessHostImpl::Init 时同类问题。
+- ServiceWorker 同样:ServiceWorkerVersion::StartWorkerInternal() 直接取
+  browser_client->GetUserAgent()/GetUserAgentMetadata() 填
+  EmbeddedWorkerStartParams(renderer 侧
+  EmbeddedWorkerInstanceClientImpl::BuildStartData 照抄到
+  WebEmbeddedWorkerStartData)。
+
+改动(仅浏览器进程两处,renderer/blink 不动):
+- content/browser/worker_host/shared_worker_host.cc:SharedWorkerHost::Start()
+  里 CreateSharedWorker(...) 外包
+  ungoogled::ScopedFingerprintSwitchOverrides(
+      content::aurora::ReadEnvSwitchesForPartition(
+          GetProcessHost()->GetBrowserContext()->GetPath()))
+- content/browser/service_worker/service_worker_version.cc:
+  ServiceWorkerVersion::StartWorkerInternal() 里给 params->user_agent /
+  ua_metadata 赋值的两行同样包一层(路径取
+  context_->wrapper()->browser_context()->GetPath())。
+与 0049/0004b 同款:只在这两次同步调用期间按本 partition 的清单覆盖开关,
+不改进程全局命令行;换环境 = 新 Profile 目录 + 冷启,自然按新环境清单重算。
+Android 环境(persona UA 与宿主默认相同)行为不变。
+
+依赖:0003/0004/0004b(ReadEnvSwitchesForPartition、
+ScopedFingerprintSwitchOverrides)、0049(同款修法)。
+
+验证:静态 patch_lint + tools/tests/test_worker_ua_env_scope.py +
+verify.sh fast 通过;两文件在 0001~0090 中未被其它补丁改过,r162 基线文本
+git apply --check 通过。⏳ 需要下一次内核构建 + 三环境 creepjs/fp-verify 复跑
+才能实测确认平板/桌面 worker UA 与页面一致(本次不自行调度构建)。
+
+阶段: P0-1(worker UA 串泄漏);实测状态见 kernel/patches/README.md 0091 行。
+---
+ .../service_worker/service_worker_version.cc  | 26 +++++++-
+ .../browser/worker_host/shared_worker_host.cc | 60 ++++++++++++-------
+ 2 files changed, 64 insertions(+), 22 deletions(-)
+
+diff --git a/content/browser/service_worker/service_worker_version.cc b/content/browser/service_worker/service_worker_version.cc
+index 810a76c..2a39da3 100644
+--- a/content/browser/service_worker/service_worker_version.cc
++++ b/content/browser/service_worker/service_worker_version.cc
+@@ -12,6 +12,8 @@
+ #include <optional>
+ #include <string>
+ #include <tuple>
++#include <utility>
++#include <vector>
+ 
+ #include "base/check.h"
+ #include "base/command_line.h"
+@@ -38,9 +40,11 @@
+ #include "build/android_buildflags.h"
+ #include "components/services/storage/public/mojom/cache_storage_control.mojom.h"
+ #include "components/services/storage/public/mojom/service_worker_database.mojom-forward.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "content/browser/back_forward_cache/back_forward_cache_can_store_document_result.h"
+ #include "content/browser/bad_message.h"
+ #include "content/browser/connection_allowlist_utils.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/browser/renderer_host/local_network_access_util.h"
+ #include "content/browser/security/cpsp/child_process_security_policy_impl.h"
+ #include "content/browser/service_worker/payment_handler_support.h"
+@@ -60,6 +64,7 @@
+ #include "content/common/content_navigation_policy.h"
+ #include "content/common/features.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/browser_context.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/page_navigator.h"
+ #include "content/public/browser/service_worker_context.h"
+@@ -3049,8 +3054,25 @@ void ServiceWorkerVersion::StartWorkerInternal() {
+       outside_fetch_client_settings_object_.Clone();
+ 
+   ContentBrowserClient* browser_client = GetContentClient()->browser();
+-  params->user_agent = browser_client->GetUserAgent();
+-  params->ua_metadata = browser_client->GetUserAgentMetadata();
++  // Aurora(0091): 同 shared_worker_host.cc。ServiceWorker 启动参数里的
++  // user_agent / ua_metadata 也在浏览器进程按全局默认算,读不到本环境的
++  // aurora-env.switches;桌面/平板人格下 worker scope 的 navigator.userAgent
++  // 会退回宿主 Android UA,与页面 persona 不一致。按所属 Profile 包一层作用
++  // 域(与 0049 同款),换环境仍是新 Profile 目录 + 冷启。
++  {
++    std::vector<std::pair<std::string, std::string>> env_switches;
++    ServiceWorkerContextWrapper* wrapper =
++        context_ ? context_->wrapper() : nullptr;
++    if (BrowserContext* browser_context =
++            wrapper ? wrapper->browser_context() : nullptr) {
++      env_switches = content::aurora::ReadEnvSwitchesForPartition(
++          browser_context->GetPath());
++    }
++    ungoogled::ScopedFingerprintSwitchOverrides scoped_switches(
++        std::move(env_switches));
++    params->user_agent = browser_client->GetUserAgent();
++    params->ua_metadata = browser_client->GetUserAgentMetadata();
++  }
+   params->is_installed = IsInstalled(status_);
+   params->script_url_to_skip_throttling = updated_script_url_;
+   params->main_script_load_params = std::move(main_script_load_params_);
+diff --git a/content/browser/worker_host/shared_worker_host.cc b/content/browser/worker_host/shared_worker_host.cc
+index 89ebfb2..9ffa90e 100644
+--- a/content/browser/worker_host/shared_worker_host.cc
++++ b/content/browser/worker_host/shared_worker_host.cc
+@@ -5,7 +5,9 @@
+ #include "content/browser/worker_host/shared_worker_host.h"
+ 
+ #include <algorithm>
++#include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -14,6 +16,7 @@
+ #include "base/time/time.h"
+ #include "base/unguessable_token.h"
+ #include "build/build_config.h"
++#include "components/ungoogled/ungoogled_switches.h"
+ #include "content/browser/broadcast_channel/broadcast_channel_provider.h"
+ #include "content/browser/broadcast_channel/broadcast_channel_service.h"
+ #include "content/browser/code_cache/generated_code_cache_context.h"
+@@ -23,6 +26,7 @@
+ #include "content/browser/loader/url_loader_factory_utils.h"
+ #include "content/browser/network/cross_origin_embedder_policy_reporter.h"
+ #include "content/browser/process_lock.h"
++#include "content/browser/renderer_host/aurora_env_switches.h"
+ #include "content/browser/renderer_host/code_cache_host_impl.h"
+ #include "content/browser/renderer_host/local_network_access_util.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+@@ -640,26 +644,42 @@ void SharedWorkerHost::Start(
+                               : instance_.creator_storage_key();
+   const url::Origin& worker_origin_for_renderer = worker_storage_key.origin();
+ 
+-  // Send the CreateSharedWorker message.
+-  factory_.Bind(std::move(factory));
+-  factory_->CreateSharedWorker(
+-      std::move(info), token_, constructor_key_for_renderer,
+-      worker_origin_for_renderer,
+-      creator_policy_container_host_->policies().is_web_secure_context,
+-      GetContentClient()->browser()->GetUserAgent(),
+-      GetContentClient()->browser()->GetUserAgentMetadata(),
+-      devtools_handle_->pause_on_start(),
+-      blink::DevToolsWorkerToken(devtools_handle_->dev_tools_token()),
+-      std::move(renderer_preferences), std::move(preference_watcher_receiver),
+-      std::move(content_settings), std::move(container_info),
+-      std::move(result.main_script_load_params),
+-      std::move(result.subresource_loader_factories), std::move(controller),
+-      policy_container_host->CreatePolicyContainerForBlink(),
+-      receiver_.BindNewPipeAndPassRemote(), std::move(worker_receiver_),
+-      std::move(browser_interface_broker), ukm_source_id_,
+-      RequiresCrossSiteRequestForCookies(), storage_access_api_status_,
+-      std::move(coep_reporting_observer), std::move(dip_reporting_observer),
+-      cross_origin_isolated);
++  // Aurora(0091): SharedWorker 的 navigator.userAgent / UA-CH 元数据由浏览器
++  // 进程在这里算好后随 CreateSharedWorker 下发,renderer 里的
++  // SharedWorkerGlobalScope 只是照抄;不装环境清单作用域时 GetUserAgent() 只能
++  // 看到全局默认(宿主 Android)命令行,平板/桌面人格下 worker scope 的 UA 与
++  // 页面 persona 矛盾(creepjs: Navigator.userAgent does not match worker
++  // scope / WorkerGlobalScope OS 不匹配)。与 0049(InitializeRenderer)、0004b
++  // 同款:按本 Profile 的 aurora-env.switches 包一层作用域。
++  std::vector<std::pair<std::string, std::string>> env_switches;
++  if (BrowserContext* browser_context = GetProcessHost()->GetBrowserContext()) {
++    env_switches =
++        content::aurora::ReadEnvSwitchesForPartition(browser_context->GetPath());
++  }
++  {
++    ungoogled::ScopedFingerprintSwitchOverrides scoped_switches(
++        std::move(env_switches));
++    // Send the CreateSharedWorker message.
++    factory_.Bind(std::move(factory));
++    factory_->CreateSharedWorker(
++        std::move(info), token_, constructor_key_for_renderer,
++        worker_origin_for_renderer,
++        creator_policy_container_host_->policies().is_web_secure_context,
++        GetContentClient()->browser()->GetUserAgent(),
++        GetContentClient()->browser()->GetUserAgentMetadata(),
++        devtools_handle_->pause_on_start(),
++        blink::DevToolsWorkerToken(devtools_handle_->dev_tools_token()),
++        std::move(renderer_preferences), std::move(preference_watcher_receiver),
++        std::move(content_settings), std::move(container_info),
++        std::move(result.main_script_load_params),
++        std::move(result.subresource_loader_factories), std::move(controller),
++        policy_container_host->CreatePolicyContainerForBlink(),
++        receiver_.BindNewPipeAndPassRemote(), std::move(worker_receiver_),
++        std::move(browser_interface_broker), ukm_source_id_,
++        RequiresCrossSiteRequestForCookies(), storage_access_api_status_,
++        std::move(coep_reporting_observer), std::move(dip_reporting_observer),
++        cross_origin_isolated);
++  }
+   if (service_worker_handle_ &&
+       service_worker_handle_->service_worker_client()) {
+     service_worker_handle_->service_worker_client()->SetContainerReady();
+-- 
+2.39.5
+

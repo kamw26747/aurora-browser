@@ -26,7 +26,7 @@
     },
     "gpu": {
       "vendor": "Google Inc. (NVIDIA)",
-      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11)",
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)",
       "tier": "high"
     },
     "screen": {
@@ -82,8 +82,8 @@
   },
   "media": {
     "camera": "none",
-    "microphone": "none",
-    "device_count": 0
+    "microphone": "virtual:silence",
+    "device_count": 1
   },
   "network": {
     "proxy": {

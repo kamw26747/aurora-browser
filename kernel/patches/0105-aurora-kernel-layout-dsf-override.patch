@@ -1,0 +1,129 @@
+From 0105a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:10:00 +0000
+Subject: [PATCH] Aurora(0105): decouple layout DSF from compositor/raster DSF
+
+ScreenMetricsEmulator::Apply() keeps the host DSF for the compositor
+(sharp raster) and passes the emulated DSF in ScreenInfo, but
+ZoomFactorForViewportLayout() preferred compositor_device_scale_factor_
+override, so layout stayed on the host DSF grid (fractional host DSF +
+emulated DPR 1 made getClientRects() hash 105400da instead of 9d9215cc).
+Give WebViewImpl a layout DSF override used by ZoomFactorForViewportLayout()
+and UpdateInspectorDeviceScaleFactorOverride(), set it from the emulated
+ScreenInfo in SetScreenInfoAndSize() only under --fingerprint, and size
+the Blink viewport with that same DSF (avoiding DIPsToCeiledBlinkSpace's
+host DSF multiplication). Compositor/raster DSF stays at host.
+---
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
+index e8e7ff7..5710a9b 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -2530,7 +2530,14 @@ void WebViewImpl::UpdateWidgetZoomFactors() {
+ }
+ 
+ void WebViewImpl::UpdateInspectorDeviceScaleFactorOverride() {
+-  if (compositor_device_scale_factor_override_) {
++  // Aurora(0105): divide by the actual layout zoom factor (which now prefers
++  // layout_device_scale_factor_override_) so that DevicePixelRatio stays
++  // zoom_factor_for_device_scale_factor_ when the layout override is active.
++  if (layout_device_scale_factor_override_) {
++    page_->SetInspectorDeviceScaleFactorOverride(
++        zoom_factor_for_device_scale_factor_ /
++        layout_device_scale_factor_override_);
++  } else if (compositor_device_scale_factor_override_) {
+     page_->SetInspectorDeviceScaleFactorOverride(
+         zoom_factor_for_device_scale_factor_ /
+         compositor_device_scale_factor_override_);
+@@ -3618,6 +3625,15 @@ void WebViewImpl::SetCompositorDeviceScaleFactorOverride(
+   }
+ }
+ 
++void WebViewImpl::SetLayoutDeviceScaleFactorOverride(
++    float device_scale_factor) {
++  if (layout_device_scale_factor_override_ != device_scale_factor) {
++    layout_device_scale_factor_override_ = device_scale_factor;
++    UpdateWidgetZoomFactors();
++    UpdateInspectorDeviceScaleFactorOverride();
++  }
++}
++
+ void WebViewImpl::SetDeviceEmulationTransform(const gfx::Transform& transform) {
+   if (transform == device_emulation_transform_) {
+     return;
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.h b/third_party/blink/renderer/core/exported/web_view_impl.h
+index 47ace9d..8b16c27 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.h
++++ b/third_party/blink/renderer/core/exported/web_view_impl.h
+@@ -190,6 +190,12 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+     // compositor_device_scale_factor_override_ is set by dev tools emulation to
+     // simulate a device scale factor of a particular device. If this is set we
+     // should use it rather than the host's device scale factor.
++    // Aurora(0105): when layout DSF override is active it takes precedence
++    // over the compositor override, decoupling the layout/render zoom from
++    // the compositor/raster scale factor (which stays at the host DSF).
++    if (layout_device_scale_factor_override_) {
++      return layout_device_scale_factor_override_;
++    }
+     return compositor_device_scale_factor_override_
+                ? compositor_device_scale_factor_override_
+                : zoom_factor_for_device_scale_factor_;
+@@ -339,6 +345,7 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+ 
+   void SetZoomFactorOverride(float);
+   void SetCompositorDeviceScaleFactorOverride(float);
++  void SetLayoutDeviceScaleFactorOverride(float);
+   gfx::Transform GetDeviceEmulationTransform() const;
+   void EnableAutoResizeMode(const gfx::Size& min_viewport_size,
+                             const gfx::Size& max_viewport_size);
+@@ -901,6 +908,10 @@ class CORE_EXPORT WebViewImpl final : public WebView,
+   bool fake_page_scale_animation_use_anchor_ = false;
+ 
+   float compositor_device_scale_factor_override_ = 0.f;
++  // Aurora(0105): when non-zero, overrides ZoomFactorForViewportLayout()
++  // (layout/render zoom) ahead of the compositor override without changing
++  // the compositor/raster scale factor.
++  float layout_device_scale_factor_override_ = 0.f;
+   gfx::Transform device_emulation_transform_;
+ 
+   // The index of the current item in the history list.
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index eeb965e..6523acf 100644
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -5977,8 +5977,35 @@ void WebFrameWidgetImpl::SetScreenInfoAndSize(
+   DCHECK(!AutoResizeMode());
+ 
+   UpdateScreenInfo(screen_infos);
++  // Aurora(0105): decouple the layout/render zoom from the compositor/raster
++  // scale factor. ScreenMetricsEmulator::Apply() keeps the host DSF for the
++  // compositor (sharp raster) and sets the emulated DSF in the ScreenInfo
++  // passed here, but ZoomFactorForViewportLayout() prefers the compositor
++  // override, so layout kept quantizing on the host DSF grid (fractional host
++  // DSF + emulated DPR 1 made the rotated 100x100 probe report
++  // 141.42137145996094 instead of 141.42135620117188, hash 105400da instead
++  // of 9d9215cc). Give the layout its own DSF override driven by the
++  // emulated ScreenInfo and size the Blink viewport with that same DSF.
++  bool use_layout_dsf_override = false;
++  float layout_dsf_override = 0.f;
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          ::switches::kFingerprint) &&
++      View()) {
++    const float effective_dsf =
++        widget_base_->GetScreenInfo().device_scale_factor;
++    const float host_dsf = widget_base_->GetOriginalDeviceScaleFactor();
++    if (effective_dsf > 0.f && host_dsf > 0.f &&
++        effective_dsf != host_dsf) {
++      use_layout_dsf_override = true;
++      layout_dsf_override = effective_dsf;
++    }
++    View()->SetLayoutDeviceScaleFactorOverride(layout_dsf_override);
++  }
+   widget_base_->SetVisibleViewportSize(visible_viewport_size);
+-  Resize(widget_base_->DIPsToCeiledBlinkSpace(widget_size_in_dips));
++  Resize(use_layout_dsf_override
++             ? gfx::ScaleToCeiledSize(widget_size_in_dips,
++                                      layout_dsf_override)
++             : widget_base_->DIPsToCeiledBlinkSpace(widget_size_in_dips));
+ }
+ 
+ float WebFrameWidgetImpl::GetCompositingScaleFactor() {

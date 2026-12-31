@@ -267,6 +267,28 @@ fun ProfileEditorScreen(
                         )
                     }
                     ChipRow(
+                        label = "日历系统",
+                        options = listOf(
+                            "gregory" to "公历",
+                            "buddhist" to "佛历",
+                            "japanese" to "和历",
+                            "roc" to "民国历",
+                            "islamic" to "伊斯兰历",
+                        ),
+                        selected = draft.persona.calendar,
+                        onSelect = { draft = draft.copy(persona = draft.persona.copy(calendar = it)) },
+                    )
+                    ChipRow(
+                        label = "数字系统",
+                        options = listOf(
+                            "latn" to "拉丁数字",
+                            "arab" to "阿拉伯-印度数字",
+                            "deva" to "天城文数字",
+                        ),
+                        selected = draft.persona.numberingSystem,
+                        onSelect = { draft = draft.copy(persona = draft.persona.copy(numberingSystem = it)) },
+                    )
+                    ChipRow(
                         label = "小时制",
                         options = listOf("h23" to "24 小时", "h12" to "12 小时"),
                         selected = draft.persona.hourCycle,
@@ -315,6 +337,12 @@ fun ProfileEditorScreen(
                         ),
                         selected = draft.persona.orientation,
                         onSelect = { draft = draft.copy(persona = draft.persona.copy(orientation = it)) },
+                    )
+                    ChipRow(
+                        label = "色深",
+                        options = listOf("24" to "24 位", "30" to "30 位"),
+                        selected = draft.persona.colorDepth.toString(),
+                        onSelect = { draft = draft.copy(persona = draft.persona.copy(colorDepth = it.toInt())) },
                     )
                     LabeledField(
                         label = "字体档案",

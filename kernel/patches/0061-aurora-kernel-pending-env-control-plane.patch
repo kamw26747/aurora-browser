@@ -7,13 +7,13 @@ Subject: [PATCH] Aurora(0061): kernel pending_env control plane and
 ---
  chrome/android/chrome_java_sources.gni        |   7 +
  .../init/AsyncInitializationActivity.java     | 188 ++++++++++++++++--
- 2 files changed, 174 insertions(+), 21 deletions(-)
+ 2 files changed, 175 insertions(+), 21 deletions(-)
 
 diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
 index a27bb8d..8b813fe 100644
 --- a/chrome/android/chrome_java_sources.gni
 +++ b/chrome/android/chrome_java_sources.gni
-@@ -1310,11 +1310,18 @@ chrome_java_sources = [
+@@ -1310,11 +1310,19 @@ chrome_java_sources = [
  ]
  
  chrome_java_sources += [
@@ -27,6 +27,7 @@ index a27bb8d..8b813fe 100644
 +  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvStatus.java",
 +  "java/src/org/chromium/chrome/browser/aurora/AuroraEnvStatusStore.java",
    "java/src/org/chromium/chrome/browser/aurora/AuroraEnvSwitches.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraFieldSpecs.java",
    "java/src/org/chromium/chrome/browser/aurora/AuroraMasterSeedVault.java",
 +  "java/src/org/chromium/chrome/browser/aurora/AuroraPendingEnv.java",
    "java/src/org/chromium/chrome/browser/aurora/AuroraProfileStore.java",

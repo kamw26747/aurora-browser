@@ -16,6 +16,12 @@
     "name": { "type": "string", "minLength": 1, "maxLength": 64 },
     "notes": { "type": "string", "maxLength": 1024 },
     "group": { "type": "string", "maxLength": 32 },
+    "env_slot": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "M2b(0075) 并行槽 0/1;旧 profile 缺省按 0 处理"
+    },
     "tags": {
       "type": "array",
       "maxItems": 16,
@@ -83,7 +89,7 @@
             "width": { "type": "integer", "minimum": 320, "maximum": 4000 },
             "height": { "type": "integer", "minimum": 320, "maximum": 4500 },
             "dpr": { "type": "number", "minimum": 1.0, "maximum": 5.0 },
-            "color_depth": { "const": 24 },
+            "color_depth": { "type": "integer", "enum": [24, 30], "default": 24 },
             "orientation": {
               "type": "string",
               "enum": ["portrait-primary", "portrait-secondary", "landscape-primary", "landscape-secondary"]
@@ -95,7 +101,8 @@
           "additionalProperties": false,
           "required": ["profile", "allow_local_font_access"],
           "properties": {
-            "profile": { "type": "string", "pattern": "^[a-z0-9_]+$", "maxLength": 48 },
+            "profile": { "type": "string", "pattern": "^[a-z0-9_]+$", "maxLength": 48,
+              "description": "字体集档案(小写词元串,如 android_15_aosp/android_14_samsung/windows_11_latin);0102 起下发 --fingerprint-fonts-profile,内核按词元 aosp(0017/0088 AOSP 字体+别名)/samsung(另加 Samsung 自家字体族)/windows(0052/0080 Windows 核心字体)选择字体集,未知取值回落旧平台过滤" },
             "allow_local_font_access": { "type": "boolean" }
           }
         },
@@ -118,9 +125,9 @@
           "required": ["default", "calendar", "numbering_system", "hour_cycle"],
           "properties": {
             "default": { "type": "string", "pattern": "^[a-z]{2}(-[A-Za-z]{2,4})?$" },
-            "calendar": { "type": "string", "enum": ["gregory", "buddhist", "japanese", "roc", "islamic"] },
-            "numbering_system": { "type": "string", "enum": ["latn", "arab", "deva"] },
-            "hour_cycle": { "type": "string", "enum": ["h12", "h23"] }
+            "calendar": { "type": "string", "enum": ["gregory", "buddhist", "japanese", "roc", "islamic"], "default": "gregory" },
+            "numbering_system": { "type": "string", "enum": ["latn", "arab", "deva"], "default": "latn" },
+            "hour_cycle": { "type": "string", "enum": ["h12", "h23"], "default": "h23" }
           }
         }
       }
@@ -146,7 +153,7 @@
           "properties": {
             "enabled": { "type": "boolean" },
             "amplitude": { "type": "integer", "minimum": 0, "maximum": 4 },
-            "spoof_params": { "type": "boolean" }
+            "spoof_params": { "type": "boolean", "description": "true=内核 --fingerprint-webgl-params 合成池外 getParameter(0103,缺省);false=保持原行为" }
           }
         },
         "webgpu": {
@@ -194,7 +201,13 @@
       "properties": {
         "camera": { "type": "string", "enum": ["none", "virtual:file", "virtual:pattern"] },
         "microphone": { "type": "string", "enum": ["none", "virtual:silence", "virtual:file"] },
-        "device_count": { "type": "integer", "minimum": 0, "maximum": 8 }
+        "device_count": { "type": "integer", "minimum": 0, "maximum": 8 },
+        "audio_output_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8,
+          "description": "Aurora(0081): 扬声器上限(0036),缺省跟随 device_count"
+        }
       }
     },
     "network": {
@@ -207,17 +220,25 @@
           "additionalProperties": false,
           "required": ["type", "host", "port"],
           "properties": {
-            "type": { "type": "string", "enum": ["http", "https", "socks5"] },
-            "host": { "type": "string", "minLength": 1, "maxLength": 253 },
-            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "type": { "type": "string", "enum": ["http", "https", "socks5", ""] },
+            "host": { "type": "string", "maxLength": 253 },
+            "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
             "auth_ref": { "type": "string", "pattern": "^vault://proxy/[A-Za-z0-9_\\-]+$" }
+          },
+          "if": { "properties": { "type": { "const": "" } } },
+          "then": { "properties": { "host": { "maxLength": 0 }, "port": { "const": 0 } } },
+          "else": {
+            "properties": {
+              "host": { "minLength": 1 },
+              "port": { "minimum": 1 }
+            }
           }
         },
         "doh": { "type": "string", "format": "uri", "pattern": "^https://" },
         "quic": { "type": "boolean", "default": false },
         "webrtc_policy": {
           "type": "string",
-          "enum": ["disable_non_proxied_udp", "default_public_interface_only", "default"]
+          "enum": ["disable_non_proxied_udp", "default_public_interface_only", "default", "relay"]
         },
         "geo_align": { "type": "boolean" }
       }

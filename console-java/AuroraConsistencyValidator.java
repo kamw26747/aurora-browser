@@ -143,7 +143,9 @@ final class AuroraConsistencyValidator {
                         for (int i = 1; i < langs.length(); i++) fixedLangs.put(langs.opt(i));
                     }
                     putQuiet(persona, "languages", fixedLangs);
-                    putQuiet(persona, "accept_language", lang);
+                    // 语言列表已改:同步按内核 0027 规则重算完整 Accept-Language 头。
+                    putQuiet(persona, "accept_language",
+                            AuroraFieldSpecs.deriveAcceptLanguage(fixedLangs));
                     JSONObject locale = ensureObject(persona, "locale");
                     String regionLang = langPrefix + "-" + region;
                     putQuiet(locale, "default", regionLang);
@@ -223,6 +225,10 @@ final class AuroraConsistencyValidator {
             out.add(new Violation("R4", Severity.ERROR,
                     "orientation=portrait 但 " + w + "x" + h + " 是横向（宽>高）"));
         }
+        if (w < h && orientation.startsWith("landscape")) {
+            out.add(new Violation("R4", Severity.ERROR,
+                    "orientation=landscape 但 " + w + "x" + h + " 是纵向（宽<高）"));
+        }
         if (!isOfficialDpr(dpr)) {
             out.add(new Violation("R4", Severity.ERROR,
                     "dpr=" + AuroraEnvSwitches.formatDecimal(dpr)
@@ -262,6 +268,12 @@ final class AuroraConsistencyValidator {
             out.add(new Violation("R6", Severity.ERROR,
                     "desktop_emulated 的 dpr=" + AuroraEnvSwitches.formatDecimal(dpr)
                             + " 超出桌面常见范围（<=2.0）"));
+        }
+        String orientation = screen == null ? "" : screen.optString("orientation", "").trim();
+        if (!orientation.startsWith("landscape")) {
+            out.add(new Violation("R6", Severity.ERROR,
+                    "desktop_emulated 只允许横屏（orientation=landscape-*），当前是 "
+                            + (orientation.isEmpty() ? "空" : orientation)));
         }
     }
 

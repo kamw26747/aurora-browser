@@ -1,0 +1,194 @@
+From e7925741c8cd7845c10ff64500ebdcc3194cff93 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 06:15:28 +0000
+Subject: [PATCH] Aurora(0102): honor persona.fonts.profile via --fingerprint-fonts-profile
+
+persona.fonts.profile was recorded by the Console but ignored by the
+kernel; font_cache.cc only chose its filter from the platform and
+form-factors (0017 AOSP stock+0088 aliases on android, 0052/0080 Windows
+core families on desktop). Add the --fingerprint-fonts-profile switch,
+register it in the env whitelist and the browser->renderer forwarding
+list, and let the profile's tokens select the existing whitelists:
+aosp -> AOSP stock+aliases, samsung -> AOSP stock+aliases plus Samsung
+vendor families, windows -> Windows core families. Absent/unknown values
+keep the previous platform behaviour.
+
+Static only so far: verify.sh fast; needs the next kernel build and
+on-device re-verify.
+---
+ components/ungoogled/ungoogled_switches.cc    |  3 +
+ components/ungoogled/ungoogled_switches.h     |  5 ++
+ .../renderer_host/aurora_env_switches.cc      |  2 +
+ .../renderer_host/render_process_host_impl.cc |  2 +
+ .../renderer/platform/fonts/font_cache.cc     | 88 ++++++++++++++++++-
+ 5 files changed, 96 insertions(+), 4 deletions(-)
+
+diff --git a/components/ungoogled/ungoogled_switches.cc b/components/ungoogled/ungoogled_switches.cc
+index f33fc55..b871af7 100644
+--- a/components/ungoogled/ungoogled_switches.cc
++++ b/components/ungoogled/ungoogled_switches.cc
+@@ -166,6 +166,9 @@ const char kFingerprintScreenOrientation[] = "fingerprint-screen-orientation";
+ // Aurora(0098): screen.colorDepth()/pixelDepth() override (24 or 30).
+ const char kFingerprintScreenColorDepth[] = "fingerprint-screen-color-depth";
+ 
++// Aurora(0102): persona.fonts.profile -> renderer font whitelist.
++const char kFingerprintFontsProfile[] = "fingerprint-fonts-profile";
++
+ // Specify the device scale factor
+ const char kFingerprintDeviceScaleFactor[] = "fingerprint-device-scale-factor";
+ 
+diff --git a/components/ungoogled/ungoogled_switches.h b/components/ungoogled/ungoogled_switches.h
+index 5f3a662..ad3298e 100644
+--- a/components/ungoogled/ungoogled_switches.h
++++ b/components/ungoogled/ungoogled_switches.h
+@@ -150,6 +150,11 @@ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenOrientation[];
+ // Absent keeps the host ScreenInfo depth; invalid values are ignored.
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintScreenColorDepth[];
+ 
++// Aurora(0102): persona.fonts.profile selects the renderer font whitelist
++// ("aosp", "samsung" or "windows" tokens). Absent/unknown keeps the legacy
++// platform filter.
++COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintFontsProfile[];
++
+ // Specify the device scale factor
+ COMPONENT_EXPORT(UNGOOGLED) extern const char kFingerprintDeviceScaleFactor[];
+ 
+diff --git a/content/browser/renderer_host/aurora_env_switches.cc b/content/browser/renderer_host/aurora_env_switches.cc
+index 43d7a7c..9d14860 100644
+--- a/content/browser/renderer_host/aurora_env_switches.cc
++++ b/content/browser/renderer_host/aurora_env_switches.cc
+@@ -69,6 +69,8 @@ const std::string_view kAllowedEnvSwitches[] = {
+     switches::kFingerprintScreenOrientation,
+     // Aurora(0098): screen.colorDepth()/pixelDepth() override (24/30).
+     switches::kFingerprintScreenColorDepth,
++    // Aurora(0102): persona.fonts.profile -> renderer font whitelist.
++    switches::kFingerprintFontsProfile,
+     switches::kFingerprintScreenWidth,
+     switches::kFingerprintTimezone,
+     switches::kFingerprintWebrtcPolicy,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 48aa308..860308e 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4115,6 +4115,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintScreenOrientation,
+       // Aurora(0098): screen color depth override (renderer consumes).
+       switches::kFingerprintScreenColorDepth,
++      // Aurora(0102): persona.fonts.profile font whitelist (renderer consumes).
++      switches::kFingerprintFontsProfile,
+       switches::kFingerprintScreenWidth,
+       switches::kFingerprintTimezone,
+       switches::kFingerprintWebrtcPolicy,
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 3f43c43..c40f067 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -290,6 +290,66 @@ bool IsDesktopFontFilterEnabled() {
+   return desktop;
+ }
+ 
++// Aurora(0102): persona.fonts.profile -> renderer font set. The value is a
++// lowercase token string (bundled templates: android_15_aosp,
++// android_14_samsung, windows_11_latin). Recognized tokens pick one of the
++// existing whitelists instead of the platform/form-factor default:
++//   windows -> 0052/0080 core Windows families (as a desktop persona gets)
++//   samsung -> 0017/0088 AOSP stock + aliases plus Samsung's own vendor
++//              families (SamsungOne/SamsungSans/... share the "samsung"
++//              prefix that 0017 names as an OEM-family example)
++//   aosp    -> 0017/0088 AOSP stock + aliases only
++// Absent, unknown or malformed values keep the legacy platform filter.
++enum class FontProfile { kNone, kAosp, kSamsung, kWindows };
++
++bool FontProfileHasToken(const std::string& profile, const char* token) {
++  size_t pos = 0;
++  while (pos <= profile.size()) {
++    size_t end = profile.find('_', pos);
++    if (end == std::string::npos) {
++      end = profile.size();
++    }
++    if (profile.compare(pos, end - pos, token) == 0) {
++      return true;
++    }
++    if (end == profile.size()) {
++      break;
++    }
++    pos = end + 1;
++  }
++  return false;
++}
++
++FontProfile GetFingerprintFontProfile() {
++  const base::CommandLine* command_line =
++      base::CommandLine::ForCurrentProcess();
++  if (!command_line->HasSwitch(switches::kFingerprint) ||
++      !command_line->HasSwitch(switches::kFingerprintFontsProfile)) {
++    return FontProfile::kNone;
++  }
++  const std::string profile = base::ToLowerASCII(
++      command_line->GetSwitchValueASCII(switches::kFingerprintFontsProfile));
++  if (profile.empty() || profile.size() > 48 ||
++      profile.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") !=
++          std::string::npos) {
++    return FontProfile::kNone;
++  }
++  if (FontProfileHasToken(profile, "windows")) {
++    return FontProfile::kWindows;
++  }
++  if (FontProfileHasToken(profile, "samsung")) {
++    return FontProfile::kSamsung;
++  }
++  if (FontProfileHasToken(profile, "aosp")) {
++    return FontProfile::kAosp;
++  }
++  return FontProfile::kNone;
++}
++
++bool IsSamsungVendorFontFamily(const std::string& lower) {
++  return base::StartsWith(lower, "samsung");
++}
++
+ }  // namespace
+ 
+ const FontPlatformData* FontCache::GetFontPlatformData(
+@@ -314,14 +374,34 @@ const FontPlatformData* FontCache::GetFontPlatformData(
+       alternate_font_name != AlternateFontName::kLastResort &&
+       !creation_params.Family().empty()) {
+     const std::string family = creation_params.Family().Utf8();
+-    if (IsAndroidFontFilterEnabled() && !IsStockAndroidFontFamily(family)) {
+-      return nullptr;
+-    }
+-    if (IsDesktopFontFilterEnabled()) {
++    // Aurora(0102): an explicit persona.fonts.profile selects the font set;
++    // otherwise fall through to the 0017/0052 platform filter.
++    const FontProfile font_profile = GetFingerprintFontProfile();
++    if (font_profile == FontProfile::kWindows) {
+       const std::string lower = base::ToLowerASCII(family);
+       if (!IsCssGenericFamily(lower) && !IsDesktopCommonFontFamily(lower)) {
+         return nullptr;
+       }
++    } else if (font_profile == FontProfile::kSamsung) {
++      const std::string lower = base::ToLowerASCII(family);
++      if (!IsStockAndroidFontFamily(family) &&
++          !IsSamsungVendorFontFamily(lower)) {
++        return nullptr;
++      }
++    } else if (font_profile == FontProfile::kAosp) {
++      if (!IsStockAndroidFontFamily(family)) {
++        return nullptr;
++      }
++    } else {
++      if (IsAndroidFontFilterEnabled() && !IsStockAndroidFontFamily(family)) {
++        return nullptr;
++      }
++      if (IsDesktopFontFilterEnabled()) {
++        const std::string lower = base::ToLowerASCII(family);
++        if (!IsCssGenericFamily(lower) && !IsDesktopCommonFontFamily(lower)) {
++          return nullptr;
++        }
++      }
+     }
+   }
+ 
+-- 
+2.39.5
+

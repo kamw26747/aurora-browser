@@ -1,0 +1,404 @@
+From 18282ae079d97eefb46c0eccb67906b8b03de8ec Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 10:47:50 +0000
+Subject: [PATCH] Aurora(0089): align masked WebGL vendor with unmasked vendor
+
+CreepJS on the Android 10 device reported a masked/unmasked vendor lie
+(weight 4): getParameter() consults TryGetWebGLParameter before the
+masked/unmasked switch, and LookupWebGLParameter reads the spoofed value
+straight out of the config table's str array by pname. Every one of the 40
+configs had {0x1F00, "WebKit"} for masked GL_VENDOR while the same array's
+UNMASKED_VENDOR_WEBGL (0x9245) carried the real vendor ("Google Inc.
+(...)" on desktop, "ARM"/"Qualcomm"/"Samsung" on Android).
+
+Set each config's 0x1F00 to the same array's 0x9245 value (all 40 configs
+have 0x9245, none left unchanged). Masked renderer stays "WebKit WebGL"
+and the unmasked pnames are still skipped by TryGetWebGLParameter, so
+genericWebGL is not triggered. The config header notes that this
+intentionally differs from stock Chrome's masked "WebKit" vendor.
+
+Static only: script check confirms 40/40 configs consistent; replay
+0001~0089 applies; needs the next kernel build + on-device re-verify.
+---
+ components/ungoogled/webgl_config_data.h | 85 +++++++++++++-----------
+ 1 file changed, 45 insertions(+), 40 deletions(-)
+
+diff --git a/components/ungoogled/webgl_config_data.h b/components/ungoogled/webgl_config_data.h
+index efecc69..f783744 100644
+--- a/components/ungoogled/webgl_config_data.h
++++ b/components/ungoogled/webgl_config_data.h
+@@ -3,6 +3,11 @@
+ // Source: webgl_configs_top_by_os.json (Windows/macOS 段),
+ //         Aurora 自研 (Android 段,见下方注释)
+ //
++// Aurora(0089): masked GL_VENDOR (0x1F00) mirrors UNMASKED_VENDOR_WEBGL
++// (0x9245) inside every config so CreepJS cannot flag a masked/unmasked
++// vendor mismatch. Masked GL_RENDERER stays "WebKit WebGL". This intentionally
++// differs from stock Chrome, whose masked vendor is the generic "WebKit".
++//
+ // Per-device WebGL parameter sets used by webgl_fingerprint.cc to spoof a
+ // self-consistent GPU when running with --fingerprint.
+ 
+@@ -81,7 +86,7 @@ inline constexpr WebGLVec2Param kWin0_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin0_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -160,7 +165,7 @@ inline constexpr WebGLVec2Param kWin0_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin0_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -210,7 +215,7 @@ inline constexpr WebGLVec2Param kWin1_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin1_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -289,7 +294,7 @@ inline constexpr WebGLVec2Param kWin1_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin1_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -339,7 +344,7 @@ inline constexpr WebGLVec2Param kWin2_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin2_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (NVIDIA)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (NVIDIA)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Laptop GPU (0x00002560) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -418,7 +423,7 @@ inline constexpr WebGLVec2Param kWin2_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin2_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (NVIDIA)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (NVIDIA)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Laptop GPU (0x00002560) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -468,7 +473,7 @@ inline constexpr WebGLVec2Param kWin3_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin3_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -547,7 +552,7 @@ inline constexpr WebGLVec2Param kWin3_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin3_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -597,7 +602,7 @@ inline constexpr WebGLVec2Param kWin4_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin4_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -676,7 +681,7 @@ inline constexpr WebGLVec2Param kWin4_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin4_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -726,7 +731,7 @@ inline constexpr WebGLVec2Param kWin5_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin5_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (AMD)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (AMD)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -805,7 +810,7 @@ inline constexpr WebGLVec2Param kWin5_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin5_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (AMD)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (AMD)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -855,7 +860,7 @@ inline constexpr WebGLVec2Param kWin6_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin6_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) UHD Graphics (0x00009B41) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -934,7 +939,7 @@ inline constexpr WebGLVec2Param kWin6_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin6_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) UHD Graphics (0x00009B41) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -984,7 +989,7 @@ inline constexpr WebGLVec2Param kWin7_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin7_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1063,7 +1068,7 @@ inline constexpr WebGLVec2Param kWin7_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin7_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1113,7 +1118,7 @@ inline constexpr WebGLVec2Param kWin8_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin8_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Arc(TM) Graphics (0x00007D55) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1192,7 +1197,7 @@ inline constexpr WebGLVec2Param kWin8_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin8_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Arc(TM) Graphics (0x00007D55) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1242,7 +1247,7 @@ inline constexpr WebGLVec2Param kWin9_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin9_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1321,7 +1326,7 @@ inline constexpr WebGLVec2Param kWin9_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin9_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1371,7 +1376,7 @@ inline constexpr WebGLVec2Param kWin10_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin10_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00003EA0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1450,7 +1455,7 @@ inline constexpr WebGLVec2Param kWin10_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin10_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00003EA0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1500,7 +1505,7 @@ inline constexpr WebGLVec2Param kWin11_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin11_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (NVIDIA)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (NVIDIA)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1579,7 +1584,7 @@ inline constexpr WebGLVec2Param kWin11_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin11_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (NVIDIA)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (NVIDIA)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU (0x000028E0) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1629,7 +1634,7 @@ inline constexpr WebGLVec2Param kWin12_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kWin12_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A78B) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1708,7 +1713,7 @@ inline constexpr WebGLVec2Param kWin12_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kWin12_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Intel)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Intel)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A78B) Direct3D11 vs_5_0 ps_5_0, D3D11)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1758,7 +1763,7 @@ inline constexpr WebGLVec2Param kMac0_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kMac0_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Apple)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Apple)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1837,7 +1842,7 @@ inline constexpr WebGLVec2Param kMac0_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kMac0_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Apple)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Apple)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1887,7 +1892,7 @@ inline constexpr WebGLVec2Param kMac1_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kMac1_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Apple)"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Apple)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"},  // UNMASKED_RENDERER_WEBGL
+@@ -1966,7 +1971,7 @@ inline constexpr WebGLVec2Param kMac1_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kMac1_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Google Inc. (Apple)"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Google Inc. (Apple)"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"},  // UNMASKED_RENDERER_WEBGL
+@@ -2028,7 +2033,7 @@ inline constexpr WebGLVec2Param kAndroid0_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid0_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Qualcomm"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Qualcomm"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Adreno (TM) 740"},  // UNMASKED_RENDERER_WEBGL
+@@ -2107,7 +2112,7 @@ inline constexpr WebGLVec2Param kAndroid0_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid0_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Qualcomm"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Qualcomm"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Adreno (TM) 740"},  // UNMASKED_RENDERER_WEBGL
+@@ -2157,7 +2162,7 @@ inline constexpr WebGLVec2Param kAndroid1_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid1_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Qualcomm"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Qualcomm"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Adreno (TM) 730"},  // UNMASKED_RENDERER_WEBGL
+@@ -2236,7 +2241,7 @@ inline constexpr WebGLVec2Param kAndroid1_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid1_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Qualcomm"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Qualcomm"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Adreno (TM) 730"},  // UNMASKED_RENDERER_WEBGL
+@@ -2286,7 +2291,7 @@ inline constexpr WebGLVec2Param kAndroid2_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid2_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "ARM"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "ARM"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Mali-G715"},  // UNMASKED_RENDERER_WEBGL
+@@ -2365,7 +2370,7 @@ inline constexpr WebGLVec2Param kAndroid2_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid2_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "ARM"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "ARM"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Mali-G715"},  // UNMASKED_RENDERER_WEBGL
+@@ -2415,7 +2420,7 @@ inline constexpr WebGLVec2Param kAndroid3_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid3_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "ARM"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "ARM"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Mali-G610"},  // UNMASKED_RENDERER_WEBGL
+@@ -2494,7 +2499,7 @@ inline constexpr WebGLVec2Param kAndroid3_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid3_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "ARM"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "ARM"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Mali-G610"},  // UNMASKED_RENDERER_WEBGL
+@@ -2544,7 +2549,7 @@ inline constexpr WebGLVec2Param kAndroid4_gl1_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid4_gl1_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Samsung"},  // VENDOR
+     {0x1F02, "WebGL 1.0 (OpenGL ES 2.0 Chromium)"},  // VERSION
+     {0x9245, "Samsung"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Xclipse 920"},  // UNMASKED_RENDERER_WEBGL
+@@ -2623,7 +2628,7 @@ inline constexpr WebGLVec2Param kAndroid4_gl2_iarray[] = {
+ inline constexpr WebGLStrParam kAndroid4_gl2_str[] = {
+     {0x1F01, "WebKit WebGL"},  // RENDERER
+     {0x8B8C, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00)"},  // SHADING_LANGUAGE_VERSION
+-    {0x1F00, "WebKit"},  // VENDOR
++    {0x1F00, "Samsung"},  // VENDOR
+     {0x1F02, "WebGL 2.0 (OpenGL ES 3.0 Chromium)"},  // VERSION
+     {0x9245, "Samsung"},  // UNMASKED_VENDOR_WEBGL
+     {0x9246, "Xclipse 920"},  // UNMASKED_RENDERER_WEBGL
+-- 
+2.39.5
+

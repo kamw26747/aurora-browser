@@ -278,6 +278,25 @@ void TestCoherenceValidation() {
     CHECK(issues.empty());
   }
   {
+    // 0098:30-bit 面板也是合法值
+    FingerprintConfig c = ValidAndroidConfig();
+    c.persona.color_depth = 30;
+    const auto issues = ValidateCoherence(c);
+    if (!issues.empty()) std::printf("%s\n", FormatIssues(issues).c_str());
+    CHECK(issues.empty());
+  }
+  {
+    // 违反 R3:color_depth 只接受 24/30(16 为非法值)
+    FingerprintConfig c = ValidAndroidConfig();
+    c.persona.color_depth = 16;
+    const auto issues = ValidateCoherence(c);
+    bool found = false;
+    for (const auto& s : issues) {
+      if (s.rfind("R3:", 0) == 0 && s.find("color_depth") != std::string::npos) found = true;
+    }
+    CHECK(found);
+  }
+  {
     // 违反 R1:Android 人格却把 UA-CH 平台写成 Windows
     FingerprintConfig c = ValidAndroidConfig();
     c.persona.ua_ch_platform = "Windows";

@@ -50,7 +50,7 @@
       "en-US",
       "zh-CN"
     ],
-    "accept_language": "en-SG,en-US;q=0.9,zh-CN;q=0.8",
+    "accept_language": "en-SG,en-US;q=0.9,zh-CN;q=0.8,en;q=0.7,zh;q=0.6",
     "locale": {
       "default": "en-SG",
       "calendar": "gregory",

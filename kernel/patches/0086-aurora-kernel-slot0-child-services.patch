@@ -1,0 +1,135 @@
+From 008600860086008600860086008600860086008600860086 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:05:00 +0000
+Subject: [PATCH] Aurora(0086): give slot 0 its own privileged/GPU child services
+
+M2b dual-slot smoke run 52276050556 warm scenario: main Chrome process was
+launched normally and held :privileged_process0 (GPU child), then slot 0
+(:env0) was cold-opened by the console. Because 0074 only isolated :env1,
+:env0 still requested the upstream PrivilegedProcessService0..9, bound to
+the main process's GPU child, and after ~35s died with
+FATAL content/browser/gpu/browser_gpu_channel_host_factory.cc:51
+Timed out waiting for GPU channel.
+
+0074 assumed slot 0 and the main process never coexist; the warm test shows
+they can. Mirror 0074 for slot 0: AuroraEnv0PrivilegedProcessService0..9
+(:env0_privileged_processN) and AuroraEnv0SandboxedGpuProcessService0..1
+(:env0_sandboxed_gpu_processN), listed in chrome_java_sources.gni/manifest,
+and returned from ChildProcessCreationParamsImpl for :env0 processes.
+The Java sources live in kernel/aurora/java (staged by scripts/gn_gen.sh).
+---
+ chrome/android/chrome_java_sources.gni        | 12 ++++++
+ chrome/android/java/AndroidManifest.xml       | 21 ++++++++++++
+ .../ChildProcessCreationParamsImpl.java       | 29 +++++++++++++++++
+ 3 files changed, 62 insertions(+)
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1315,6 +1315,18 @@
+   "java/src/org/chromium/chrome/browser/aurora/AuroraConsoleActivity.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0Activity.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService0.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService1.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService2.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService3.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService4.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService5.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService6.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService7.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService8.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0PrivilegedProcessService9.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0SandboxedGpuProcessService0.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0SandboxedGpuProcessService1.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnv1Activity.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnv1PrivilegedProcessService0.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnv1PrivilegedProcessService1.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnv1PrivilegedProcessService2.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -1483,4 +1483,27 @@
+           android:exported="false" />
+       {% endfor %}
+ 
++      <!-- Aurora(0086): 槽 0(:env0 浏览器进程)专用的 privileged / sandboxed-GPU 子进程服务。
++           主 Chrome 进程(暖启动/主入口)可能与槽 0 同时存活并占用上游
++           :privileged_process0..9 / :sandboxed_gpu_process0..1(ChildProcessService 单客户端);
++           槽 0 仍用上游服务类会绑到主进程的子进程却收不到响应,约 30s 后
++           FATAL: Timed out waiting for GPU channel。这里与 0074 给槽 1 的做法一致,
++           给槽 0 一组独立类与独立进程名,ChildProcessCreationParamsImpl 在 :env0 进程返回对应前缀。 -->
++      {% for i in range(10) %}
++      <service android:name="org.chromium.chrome.browser.aurora.AuroraEnv0PrivilegedProcessService{{ i }}"
++          android:process=":env0_privileged_process{{ i }}"
++          android:permission="{{ manifest_package }}.permission.CHILD_SERVICE"
++          android:exported="false" />
++      {% endfor %}
++
++      {% for i in range(2) %}
++      <service android:name="org.chromium.chrome.browser.aurora.AuroraEnv0SandboxedGpuProcessService{{ i }}"
++          android:process=":env0_sandboxed_gpu_process{{ i }}"
++          android:permission="{{ manifest_package }}.permission.CHILD_SERVICE"
++          {% if sandboxed_gpu_service_extra_attr != '' %}
++          {{ sandboxed_gpu_service_extra_attr|safe }}
++          {% endif %}
++          android:exported="false" />
++      {% endfor %}
++
+       <!-- Aurora(0074): 槽 1(:env1 浏览器进程)专用的 privileged / sandboxed-GPU 子进程服务。
+diff --git a/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java b/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java
+--- a/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java
++++ b/content/public/android/java/src/org/chromium/content/browser/ChildProcessCreationParamsImpl.java
+@@ -35,6 +35,15 @@
+             "org.chromium.chrome.browser.aurora.AuroraEnv1PrivilegedProcessService";
+     private static final String AURORA_ENV1_SANDBOXED_GPU_SERVICES_NAME =
+             "org.chromium.chrome.browser.aurora.AuroraEnv1SandboxedGpuProcessService";
++    // Aurora(0086): 槽 0(:env0)浏览器进程专用的子服务类名前缀(单 APK 内
++    // org.chromium.chrome.browser.aurora 包,manifest 0086 声明为独立进程)。
++    // 0074 只隔离了 :env1;槽 0 仍默认用 :privileged_process0..9 / :sandboxed_gpu_process0..1,
++    // 主 Chrome 进程常驻(暖启动路径)时这组服务已被主进程占用,槽 0 会 FATAL: Timed out waiting
++    // for GPU channel。这里让槽 0 选用自己的一组服务类。
++    private static final String AURORA_ENV0_PRIVILEGED_SERVICES_NAME =
++            "org.chromium.chrome.browser.aurora.AuroraEnv0PrivilegedProcessService";
++    private static final String AURORA_ENV0_SANDBOXED_GPU_SERVICES_NAME =
++            "org.chromium.chrome.browser.aurora.AuroraEnv0SandboxedGpuProcessService";
+ 
+     // Members should all be immutable to avoid worrying about thread safety.
+     private static @Nullable String sPackageNameForPrivilegedService;
+@@ -119,15 +119,35 @@
+     }
+ 
++    /**
++     * Aurora(0086): 判断当前浏览器进程是否为槽 0({@code <pkg>:env0})。
++     *
++     * <p>主 Chrome 进程(暖启动/主入口)与槽 0 可能同时存活:主进程占用上游
++     * {@code :privileged_process0..9} / {@code :sandboxed_gpu_process0..1} 后,槽 0 若仍用同一组
++     * 服务类会绑到主进程的 GPU 子进程却收不到响应,约 30s 后 FATAL: Timed out waiting for GPU
++     * channel(与 0074 修槽 1 的机制相同)。这里让槽 0 也选用自己的一组服务类(manifest 0086
++     * 声明为独立进程 {@code :env0_privileged_processN} / {@code :env0_sandboxed_gpu_processN})。
++     */
++    private static boolean isAuroraEnv0Process() {
++        String processName = ContextUtils.getProcessName();
++        return processName != null && processName.endsWith(":env0");
++    }
++
+     public static String getPrivilegedServicesName() {
++        if (isAuroraEnv0Process()) {
++            return AURORA_ENV0_PRIVILEGED_SERVICES_NAME;
++        }
+         return isAuroraEnv1Process()
+                 ? AURORA_ENV1_PRIVILEGED_SERVICES_NAME
+                 : PRIVILEGED_SERVICES_NAME;
+     }
+ 
+     public static String getSandboxedGpuServicesName() {
++        if (isAuroraEnv0Process()) {
++            return AURORA_ENV0_SANDBOXED_GPU_SERVICES_NAME;
++        }
+         return isAuroraEnv1Process()
+                 ? AURORA_ENV1_SANDBOXED_GPU_SERVICES_NAME
+                 : SANDBOXED_GPU_SERVICES_NAME;
+     }
+ 
+     private static boolean isPrimaryAbi64Bit() {
+-- 
+2.39.5

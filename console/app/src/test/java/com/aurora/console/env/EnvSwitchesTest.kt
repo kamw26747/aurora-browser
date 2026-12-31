@@ -38,9 +38,14 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-brand=chrome" in lines)
         assertTrue("--fingerprint-brand-version=162.0.8228.27" in lines)
         assertTrue("--fingerprint-device-model=Pixel 8 Pro" in lines)
+        // 0084/0097:模板 PHONE 的 GPU 厂商/渲染器由内核精确选池开关消费
+        assertTrue("--fingerprint-webgl-vendor=ARM" in lines)
+        assertTrue("--fingerprint-webgl-renderer=Mali-G715" in lines)
         // 模板存物理像素 1344x2992 @3x -> CSS px 448x997
         assertTrue("--fingerprint-screen-width=448" in lines)
         assertTrue("--fingerprint-screen-height=997" in lines)
+        // 0090:存储的 screen.orientation 需下发,平板/桌面模板同样
+        assertTrue("--fingerprint-screen-orientation=portrait-primary" in lines)
         assertTrue("--fingerprint-device-scale-factor=3" in lines)
         assertTrue("--fingerprint-hardware-concurrency=9" in lines)
         // 0058 / R7:模板 PHONE 的 memory_gb=8 是合法档位,原样下发
@@ -117,6 +122,7 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-platform-version=14.0.0" in tLines)
         assertTrue("--fingerprint-screen-width=1280" in tLines) // 1920 / 1.5
         assertTrue("--fingerprint-screen-height=800" in tLines) // 1200 / 1.5
+        assertTrue("--fingerprint-screen-orientation=landscape-primary" in tLines)
         assertTrue("--fingerprint-device-scale-factor=1.5" in tLines)
         assertTrue("--fingerprint-device-model=SM-X110" in tLines)
         assertTrue("--fingerprint-form-factors=tablet" in tLines)
@@ -129,9 +135,68 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-platform-version=19.0.0" in dLines)
         assertTrue("--fingerprint-screen-width=1920" in dLines)
         assertTrue("--fingerprint-screen-height=1080" in dLines)
+        assertTrue("--fingerprint-screen-orientation=landscape-primary" in dLines)
         assertTrue("--fingerprint-device-scale-factor=1" in dLines)
         assertTrue("--fingerprint-device-model=Desktop PC" in dLines)
         assertTrue("--fingerprint-form-factors=desktop" in dLines)
+    }
+
+    @Test
+    fun screenOrientationSwitchFollowsStoredValueAndRejectsInvalid() {
+        // 0090:schema 的 4 个枚举值原样通过并 trim;非法/空值在渲染前拒绝
+        for (o in listOf("portrait-primary", "landscape-primary", "portrait-secondary", "landscape-secondary")) {
+            assertEquals(o, EnvSwitches.orientationOf(o))
+            assertEquals(o, EnvSwitches.orientationOf("  $o  "))
+        }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.orientationOf("landscape") }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.orientationOf("") }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.orientationOf("PORTRAIT-PRIMARY") }
+
+        // 竖屏平板必须自己把分辨率也改成 1200x1920 + portrait-primary,开关照实下发
+        val tablet = templateProfile(TemplateKind.TABLET, envId, "t")
+        val portraitTablet = tablet.copy(
+            persona = tablet.persona.copy(
+                screenWidth = 1200,
+                screenHeight = 1920,
+                orientation = "portrait-primary",
+            ),
+        )
+        assertTrue(
+            "--fingerprint-screen-orientation=portrait-primary" in
+                switchLines(EnvSwitches.render(portraitTablet, seed)),
+        )
+        val rotatedTablet = tablet.copy(persona = tablet.persona.copy(orientation = "landscape-secondary"))
+        assertTrue(
+            "--fingerprint-screen-orientation=landscape-secondary" in
+                switchLines(EnvSwitches.render(rotatedTablet, seed)),
+        )
+
+        // 非法 orientation 直接抛,不静默落盘
+        val bad = phone().copy(persona = phone().persona.copy(orientation = "portrait"))
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.render(bad, seed) }
+    }
+
+    @Test
+    fun webglSpoofParamsSwitchFollowsNoiseSettings() {
+        // 0103:webgl.enabled && spoof_params -> 下发 --fingerprint-webgl-params(缺省 on)
+        val lines = switchLines(EnvSwitches.render(phone(), seed))
+        assertTrue("--fingerprint-webgl-params" in lines)
+
+        val off = phone().copy(noise = phone().noise.copy(webglSpoofParams = false))
+        val offLines = switchLines(EnvSwitches.render(off, seed))
+        assertFalse("关闭 spoof_params 不下发开关", "--fingerprint-webgl-params" in offLines)
+        assertTrue("关闭 spoof_params 不连带关 WebGL 噪声", "--fingerprint-webgl-noise=1" in offLines)
+
+        val webglOff = phone().copy(noise = phone().noise.copy(webglEnabled = false))
+        val webglOffLines = switchLines(EnvSwitches.render(webglOff, seed))
+        assertFalse("webgl 关掉后不下发参数伪装", "--fingerprint-webgl-params" in webglOffLines)
+        assertTrue(webglOffLines.any { it.startsWith("--disable-spoofing") })
+
+        // 存取往返保留 spoof_params(不再硬编码 true)
+        val json = NoiseSettings(webglSpoofParams = false).toJson()
+        assertEquals(false, json.getJSONObject("webgl").getBoolean("spoof_params"))
+        assertFalse(NoiseSettings.fromJson(json).webglSpoofParams)
+        assertTrue(NoiseSettings.fromJson(null).webglSpoofParams)
     }
 
     @Test
@@ -364,6 +429,55 @@ class EnvSwitchesTest {
         assertTrue("--fingerprint-media-audio-count=0" in camLines)
         // 0036:无麦克风仍有扬声器,上限仍为 device_count=1
         assertTrue("--fingerprint-media-audio-output-count=1" in camLines)
+    }
+
+    @Test
+    fun gpuVendorAndRendererSwitchesFollowStoredValues() {
+        // 0097:vendor 走 --fingerprint-webgl-vendor;0097+0089 对齐由内核保证 masked==unmasked。
+        val gpu = phone().copy(
+            persona = phone().persona.copy(
+                gpuVendor = "Qualcomm",
+                gpuRenderer = "Adreno (TM) 740",
+            )
+        )
+        val lines = switchLines(EnvSwitches.render(gpu, seed))
+        assertTrue("--fingerprint-webgl-vendor=Qualcomm" in lines)
+        assertTrue("--fingerprint-webgl-renderer=Adreno (TM) 740" in lines)
+        // 桌面模板:NVIDIA 厂商 + ANGLE 渲染器原文均下发
+        val desktop = switchLines(
+            EnvSwitches.render(templateProfile(TemplateKind.DESKTOP, envId, "US-Desktop-01"), seed),
+        )
+        assertTrue("--fingerprint-webgl-vendor=Google Inc. (NVIDIA)" in desktop)
+        assertTrue(desktop.any {
+            it.startsWith("--fingerprint-webgl-renderer=ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Laptop GPU")
+        })
+        // 空值不下发(避免内核读到空串或产生空参数)
+        val blank = phone().copy(
+            persona = phone().persona.copy(gpuVendor = "  ", gpuRenderer = "  ")
+        )
+        val blankLines = switchLines(EnvSwitches.render(blank, seed))
+        assertTrue(blankLines.none { it.startsWith("--fingerprint-webgl-vendor=") })
+        assertTrue(blankLines.none { it.startsWith("--fingerprint-webgl-renderer=") })
+    }
+
+    @Test
+    fun fontProfileSwitchFollowsStoredValue() {
+        // 0102:fonts.profile 恒下发,三档模板按词元映射到内核既有字体白名单。
+        assertTrue("--fingerprint-fonts-profile=android_15_aosp" in switchLines(EnvSwitches.render(phone(), seed)))
+        assertTrue(
+            "--fingerprint-fonts-profile=android_14_samsung" in switchLines(
+                EnvSwitches.render(templateProfile(TemplateKind.TABLET, envId, "JP-Tablet-01"), seed),
+            ),
+        )
+        assertTrue(
+            "--fingerprint-fonts-profile=windows_11_latin" in switchLines(
+                EnvSwitches.render(templateProfile(TemplateKind.DESKTOP, envId, "US-Desktop-01"), seed),
+            ),
+        )
+        assertEquals("custom_profile_1", EnvSwitches.fontProfileOf("custom_profile_1"))
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.fontProfileOf("Android-15 AOSP") }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.fontProfileOf("a".repeat(49)) }
+        assertThrows(IllegalArgumentException::class.java) { EnvSwitches.fontProfileOf("") }
     }
 
     @Test

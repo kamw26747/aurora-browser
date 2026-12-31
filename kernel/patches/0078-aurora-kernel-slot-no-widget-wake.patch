@@ -1,0 +1,58 @@
+From 6942af396d0884b728a65ad4fe26461857c19cc0 Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:45:00 +0000
+Subject: [PATCH] fix(dual-slot): no bookmark widget refresh from slots
+
+Dual-slot smoke run 52239861861 is down to two failures. One is a real
+main-process wake vector left after patch 0077 (which removed the
+DropDataContentProvider call): Chrome's deferred startup task
+(ProcessInitializationHandler.initAsyncDiskTask) calls
+BookmarkWidgetProvider.refreshAllWidgets() from every browser process,
+which sends an explicit broadcast to BookmarkThumbnailWidgetProvider.
+That receiver has no android:process, so it lives in the default main
+process; when :env0 runs its deferred startup it cold-starts the whole
+main Chromium browser process. Logcat: "Start proc 6344:com.polydact.browser/
+u0a192 for broadcast {com.polydact.browser/com.google.android.apps.chrome.
+appwidget.bookmarks.BookmarkThumbnailWidgetProvider}", pid 6344 stays
+alive and the "browser unexpectedly alive before warm normal Chrome
+launch" assertion fails (warm launch reuses that pid).
+
+Aurora(0078): skip refreshAllWidgets() in Aurora env slot processes
+(SplitCompatApplication.isAuroraEnvSlotProcess). The main process still
+refreshes widgets when it starts on its own; patch 0078 + README index
+updated.
+---
+ .../bookmarkswidget/BookmarkWidgetProvider.java        | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/bookmarkswidget/BookmarkWidgetProvider.java b/chrome/android/java/src/org/chromium/chrome/browser/bookmarkswidget/BookmarkWidgetProvider.java
+index 64f38c4..ac8aef4 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/bookmarkswidget/BookmarkWidgetProvider.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/bookmarkswidget/BookmarkWidgetProvider.java
+@@ -19,6 +19,7 @@ import org.chromium.base.ContextUtils;
+ import org.chromium.base.IntentUtils;
+ import org.chromium.build.annotations.NullMarked;
+ import org.chromium.chrome.R;
++import org.chromium.chrome.browser.base.SplitCompatApplication;
+ 
+ /** Widget that shows a preview of the user's bookmarks. */
+ @NullMarked
+@@ -87,6 +88,15 @@ public class BookmarkWidgetProvider extends AppWidgetProvider {
+ 
+     /** Refreshes all Chrome Bookmark widgets. */
+     public static void refreshAllWidgets() {
++        // Aurora(0078): 槽进程启动完成后不主动刷新书签小组件。Chromium 的延迟启动任务
++        // (ProcessInitializationHandler.initAsyncDiskTask)在每个浏览器进程里都会调用这里,
++        // 向 BookmarkThumbnailWidgetProvider 发显式广播;该 receiver 未声明 android:process,
++        // 宿主是默认主进程,于是 :env0/:env1 槽进程一启动就会冷启整个主浏览器进程(双槽
++        // 冒烟 run 52239861861 抓到 Start proc 6344:com.polydact.browser for broadcast
++        // {...BookmarkThumbnailWidgetProvider},主进程常驻后普通 Chrome 变暖启动,断言
++        // "no browser process before warm normal Chrome launch" 失败)。小组件刷新只对主
++        // 进程自己有意义,槽进程直接跳过。
++        if (SplitCompatApplication.isAuroraEnvSlotProcess(ContextUtils.getProcessName())) return;
+         Context context = ContextUtils.getApplicationContext();
+         if (AppWidgetManager.getInstance(context) == null) return;
+ 
+-- 
+2.39.5
+

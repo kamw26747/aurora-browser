@@ -84,11 +84,14 @@ data class Persona(
     val screenHeight: Int,
     val dpr: Double,
     val orientation: String,
+    val colorDepth: Int = 24,
     val fontProfile: String,
     val timezone: String,
     val languages: List<String>,
     val acceptLanguage: String,
     val localeDefault: String,
+    val calendar: String = "gregory",
+    val numberingSystem: String = "latn",
     val hourCycle: String,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -111,7 +114,7 @@ data class Persona(
             put("width", screenWidth)
             put("height", screenHeight)
             put("dpr", dpr)
-            put("color_depth", 24)
+            put("color_depth", colorDepth)
             put("orientation", orientation)
         })
         put("fonts", JSONObject().put("profile", fontProfile).put("allow_local_font_access", false))
@@ -120,8 +123,8 @@ data class Persona(
         put("accept_language", acceptLanguage)
         put("locale", JSONObject().apply {
             put("default", localeDefault)
-            put("calendar", "gregory")
-            put("numbering_system", "latn")
+            put("calendar", calendar)
+            put("numbering_system", numberingSystem)
             put("hour_cycle", hourCycle)
         })
     }
@@ -155,11 +158,14 @@ data class Persona(
                 screenHeight = screen.getInt("height"),
                 dpr = screen.getDouble("dpr"),
                 orientation = screen.getString("orientation"),
+                colorDepth = screen.optInt("color_depth", 24),
                 fontProfile = fonts.getString("profile"),
                 timezone = o.getString("timezone"),
                 languages = (0 until langs.length()).map { langs.getString(it) },
                 acceptLanguage = o.getString("accept_language"),
                 localeDefault = locale.getString("default"),
+                calendar = locale.optString("calendar", "gregory"),
+                numberingSystem = locale.optString("numbering_system", "latn"),
                 hourCycle = locale.getString("hour_cycle"),
             )
         }
@@ -171,6 +177,7 @@ data class NoiseSettings(
     val canvasAmplitude: Int = 2,
     val webglEnabled: Boolean = true,
     val webglAmplitude: Int = 1,
+    val webglSpoofParams: Boolean = true,
     val webgpuEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
     val audioAmplitudePpm: Double = 1.5,
@@ -181,7 +188,7 @@ data class NoiseSettings(
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("canvas2d", JSONObject().put("enabled", canvasEnabled).put("amplitude", canvasAmplitude))
-        put("webgl", JSONObject().put("enabled", webglEnabled).put("amplitude", webglAmplitude).put("spoof_params", true))
+        put("webgl", JSONObject().put("enabled", webglEnabled).put("amplitude", webglAmplitude).put("spoof_params", webglSpoofParams))
         put("webgpu", JSONObject().put("enabled", webgpuEnabled).put("spoof_adapter", true))
         put("audio", JSONObject().put("enabled", audioEnabled).put("amplitude_ppm", audioAmplitudePpm))
         put("sensors", JSONObject().put("enabled", sensorsEnabled).put("jitter", sensorsJitter))
@@ -196,6 +203,7 @@ data class NoiseSettings(
                 canvasAmplitude = o.optJSONObject("canvas2d")?.optInt("amplitude", 2) ?: 2,
                 webglEnabled = o.optJSONObject("webgl")?.optBoolean("enabled", true) ?: true,
                 webglAmplitude = o.optJSONObject("webgl")?.optInt("amplitude", 1) ?: 1,
+                webglSpoofParams = o.optJSONObject("webgl")?.optBoolean("spoof_params", true) ?: true,
                 webgpuEnabled = o.optJSONObject("webgpu")?.optBoolean("enabled", true) ?: true,
                 audioEnabled = o.optJSONObject("audio")?.optBoolean("enabled", true) ?: true,
                 audioAmplitudePpm = o.optJSONObject("audio")?.optDouble("amplitude_ppm", 1.5) ?: 1.5,
@@ -212,11 +220,17 @@ data class MediaSettings(
     val camera: String = "none",
     val microphone: String = "none",
     val deviceCount: Int = 0,
+    /** 0036 扬声器上限;null 表示沿用 device_count(旧 profile 兼容)。 */
+    val audioOutputCount: Int? = null,
 ) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("camera", camera)
-        .put("microphone", microphone)
-        .put("device_count", deviceCount)
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+            .put("camera", camera)
+            .put("microphone", microphone)
+            .put("device_count", deviceCount)
+        if (audioOutputCount != null) o.put("audio_output_count", audioOutputCount)
+        return o
+    }
 
     companion object {
         fun fromJson(o: JSONObject?): MediaSettings {
@@ -225,6 +239,11 @@ data class MediaSettings(
                 camera = o.optString("camera", "none"),
                 microphone = o.optString("microphone", "none"),
                 deviceCount = o.optInt("device_count", 0),
+                audioOutputCount = if (o.has("audio_output_count")) {
+                    o.optInt("audio_output_count", 0)
+                } else {
+                    null
+                },
             )
         }
     }

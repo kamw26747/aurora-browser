@@ -1,0 +1,104 @@
+From 0c5da127836ac8f7ced01a05b4946449c938893e Mon Sep 17 00:00:00 2001
+From: Aurora Browser Authors <aurora@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:13:06 +0000
+Subject: [PATCH] Aurora(0073): run Aurora env slots in dedicated browser
+ processes (:env0/:env1)
+
+M2b dual-slot stage 1. Declare AuroraEnv0Activity / AuroraEnv1Activity as
+singleTask, exported=false, taskAffinity <pkg>.env0|.env1, process :env0/:env1
+in the single APK manifest, list both classes in chrome_java_sources.gni, and
+teach SplitCompatApplication.isBrowserProcess() that :env0/:env1 are Chromium
+browser processes (not isolated child services), so each slot runs its own
+browser process with full attachBaseContext browser init.
+---
+ chrome/android/chrome_java_sources.gni        |  2 ++
+ chrome/android/java/AndroidManifest.xml       | 27 +++++++++++++++++++
+ .../browser/base/SplitCompatApplication.java  | 21 ++++++++++++++-
+ 3 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/android/chrome_java_sources.gni b/chrome/android/chrome_java_sources.gni
+index 8b813fe..e5dd7e1 100644
+--- a/chrome/android/chrome_java_sources.gni
++++ b/chrome/android/chrome_java_sources.gni
+@@ -1312,6 +1312,8 @@ chrome_java_sources = [
+ chrome_java_sources += [
+   "java/src/org/chromium/chrome/browser/aurora/AuroraConsistencyValidator.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraConsoleActivity.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv0Activity.java",
++  "java/src/org/chromium/chrome/browser/aurora/AuroraEnv1Activity.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnvBridge.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnvEditor.java",
+   "java/src/org/chromium/chrome/browser/aurora/AuroraEnvFiles.java",
+diff --git a/chrome/android/java/AndroidManifest.xml b/chrome/android/java/AndroidManifest.xml
+index 9887013..a7ab5d9 100644
+--- a/chrome/android/java/AndroidManifest.xml
++++ b/chrome/android/java/AndroidManifest.xml
+@@ -687,6 +687,33 @@ by a child template that "extends" this file.
+             <property android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
+                 android:value="true" />
+         </activity>
++        <!-- Aurora(0073): M2b 双槽并行环境的槽 0/槽 1 浏览器 Activity。每个槽是独立 Chromium
++             浏览器进程(:env0/:env1)、独立 taskAffinity + singleTask(同槽唤醒走 onNewIntent),
++             不导出(只能由同包管理台/内核自启拉起的 pending 通道唤醒);清单 0074/0075/0076 再补
++             槽 1 子服务、per-env user-data-dir 与按槽控制面。theme/configChanges 等与
++             ChromeTabbedActivity 对齐,但不复用其 Jinja block(supports_vr 等无需重复)。 -->
++        <activity android:name="org.chromium.chrome.browser.aurora.AuroraEnv0Activity"
++            android:theme="@style/Theme.Chromium.TabbedMode"
++            android:exported="false"
++            android:process=":env0"
++            android:taskAffinity="{{ manifest_package }}.env0"
++            android:launchMode="singleTask"
++            android:supportsPictureInPicture="true"
++            android:resizeableActivity="true"
++            android:windowSoftInputMode="adjustResize"
++            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize|uiMode|navigation|density|touchscreen|colorMode|fontScale|fontWeightAdjustment"
++            android:hardwareAccelerated="false" />
++        <activity android:name="org.chromium.chrome.browser.aurora.AuroraEnv1Activity"
++            android:theme="@style/Theme.Chromium.TabbedMode"
++            android:exported="false"
++            android:process=":env1"
++            android:taskAffinity="{{ manifest_package }}.env1"
++            android:launchMode="singleTask"
++            android:supportsPictureInPicture="true"
++            android:resizeableActivity="true"
++            android:windowSoftInputMode="adjustResize"
++            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize|uiMode|navigation|density|touchscreen|colorMode|fontScale|fontWeightAdjustment"
++            android:hardwareAccelerated="false" />
+         <activity android:name="org.chromium.chrome.browser.aurora.AuroraConsoleActivity"
+             android:label="Polydact"
+             android:taskAffinity="{{ manifest_package }}.aurora_console"
+diff --git a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+index 30262a9..155702d 100644
+--- a/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
++++ b/chrome/android/java/src/org/chromium/chrome/browser/base/SplitCompatApplication.java
+@@ -339,7 +339,26 @@ public class SplitCompatApplication extends Application {
+     }
+ 
+     public static boolean isBrowserProcess() {
+-        return !ContextUtils.getProcessName().contains(":");
++        String processName = ContextUtils.getProcessName();
++        if (!processName.contains(":")) return true;
++        // Aurora(0073): M2b 双槽并行环境把槽 0/槽 1 做成独立 Chromium 浏览器进程
++        // (manifest 里 AuroraEnv0Activity/AuroraEnv1Activity 的 android:process=":env0"/":env1",
++        // 清单 0073)。它们与主进程一样是浏览器进程:要走 attachBaseContext 里的浏览器进程分支
++        // (CommandLine init / ApplicationStatus.initialize / performBrowserProcessPreloading /
++        // PROCESS_BROWSER library process type),不能被当成 isolated 子服务进程走 PROCESS_CHILD。
++        // 注意:SplitCompatApplication 编译在 base module,不能引用 chrome split 里的
++        // AuroraEnvFiles,因此这里按进程名后缀精确匹配(只认 :env0/:env1,不认
++        // :env0_privileged_processN 等子进程)。
++        return isAuroraEnvSlotProcess(processName);
++    }
++
++    /** Aurora(0073): 进程名是否为双槽浏览器进程(`<pkg>:env0` / `<pkg>:env1`)。 */
++    public static boolean isAuroraEnvSlotProcess(@Nullable String processName) {
++        if (processName == null) return false;
++        int colon = processName.lastIndexOf(':');
++        if (colon < 0) return false;
++        String suffix = processName.substring(colon + 1);
++        return "env0".equals(suffix) || "env1".equals(suffix);
+     }
+ 
+     public static boolean cannotLoadIn64Bit() {
+-- 
+2.39.5
+

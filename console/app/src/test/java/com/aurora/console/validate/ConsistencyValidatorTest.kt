@@ -175,6 +175,29 @@ class ConsistencyValidatorTest {
             ConsistencyValidator.validate(flipped)
                 .single { it.rule == "R4" }.message.contains("横向"),
         )
+
+        // 反向:纵向分辨率(宽<高) + landscape 标记 → 同样拒绝
+        val wrongLandscape = phone().copy(
+            persona = phone().persona.copy(
+                screenWidth = 1200,
+                screenHeight = 1920,
+                orientation = "landscape-primary",
+            ),
+        )
+        assertTrue("R4" in errorRules(wrongLandscape))
+        assertTrue(
+            ConsistencyValidator.validate(wrongLandscape)
+                .single { it.rule == "R4" }.message.contains("纵向"),
+        )
+        // 纵向分辨率 + portrait 是自洽的
+        val portraitOk = phone().copy(
+            persona = phone().persona.copy(
+                screenWidth = 1200,
+                screenHeight = 1920,
+                orientation = "portrait-primary",
+            ),
+        )
+        assertTrue(errorRules(portraitOk).none { it == "R4" })
     }
 
     @Test
@@ -217,6 +240,24 @@ class ConsistencyValidatorTest {
         // 桌面仿真配 Android OS → 拒绝
         val badOs = desktop.copy(persona = desktop.persona.copy(osName = "Android"))
         assertTrue("R6" in errorRules(badOs))
+
+        // 桌面仿真只允许横屏:landscape-secondary 可以,portrait-* 拒绝
+        val landscapeSecondary = desktop.copy(
+            persona = desktop.persona.copy(orientation = "landscape-secondary"),
+        )
+        assertEquals(emptySet<String>(), rules(landscapeSecondary))
+        for (o in listOf("portrait-primary", "portrait-secondary")) {
+            val badOrientation = desktop.copy(
+                persona = desktop.persona.copy(
+                    screenWidth = 1080,
+                    screenHeight = 1920,
+                    orientation = o,
+                ),
+            )
+            val r6 = ConsistencyValidator.validate(badOrientation).single { it.rule == "R6" }
+            assertEquals(ConsistencyValidator.Severity.ERROR, r6.severity)
+            assertTrue(r6.message.contains("横屏"))
+        }
     }
 
     @Test
