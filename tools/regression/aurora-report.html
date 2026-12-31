@@ -900,7 +900,7 @@ function render(result) {
     const p = result.persistence;
     rows.push(["持久化探针(nonce / 上次 cold start 读回)",
       "nonce=" + p.nonce + " · before=" + JSON.stringify(p.before) +
-      " · 本轮写回=" + JSON.stringify(p.readbackOk) + " · secure=" + p.secureContext]);
+      " · 本次写回=" + JSON.stringify(p.readbackOk) + " · secure=" + p.secureContext]);
   }
   if (result.threads) {
     const t = result.threads;
