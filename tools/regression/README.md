@@ -4,6 +4,10 @@
 Chromium 内核)里打开,点「采集」得到各指纹面的读数与**稳定性哈希**;URL 加 `?auto=1` 会自动
 采集并写入页面底部的 `<pre id="out">`,方便 `adb` / 无头浏览器抓取。
 
+## 附带页面
+
+- `smoke.html`:Aurora 环境自测页(早期快速自检用,无外部依赖),直接在设备浏览器打开或经本地静态服务访问。
+
 ## 页面采集的面(与内核补丁对应)
 
 | 段 | 内容 | 对应补丁 |
@@ -128,7 +132,7 @@ node tools/regression/device-regress.mjs \
 - **R1 扩展判定(2026-12-22)**:`device-regress.mjs` 会自动校验并用 `compare.py` 复算:
   - `net`:UA 请求头 == JS `navigator.userAgent`;同环境两次请求头一致;`Accept-Language`
     随环境语言切换;
-  - `persistence`:同环境冷重启读回上一轮 nonce;跨环境读回上一场景标记时报"泄漏"
+  - `persistence`:同环境冷重启读回上一次 nonce;跨环境读回上一场景标记时报"泄漏"
     (M1 共用一个 `content_shell` 目录,现状确实泄漏 localStorage/IndexedDB,待 R2 修复;
     `compare.py --strict-isolation` 可把泄漏判 FAIL);
   - `threads`:主线程/iframe/Worker 读数一致(现状全一致,含 OffscreenCanvas 画布噪声)。

@@ -36,8 +36,8 @@
 
 - **environment 保护规则**（Settings → Environments → `release`）：
   - Deployment branches: 仅 `main`（与 workflow 内 `GITHUB_REF == refs/heads/main` 检查互为双保险）；
-  - Required reviewers: 至少 1 人（即你自己），真实发布需要手动批准；
-  - 不要开启允许管理员绕过，除非你明确需要。
+  - Required reviewers: 至少 1 人（仓库管理员本人），真实发布需要手动批准；
+  - 不要开启允许管理员绕过，除非确有需要。
 - **最小权限**：workflow 顶层 `permissions: contents: read`；仅 `publish` job 提升为 `contents: write` + `actions: read`（下载构建 artifact、创建 release/tag、推送版本回写）。`dry-run` job 只有 `contents: read`。
 - **密钥只在内存/临时文件**：workflow 把 5 个值通过 step 级 `env:` 只传给签名 step；脚本把 `POLYDACT_KEYSTORE_BASE64` 解码到 `$RUNNER_TEMP/polydact-publish.XXXXXX/keystore.p12`（目录 `chmod 700`、文件 `chmod 600`），`trap cleanup EXIT INT TERM` 在结束/失败/中断时 `rm -rf`；不 `set -x`，不 `echo` 任何密钥/base64/口令，密码只以 `env:POLYDACT_KEYSTORE_PASSWORD` / `env:POLYDACT_KEY_PASSWORD` 引用传给 `apksigner`。日志和产物只包含公开的证书指纹、版本号与 APK 哈希。
 - **GitHub 侧**：secrets 值不要写进 issue/PR/commit；如果怀疑泄露，立即在 environment 中删除/轮换并检查 Actions 日志，keystore 泄露则按"回滚"一节处理。
@@ -130,7 +130,7 @@ python3 -m unittest discover -s tools/tests -v
 
 本地没有 `apksigner`/Android SDK 也能跑上述自检：单测用 openssl/keytool 生成自签证书，并用 mock `apksigner`/`zipalign` 驱动真实路径，验证 keystore 权限 600、trap 清理、密码不进 argv/日志/产物、指纹不一致即失败。
 
-## 首次发布步骤（待你上传 secrets 后）
+## 首次发布步骤（需先上传 secrets）
 
 1. **离线生成并备份 keystore**（上一节 `keytool -genkeypair` 命令）；把 keystore 与口令存入密码管理器/离线备份。
 2. **填写证书指纹**：按"生成 `release/expected-cert-sha256.txt`"得到 64 位指纹，替换占位行并提交/合并到 `main`。

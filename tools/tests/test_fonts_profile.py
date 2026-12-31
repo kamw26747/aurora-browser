@@ -98,7 +98,7 @@ class FontsProfileTest(unittest.TestCase):
         self.assertIn("static String fontsProfileOf(JSONObject fonts)", env)
         self.assertIn('raw.length() > 48 || !raw.matches("[a-z0-9_]+")', env)
         specs = (ROOT / "console-java" / "AuroraFieldSpecs.java").read_text()
-        self.assertIn('text("persona.fonts.profile", "字体配置 fonts.profile", "字体配置",', specs)
+        self.assertIn('text("persona.fonts.profile", "字体配置", "字体配置",', specs)
         self.assertIn("0102 已生效", specs)
         self.assertNotIn('stored("persona.fonts.profile"', specs)
         field_check = (ROOT / "tools" / "console-smoke" / "FieldSpecCheck.java").read_text()

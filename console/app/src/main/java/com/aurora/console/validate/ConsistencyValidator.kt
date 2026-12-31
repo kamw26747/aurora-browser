@@ -19,7 +19,7 @@ import java.util.Locale
  *    Console 侧无需重复校验(R1/R6 只查 Console 持有的对应字段)。
  *
  * 内核支持矩阵:persona 声称的浏览器大版本必须与内核同期(见
- * kernel/patches/0001 里 fingerprint_data.h 的版本池刷新规则与 docs/06 §1.7
+ * kernel/patches/0001 里 fingerprint_data.h 的版本池刷新规则与 docs/archive/06-待办清单.md §1.7
  * 的 0024 评估:跨大版本伪装会让 TLS ClientHello/JA3 与 UA 不一致)。
  */
 object ConsistencyValidator {
@@ -165,7 +165,7 @@ object ConsistencyValidator {
             v += Violation(
                 "R2", Severity.ERROR,
                 "browser.major=${p.browserMajor} 不在内核支持矩阵 {$KERNEL_SUPPORTED_MAJOR} 内:" +
-                    "跨大版本伪装会让 TLS/HTTP2 指纹(JA3/JA4)与声称版本不一致(docs/06 §1.7)",
+                    "跨大版本伪装会让 TLS/HTTP2 指纹(JA3/JA4)与声称版本不一致(docs/archive/06-待办清单.md §1.7)",
             )
         }
         return v

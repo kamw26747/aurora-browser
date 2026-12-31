@@ -57,7 +57,7 @@ class ConsistencyValidatorTest {
 
     @Test
     fun r2RejectsCrossMajorVersionSpoofing() {
-        // 跨大版本伪装(声称 158)会让 TLS/JA3 与 UA 不一致(docs/06 §1.7)—— 拒绝
+        // 跨大版本伪装(声称 158)会让 TLS/JA3 与 UA 不一致(docs/archive/06-待办清单.md §1.7)—— 拒绝
         val p = phone().copy(
             persona = phone().persona.copy(browserMajor = 158, browserFullVersion = "158.0.7000.0"),
         )
